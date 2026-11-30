@@ -641,8 +641,11 @@ extension UsageMenuCardView.Model {
             return .inlineBalance(title: L("Credits remaining"), value: formatCost(remaining))
         }
         let clampedRemaining = min(cost.limit, remaining ?? max(0, cost.limit - cost.used))
-        let remainingPercent = Self.clamped(clampedRemaining / cost.limit * 100)
-        let percentUsed = 100 - remainingPercent
+        // Derive the used percentage straight from spend so a clean spend round-trips exactly
+        // (42 of 100 → 42, not 42.00000000000001); remaining is its complement.
+        let clampedUsed = Self.clamped(cost.limit - clampedRemaining)
+        let percentUsed = Self.clamped(clampedUsed / cost.limit * 100)
+        let remainingPercent = Self.clamped(100 - percentUsed)
         let percentText = String(
             format: L("%.0f%% %@"),
             locale: Locale(identifier: "en_US"),

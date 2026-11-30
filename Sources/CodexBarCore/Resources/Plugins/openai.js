@@ -434,25 +434,42 @@ defineProvider({
       if (budget != null) {
         // Matched credits are a monthly allowance, so bill the configured cycle instead of the history window.
         const cycle = budgetCycle(budgetResetDay());
-        let cycleSpend;
+        let cycleSpend = null;
+        let cycleFailed = false;
         try {
           cycleSpend = await cycleCost(cycle.range);
-        } catch {
-          cycleSpend = cost;
+        } catch (err) {
+          // A cancelled request must surface like the other best-effort reads; anything else means the
+          // cycle query failed and history-window spend is NOT a valid stand-in for monthly credits.
+          if (err?.transportClass === "cancelled") throw err;
+          cycleFailed = true;
         }
         const liveBalance = await liveCreditBalance();
-        const clampedSpend = Math.max(0, cycleSpend);
+        // Without a cycle total and without a live balance there is no truthful budget reading, so fall
+        // back to the spend-only presentation instead of implying a credits balance we never measured.
+        if (cycleFailed && !liveBalance) {
+          return {
+            usage: {
+              cost: costSnapshot,
+              identity,
+            },
+            sourceLabel: projectID ? "admin-api:project" : "admin-api",
+            card,
+          };
+        }
+        const clampedSpend = Math.max(0, cycleSpend ?? 0);
         // Prefer the live credit balance when present, but keep the configured budget as the limit.
         const remaining = liveBalance ? Math.min(budget, liveBalance.available) : Math.max(0, budget - clampedSpend);
         // Derive the percentage from spend (not `100 - remainingPercent`) so round-tripping a clean
         // spend produces an exact percent instead of floating-point drift like 42.00000000000001.
         const used = liveBalance ? Math.max(0, budget - remaining) : Math.min(budget, clampedSpend);
-        const usedPercent = ctx.pct(used, budget);
+        const usedPercent = liveBalance ? ctx.pct(used, budget) : ctx.pct(clampedSpend, budget);
         return {
           usage: {
             primary: {
               usedPercent,
-              resetDescription: `${usd(remaining)} / ${usd(budget)} · ${Math.round(ctx.pct(remaining, budget))}% left`,
+              // Percentage left is `100 - used` so 42 of 100 reads as exactly 58% left.
+              resetDescription: `${usd(remaining)} / ${usd(budget)} · ${Math.round(100 - usedPercent)}% left`,
               resetsAt: cycle.resetsAt,
             },
             cost: {

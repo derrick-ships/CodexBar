@@ -88,7 +88,11 @@ public enum OpenAIAPISettingsReader {
 
     public static func remainingPercent(budget: Double, remaining: Double) -> Double {
         guard budget.isFinite, budget > 0, remaining.isFinite else { return 0 }
-        return max(0, min(100, remaining / budget * 100))
+        // Compute the used percent first and complement it, so clean splits stay exact:
+        // 58 remaining of 100 → used 42 → remaining 58, not 57.99999999999999.
+        let clampedRemaining = max(0, min(budget, remaining))
+        let usedPercent = max(0, min(100, (budget - clampedRemaining) / budget * 100))
+        return max(0, min(100, 100 - usedPercent))
     }
 
     static let utcCalendar: Calendar = {
