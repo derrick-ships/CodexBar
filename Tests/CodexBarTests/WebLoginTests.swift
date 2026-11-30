@@ -144,6 +144,32 @@ struct WebLoginTests {
     }
 
     @Test
+    func `an OAuth session outranks the in-app session`() {
+        let settings = testSettingsStore(suiteName: "WebLoginTests-oauth", userDefaults: InMemoryUserDefaults())
+        _ = WebLoginSessionApplier.apply(cookieHeader: "session=abc", provider: .codex, settings: settings)
+
+        #expect(WebLoginCredentialPriority.resolve(
+            for: .codex,
+            settings: settings,
+            hasOAuthSession: true) == .apiKeyOrOAuth)
+        #expect(WebLoginCredentialPriority.resolve(
+            for: .codex,
+            settings: settings,
+            hasOAuthSession: false) == .inAppSession)
+    }
+
+    @Test
+    func `a leftover manual header is ignored once the source returns to auto`() {
+        let settings = testSettingsStore(suiteName: "WebLoginTests-auto", userDefaults: InMemoryUserDefaults())
+        _ = WebLoginSessionApplier.apply(cookieHeader: "session=abc", provider: .cursor, settings: settings)
+        #expect(WebLoginCredentialPriority.resolve(for: .cursor, settings: settings) == .inAppSession)
+
+        settings.setCookieSource(.auto, provider: .cursor)
+        #expect(settings.cursorCookieHeader == "session=abc")
+        #expect(WebLoginCredentialPriority.resolve(for: .cursor, settings: settings) == .browserCookies)
+    }
+
+    @Test
     func `applying an invalid session is rejected`() {
         let settings = testSettingsStore(suiteName: "WebLoginTests-invalid", userDefaults: InMemoryUserDefaults())
         #expect(!WebLoginSessionApplier.apply(cookieHeader: "   ", provider: .claude, settings: settings))

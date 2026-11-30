@@ -20,13 +20,24 @@ enum WebLoginCredentialPriority {
 
     /// Resolves the priority from a provider's live settings, so the login sheet can tell the
     /// user where their saved session sits relative to other credentials.
+    ///
+    /// A saved header only counts as the in-app session while the provider is set to the
+    /// `.manual` cookie source; returning to `.auto` means browser cookies win again.
     @MainActor
-    static func resolve(for provider: UsageProvider, settings: SettingsStore) -> WebLoginCredentialSource {
+    static func resolve(
+        for provider: UsageProvider,
+        settings: SettingsStore,
+        hasOAuthSession: Bool = false) -> WebLoginCredentialSource
+    {
         let apiKeyAvailable = !settings[providerConfig: provider, field: .apiKey]
             .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let sessionAvailable = !settings[providerConfig: provider, field: .cookieHeader]
+        let savedHeaderAvailable = !settings[providerConfig: provider, field: .cookieHeader]
             .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return self.preferred(apiKeyOrOAuthAvailable: apiKeyAvailable, inAppSessionAvailable: sessionAvailable)
+        let usesManualSource = settings.resolvedCookieSource(provider: provider, fallback: .auto) == .manual
+        let sessionAvailable = savedHeaderAvailable && usesManualSource
+        return self.preferred(
+            apiKeyOrOAuthAvailable: apiKeyAvailable || hasOAuthSession,
+            inAppSessionAvailable: sessionAvailable)
     }
 }
 
@@ -99,8 +110,8 @@ enum WebLoginCookieHeaderBuilder {
 final class WebLoginSessionStore {
     private var cachedStores: [UsageProvider: WKWebsiteDataStore] = [:]
 
-    /// Deterministic UUID derived from the provider key. Same provider always maps to the
-    /// same on-disk WebKit store; distinct providers never share a session.
+    /// Deterministic SHA-256 derived UUID (v5-shaped) keyed on the provider. Same provider
+    /// always maps to the same on-disk WebKit store; distinct providers never share a session.
     static func deterministicIdentifier(for provider: UsageProvider) -> UUID {
         let digest = SHA256.hash(data: Data("codexbar.weblogin.v1|\(provider.rawValue)".utf8))
         var bytes = Array(digest.prefix(16))

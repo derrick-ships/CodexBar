@@ -5,9 +5,10 @@ import WebKit
 
 /// Keeps the login `WKWebView` scoped to the provider's own site.
 ///
-/// In-page subresources (identity providers, CDNs) load normally; a main-frame navigation
-/// to another site opens in the default browser so the isolated cookie jar only ever holds
-/// provider cookies.
+/// Subframe navigations are allowed so OAuth/SSO flows (Google, Apple, etc.) can complete
+/// inside the sheet. A main-frame navigation to another site opens in the default browser.
+/// Cookie *extraction* is still filtered strictly to `allowedDomains`, so the saved session
+/// only ever holds provider cookies even though OAuth subframes load during login.
 @MainActor
 final class WebLoginNavigationDelegate: NSObject, WKNavigationDelegate {
     private let allowedDomains: [String]
