@@ -28,6 +28,10 @@
   --bad: #8a1c10;
   --bad-soft: #fbe9e6;
   --shadow: 0 1px 2px rgb(17 24 18 / 0.05), 0 14px 34px rgb(17 24 18 / 0.07);
+  /* Backgroundless UsageBox mark: three tile tones, no plate behind them. */
+  --mark-dark: #255429;
+  --mark-mid: #c8d3bc;
+  --mark-lime: #a8f240;
 }
 
 [data-theme="dark"] {
@@ -47,6 +51,11 @@
   --bad: #ff9c8e;
   --bad-soft: #2c1512;
   --shadow: 0 1px 2px rgb(0 0 0 / 0.5), 0 18px 40px rgb(0 0 0 / 0.4);
+  /* Dark: deeper forest green keeps depth without a white plate, and the
+     muted tiles brighten so all nine squares read against #0B100C. */
+  --mark-dark: #2e6b34;
+  --mark-mid: #9fb393;
+  --mark-lime: #a8f240;
 }
 
 *,
@@ -209,8 +218,6 @@ svg.mark {
 
 .brand .logo {
   flex: none;
-  border-radius: 9px;
-  box-shadow: 0 2px 8px rgb(17 24 18 / 0.14);
 }
 
 .brand-name {
@@ -628,8 +635,22 @@ svg.mark {
 }
 
 .gate-brand .logo {
-  border-radius: 18px;
-  box-shadow: 0 8px 26px rgb(17 24 18 / 0.18);
+  filter: drop-shadow(0 6px 18px rgb(17 24 18 / 0.16));
+}
+
+/* ---------- UsageBox mark ----------
+   Nine tiles, no plate: each tone comes from a theme token so the grid reads
+   on #F6F7F4 and #0B100C alike. */
+.logo .logo-tile[data-tone="deep"] {
+  fill: var(--mark-dark);
+}
+
+.logo .logo-tile[data-tone="mid"] {
+  fill: var(--mark-mid);
+}
+
+.logo .logo-tile[data-tone="lime"] {
+  fill: var(--mark-lime);
 }
 
 .gate-title {

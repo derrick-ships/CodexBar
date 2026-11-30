@@ -32,6 +32,7 @@ import {
   oauthFor,
   parseTemplateForm,
   pasteLabel,
+  pickTemplateId,
   renderConnectMac,
   renderEmptyDashboard,
   renderGrokToken,
@@ -46,6 +47,9 @@ import {
   type TemplateId,
 } from '../app/src/ui/components/templates';
 import { renderTopbar } from '../app/src/ui/components/topbar';
+import { renderSheetFrame } from '../app/src/ui/components/sheet';
+import { renderScaffold } from '../app/src/ui/components/shell';
+import { handleClick, type ClickHandlers } from '../app/src/ui/actions';
 import { renderSecretDialog } from '../app/src/ui/components/secrets-dialog';
 import {
   DASH_CACHE_KEY,
@@ -64,6 +68,7 @@ import {
   initialAppState,
   oauthScreen,
   reduceState,
+  type AppEvent,
   type AppState,
 } from '../app/src/lib/state';
 import type { DashboardResponse, DashboardSummary, Snapshot, VaultEntry } from '../app/src/lib/types';
@@ -218,12 +223,31 @@ describe('provider branding', () => {
 });
 
 describe('UsageBox logo', () => {
-  it('draws the exact 3x3 palette grid', () => {
+  it('draws nine tiles with no white background plate', () => {
     const out = str(logo(32));
-    expect(out).toContain('fill="#255429"');
-    expect(out).toContain('fill="#A8F240"');
-    expect(out).toContain('fill="#C8D3BC"');
-    expect((out.match(/<rect/g) ?? []).length).toBe(10); // container + 9 cells
+    expect(out).toContain('class="logo"');
+    expect(out).toContain('fill="none"');
+    expect((out.match(/<rect/g) ?? []).length).toBe(9);
+    expect(out).not.toContain('#FFFFFF');
+    expect(out).not.toContain('fill="#fff');
+    /* Tones come from theme tokens, so one mark works on light and dark. */
+    expect(out).toContain('data-tone="deep"');
+    expect(out).toContain('data-tone="mid"');
+    expect(out).toContain('data-tone="lime"');
+  });
+
+  it('tints each tile tone from the theme, dark tiles in forest green', () => {
+    const css = readFileSync('app/src/ui/styles.css', 'utf8');
+    expect(css).toContain('.logo .logo-tile[data-tone="deep"]');
+    expect(css).toContain('fill: var(--mark-dark)');
+    const light = css.slice(css.indexOf('[data-theme="light"]'), css.indexOf('[data-theme="dark"]'));
+    const dark = css.slice(css.indexOf('[data-theme="dark"]'), css.indexOf('*,\n*::before'));
+    expect(light).toContain('--mark-dark: #255429');
+    expect(dark).toContain('--mark-dark: #2e6b34');
+    expect(dark).toContain('--mark-lime: #a8f240');
+    /* No plate means no white box behind the mark in either theme. */
+    expect(light).not.toContain('--mark-bg');
+    expect(dark).not.toContain('--mark-bg');
   });
 });
 
@@ -1145,3 +1169,315 @@ describe('logo variants', () => {
     expect(script).toContain('#2E6B34'.toUpperCase());
   });
 });
+
+/* ---------- Add account sheet: parsed DOM + real click routing ---------- */
+
+/**
+ * A miniature DOM: enough attribute parsing and `closest()` to prove a tap
+ * inside the bottom sheet reaches the `data-action` router with the right id.
+ */
+class MiniElement {
+  readonly tag: string;
+  readonly attrs = new Map<string, string>();
+  readonly children: MiniElement[] = [];
+  readonly text: string[] = [];
+  parent: MiniElement | null = null;
+  classes = new Set<string>();
+
+  constructor(tag: string) {
+    this.tag = tag.toLowerCase();
+  }
+
+  get dataset(): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [name, value] of this.attrs) {
+      if (!name.startsWith('data-')) continue;
+      out[name.slice(5).replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase())] = value;
+    }
+    return out;
+  }
+
+  closest(selector: string): MiniElement | null {
+    if (selector !== '[data-action]') throw new Error(`unsupported selector: ${selector}`);
+    let node: MiniElement | null = this;
+    while (node) {
+      if (node.attrs.has('data-action')) return node;
+      node = node.parent;
+    }
+    return null;
+  }
+
+  findAll(predicate: (element: MiniElement) => boolean, out: MiniElement[] = []): MiniElement[] {
+    if (predicate(this)) out.push(this);
+    for (const child of this.children) child.findAll(predicate, out);
+    return out;
+  }
+
+  /** True when a tap could not land: the sheet must never sit inside `inert`. */
+  blocked(): boolean {
+    let node: MiniElement | null = this;
+    while (node) {
+      if (node.attrs.has('inert') || node.attrs.get('aria-hidden') === 'true') return true;
+      node = node.parent;
+    }
+    return false;
+  }
+}
+
+const VOID_TAGS = new Set(['area', 'br', 'circle', 'hr', 'img', 'input', 'link', 'meta', 'path', 'rect', 'source']);
+const decodeEntities = (text: string): string =>
+  text
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+
+/** Parse the app's own markup the way a browser tokenizes attributes. */
+function parseDom(source: string): MiniElement {
+  const root = new MiniElement('#document');
+  const stack: MiniElement[] = [root];
+  let index = 0;
+
+  while (index < source.length) {
+    const open = source.indexOf('<', index);
+    const text = source.slice(index, open === -1 ? source.length : open);
+    if (text.trim()) stack[stack.length - 1]!.text.push(decodeEntities(text.trim()));
+    if (open === -1) break;
+
+    if (source.startsWith('<!--', open)) {
+      index = source.indexOf('-->', open) + 3;
+      continue;
+    }
+
+    const close = source.indexOf('>', open);
+    if (close === -1) throw new Error('unterminated tag');
+    const inner = source.slice(open + 1, close);
+
+    if (inner.startsWith('/')) {
+      const name = inner.slice(1).trim().toLowerCase();
+      while (stack.length > 1 && stack[stack.length - 1]!.tag !== name) stack.pop();
+      if (stack.length > 1) stack.pop();
+      index = close + 1;
+      continue;
+    }
+
+    const selfClosing = inner.endsWith('/');
+    const body = selfClosing ? inner.slice(0, -1) : inner;
+    const nameMatch = /^[a-zA-Z0-9-]+/.exec(body);
+    if (!nameMatch) throw new Error(`bad tag: ${inner}`);
+    const node = new MiniElement(nameMatch[0]);
+
+    const attrPattern = /([a-zA-Z0-9_:.-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^^\s"'>]+)))?/g;
+    attrPattern.lastIndex = nameMatch[0].length;
+    for (let attr = attrPattern.exec(body); attr; attr = attrPattern.exec(body)) {
+      /* A bare attribute (`inert`, `required`) is present with an empty value. */
+      node.attrs.set(attr[1]!.toLowerCase(), decodeEntities(attr[2] ?? attr[3] ?? attr[4] ?? ''));
+    }
+    if (node.attrs.has('class')) {
+      for (const cls of node.attrs.get('class')!.split(/\s+/)) if (cls) node.classes.add(cls);
+    }
+
+    const parent = stack[stack.length - 1]!;
+    node.parent = parent;
+    parent.children.push(node);
+    if (!VOID_TAGS.has(node.tag) && !selfClosing) stack.push(node);
+    index = close + 1;
+  }
+
+  return root;
+}
+
+describe('Add account sheet taps (parsed DOM + routing)', () => {
+  const sheetDom = (): MiniElement => parseDom(str(renderTemplatesScreen()));
+  const rowFor = (root: MiniElement, id: string): MiniElement => {
+    const row = root
+      .findAll((element) => element.attrs.get('data-action') === 'pick-template')
+      .find((element) => element.dataset.id === id);
+    expect(row, `row ${id}`).toBeTruthy();
+    return row!;
+  };
+
+  it('emits row attributes the browser reads as real ids, never double-escaped', () => {
+    const out = str(renderTemplatesScreen());
+    expect(out).not.toContain('&quot;');
+    expect(out).toContain('data-id="codex"');
+
+    const root = sheetDom();
+    const ids = root
+      .findAll((element) => element.attrs.get('data-action') === 'pick-template')
+      .map((element) => element.dataset.id);
+    expect(ids).toEqual([
+      'codex',
+      'claude',
+      'grok',
+      'openai',
+      'claudeplatform',
+      'refuseless',
+      'openrouter',
+      'deepseek',
+      'commandcode',
+      'opencode',
+      'opendesign',
+      'custom',
+    ]);
+    for (const id of ids) expect(templateById(id!)).not.toBeNull();
+  });
+
+  it('climbs from the badge or label inside a row to the row itself', () => {
+    const root = sheetDom();
+    const row = rowFor(root, 'codex');
+    const badge = row.findAll((element) => element.classes.has('provider-badge'))[0]!;
+    const chevron = row.findAll((element) => element.classes.has('sheet-row-chevron'))[0]!;
+    for (const child of [badge, chevron, row]) {
+      expect(child.closest('[data-action]')).toBe(row);
+      expect(child.closest('[data-action]')!.dataset.id).toBe('codex');
+    }
+  });
+
+  it('keeps the Add account sheet outside the inert shell', () => {
+    /* The shell paints the dashboard and gets `inert`; the sheet is its sibling. */
+    const root = parseDom(
+      str(
+        renderScaffold({
+          inert: true,
+          header: renderTopbar({ theme: 'dark', view: 'templates' }),
+          body: html`<main class="stack"></main>`,
+          overlay: renderTemplatesScreen(),
+        }),
+      ),
+    );
+    const app = root.findAll((element) => element.classes.has('app'))[0]!;
+    expect(app.attrs.has('inert')).toBe(true);
+    expect(rowFor(root, 'claude').blocked()).toBe(false);
+    expect(root.findAll((element) => element.classes.has('sheet-row'))).toHaveLength(12);
+
+    /* Nested inside the shell instead, every row tap would be dead on iOS. */
+    const trapped = parseDom(
+      str(renderScaffold({ inert: true, header: html``, body: renderTemplatesScreen() })),
+    );
+    expect(rowFor(trapped, 'claude').blocked()).toBe(true);
+  });
+
+  it('dispatches PICK_TEMPLATE for every row and lands on its follow-up screen', () => {
+    for (const template of TEMPLATES) {
+      const root = sheetDom();
+      const events: AppEvent[] = [];
+      const before = reduceState(initialAppState('dark', false), { type: 'OPEN_TEMPLATES' });
+      expect(handleClick(rowFor(root, template.id), recorder(events))).toBe(true);
+      expect(events).toEqual([{ type: 'PICK_TEMPLATE', id: template.id, workerUrl: 'https://box.example.com/api' }]);
+
+      const after = reduceState(before, events[0]!);
+      const expected = template.group === 'plan' ? (template.id === 'grok' ? 'grok-token' : 'oauth') : 'template-form';
+      expect(after.screen.kind).toBe(expected);
+      if (after.screen.kind !== 'templates') {
+        expect(after.screen).toMatchObject({ kind: expected, template: { id: template.id } });
+      }
+    }
+  });
+
+  it('opens ChatGPT Plan and Claude Plan as direct mobile sign-in sheets', () => {
+    for (const [id, label] of [
+      ['codex', 'Sign in with ChatGPT'],
+      ['claude', 'Sign in with Claude'],
+    ] as const) {
+      const root = sheetDom();
+      const events: AppEvent[] = [];
+      handleClick(rowFor(root, id), recorder(events));
+      const screen = reduceState(initialAppState('dark', false), events[0]!).screen;
+      if (screen.kind !== 'oauth') throw new Error(`expected oauth for ${id}`);
+
+      const sheet = str(renderSheetFrame({ title: screen.template.title }, renderOAuth(screen.signIn)));
+      expect(sheet).toContain('data-action="oauth-start"');
+      expect(sheet).toContain(label);
+      expect(sheet).toContain('data-form="oauth"');
+      expect(sheet).toContain(pasteLabel(screen.template.id));
+      expect((sheet.match(/<input/g) ?? []).length).toBe(1);
+    }
+  });
+
+  it('opens Grok Plan as the token sheet', () => {
+    const root = sheetDom();
+    const events: AppEvent[] = [];
+    handleClick(rowFor(root, 'grok'), recorder(events));
+    const screen = reduceState(initialAppState('dark', false), events[0]!).screen;
+    if (screen.kind !== 'grok-token') throw new Error('expected grok-token');
+    const sheet = str(renderSheetFrame({ title: screen.template.title }, renderGrokToken(screen.form)));
+    expect(sheet).toContain('data-form="grok"');
+    expect(sheet).toContain('name="token"');
+    expect((sheet.match(/<input/g) ?? []).length).toBe(1);
+  });
+
+  it('opens a one-field API key form for every API row', () => {
+    for (const template of API_TEMPLATES) {
+      const root = sheetDom();
+      const events: AppEvent[] = [];
+      handleClick(rowFor(root, template.id), recorder(events));
+      const screen = reduceState(initialAppState('dark', false), events[0]!).screen;
+      if (screen.kind !== 'template-form') throw new Error(`expected template-form for ${template.id}`);
+      const sheet = str(renderSheetFrame({ title: screen.template.title }, renderTemplateForm(screen.form)));
+      expect(sheet).toContain('data-form="template"');
+      expect(sheet).toContain('name="secret"');
+      /* OpenAI's budget form names the key field Admin Key; the rest say API Key. */
+      expect(sheet).toMatch(/API Key|Admin Key/);
+    }
+  });
+
+  it('closes to the dashboard from Cancel and from the dimmed backdrop', () => {
+    for (const key of ['sheet-cancel', 'sheet-backdrop'] as const) {
+      const root = sheetDom();
+      const control = root.findAll((element) => element.classes.has(key))[0]!;
+      const events: AppEvent[] = [];
+      expect(handleClick(control, recorder(events))).toBe(true);
+      expect(events).toEqual([{ type: 'CLOSE_FLOW' }]);
+      expect(reduceState(initialAppState('dark', false), events[0]!).screen).toEqual({ kind: 'dashboard' });
+    }
+  });
+
+  it('refuses a malformed data-id instead of falling through to a blank screen', () => {
+    const bogus = parseDom('<div><button data-action="pick-template" data-id="&quot;codex&quot;"></button></div>');
+    const events: AppEvent[] = [];
+    expect(handleClick(bogus.findAll((element) => element.tag === 'button')[0]!, recorder(events))).toBe(false);
+    expect(events).toEqual([]);
+    expect(pickTemplateId('"codex"')).toBeNull();
+    expect(pickTemplateId('codex')).toBe('codex');
+  });
+
+  it('ignores taps with no action owner or an unknown action', () => {
+    for (const markup of ['<div><span>plain</span></div>', '<div><button data-action="teleport"></button></div>']) {
+      const root = parseDom(markup);
+      const target = root.findAll((element) => element.tag === 'span' || element.tag === 'button')[0]!;
+      expect(handleClick(target, recorder([]))).toBe(false);
+    }
+    expect(handleClick(null, recorder([]))).toBe(false);
+  });
+});
+
+/** Every handler records, so a wrong route shows up as an unexpected event. */
+function recorder(events: AppEvent[]): ClickHandlers {
+  const note = (message: string): void => {
+    events.push({ type: 'APP_ERROR', message });
+  };
+  return {
+    toggleTheme: () => note('toggle-theme'),
+    toggleView: () => note('toggle-view'),
+    refresh: () => note('refresh'),
+    reload: () => note('reload'),
+    toggleDetails: (providerId) => note(`toggle-details:${providerId}`),
+    addEntry: () => note('add-entry'),
+    pickTemplate: (id) => events.push({ type: 'PICK_TEMPLATE', id, workerUrl: 'https://box.example.com/api' }),
+    oauthStart: () => note('oauth-start'),
+    openMacSync: () => note('open-mac-sync'),
+    closeSheet: () => events.push({ type: 'CLOSE_FLOW' }),
+    generateMacCode: () => note('generate-mac-code'),
+    copyMacCode: (token) => note(`copy-mac-code:${token}`),
+    copyEndpoint: (token) => note(`copy-endpoint:${token}`),
+    editEntry: (id) => note(`edit-entry:${id}`),
+    deleteEntry: (id) => note(`delete-entry:${id}`),
+    newCode: () => note('new-code'),
+    revokeToken: (id) => note(`revoke-token:${id}`),
+    copyToken: (token) => note(`copy-token:${token}`),
+    closeSecret: () => note('close-secret'),
+    logout: () => note('logout'),
+  };
+}

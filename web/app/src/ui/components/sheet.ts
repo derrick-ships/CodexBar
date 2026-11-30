@@ -37,7 +37,12 @@ export interface SheetRow {
   action: string;
   title: string;
   hint: string;
-  attributes?: string;
+  /**
+   * Extra attributes as trusted markup (build them with `html`, not a plain
+   * string: a plain string is escaped a second time and `data-id` would reach
+   * the DOM as `"codex"` with quotes, so every row tap would no-op).
+   */
+  attributes?: Html;
   badge: Html;
   accent: string;
 }
@@ -49,7 +54,7 @@ export function renderSheetRow(row: SheetRow): Html {
       type="button"
       class="sheet-row"
       data-action="${row.action}"
-      ${row.attributes ? html`${row.attributes}` : null}
+      ${row.attributes ?? null}
       style="--accent:${row.accent}"
     >
       <span class="provider-badge" aria-hidden="true">${row.badge}</span>

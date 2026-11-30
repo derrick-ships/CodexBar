@@ -147,6 +147,15 @@ export function templateById(id: string): ProviderTemplate | null {
   return TEMPLATES.find((template) => template.id === id) ?? null;
 }
 
+/**
+ * The template a `data-id` names, or null. Exact match only: a stray quote,
+ * space or casing from a bad attribute is a miss, never a silent default.
+ */
+export function pickTemplateId(id: string | null | undefined): TemplateId | null {
+  const template = id ? templateById(id) : null;
+  return template ? template.id : null;
+}
+
 function renderTile(template: ProviderTemplate): Html {
   const brand = brandFor(template.providerId);
   return html`
@@ -200,7 +209,7 @@ function addAccountRow(template: ProviderTemplate): Html {
     action: 'pick-template',
     title: template.title,
     hint: addAccountAction(template),
-    attributes: `data-id="${template.id}" data-group="${template.group}"`,
+    attributes: html`data-id="${template.id}" data-group="${template.group}"`,
     badge: providerMark(template.key, 22),
     accent: brand.accent,
   });

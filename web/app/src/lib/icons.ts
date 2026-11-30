@@ -26,30 +26,34 @@ export const icons = {
   warning: () => svg('<path d="M12 9v4M12 17h.01M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>'),
 };
 
-/** The UsageBox mark: a 3x3 grid of rounded squares in the brand palette. */
+/**
+ * The UsageBox mark: a 3x3 grid of rounded squares in the brand palette.
+ * No background plate, so the grid floats on either theme. Dark tiles use the
+ * teal-forest green (`--mark-dark`) to stay vivid on near-black.
+ */
 export function logo(size = 28): Html {
-  const cells: Array<[number, number, string]> = [
-    [1, 1, '#255429'],
-    [2, 1, '#255429'],
-    [3, 1, '#C8D3BC'],
-    [1, 2, '#255429'],
-    [2, 2, '#A8F240'],
-    [3, 2, '#C8D3BC'],
-    [1, 3, '#C8D3BC'],
-    [2, 3, '#C8D3BC'],
-    [3, 3, '#A8F240'],
+  const cells: Array<[number, number, 'deep' | 'mid' | 'lime']> = [
+    [1, 1, 'deep'],
+    [2, 1, 'deep'],
+    [3, 1, 'mid'],
+    [1, 2, 'deep'],
+    [2, 2, 'lime'],
+    [3, 2, 'mid'],
+    [1, 3, 'mid'],
+    [2, 3, 'mid'],
+    [3, 3, 'lime'],
   ];
   const square = 8;
   const gap = 2;
-  const start = 2;
+  const start = 3;
   const body = cells
-    .map(([col, row, color]) => {
+    .map(([col, row, tone]) => {
       const x = start + (col - 1) * (square + gap);
       const y = start + (row - 1) * (square + gap);
-      return `<rect x="${x}" y="${y}" width="${square}" height="${square}" rx="2.2" fill="${color}"/>`;
+      return `<rect class="logo-tile" data-tone="${tone}" x="${x}" y="${y}" width="${square}" height="${square}" rx="2.2" fill="currentColor"/>`;
     })
     .join('');
   return raw(
-    `<svg class="logo" viewBox="0 0 32 32" width="${size}" height="${size}" aria-hidden="true" focusable="false"><rect x="0.5" y="0.5" width="31" height="31" rx="7.5" fill="#FFFFFF"/>${body}</svg>`,
+    `<svg class="logo" viewBox="0 0 32 32" width="${size}" height="${size}" aria-hidden="true" focusable="false" fill="none">${body}</svg>`,
   );
 }

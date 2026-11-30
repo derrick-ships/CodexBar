@@ -1,6 +1,6 @@
 import './ui/styles.css';
 import { api, ApiError } from './lib/api';
-import { attr, escapeHtml, html, raw, type Html } from './lib/html';
+import { escapeHtml, html, raw, type Html } from './lib/html';
 import {
   browserStorage,
   clearDashboardCache,
@@ -42,6 +42,8 @@ import {
   type TemplateId,
 } from './ui/components/templates';
 import { renderSheetFrame } from './ui/components/sheet';
+import { renderScaffold } from './ui/components/shell';
+import { handleClick, type ClickHandlers } from './ui/actions';
 import { providerMark } from './lib/providers';
 
 export type { AppEvent, AppScreen, AppState } from './lib/state';
@@ -174,17 +176,17 @@ function render(): void {
   }
 
   const sheet = isSheetScreen(screen);
-  root.innerHTML = html`
-    <div class="app" ${attr(sheet && 'aria-hidden="true" inert')}>
-      <a class="skip-link" href="#main">Skip to content</a>
+  /* The sheet is a sibling of `.app`: inside the inert shell it could not be tapped. */
+  root.innerHTML = renderScaffold({
+    inert: sheet,
+    header: html`
       ${state.offline ? html`<p class="offline-banner" role="status">Offline</p>` : null}
       ${renderTopbar({ theme: state.theme, view: topbarView(screen), refreshing: state.refreshing })}
-      <div id="live-region" class="sr-only" aria-live="polite" role="status"></div>
-      ${sheet ? renderDashboard(true) : renderBody(screen)}
-    </div>
-    ${sheet ? renderBody(screen) : null}
-    ${state.newSecret ? renderModal(state.newSecret) : null}
-  `.value;
+    `,
+    body: sheet ? renderDashboard(true) : renderBody(screen),
+    overlay: sheet ? renderBody(screen) : null,
+  }).value;
+  if (state.newSecret) root.insertAdjacentHTML('beforeend', renderModal(state.newSecret).value);
 
   if (state.newSecret) openModal();
   if (sheet && lastFocus === null) focusSheet();
@@ -735,77 +737,35 @@ function toggleDetails(providerId: string): void {
   card?.focus({ preventScroll: true });
 }
 
+/** Every click action, bound to this shell's state and API calls. */
+const clickHandlers: ClickHandlers = {
+  toggleTheme,
+  toggleView: () => {
+    if (state.screen.kind === 'settings') dispatch({ type: 'CLOSE_FLOW' });
+    else openSettings();
+  },
+  refresh: () => void handleRefresh(),
+  reload: () => void bootstrap(),
+  toggleDetails: (providerId) => toggleDetails(providerId),
+  addEntry: openTemplates,
+  pickTemplate: (id) => startTemplate(id),
+  oauthStart: () => void startOAuth(),
+  openMacSync: () => dispatch({ type: 'OPEN_MAC_SYNC', workerUrl: workerUrl() }),
+  closeSheet: () => dispatch({ type: 'CLOSE_FLOW' }),
+  generateMacCode: () => void generateMacCode(),
+  copyMacCode: (token) => void copyMacCode(token),
+  copyEndpoint: (token) => void copyEndpoint(token),
+  editEntry: (id) => startEditEntry(id),
+  deleteEntry: (id) => void deleteEntry(id),
+  newCode: () => void newCode(),
+  revokeToken: (id) => void revokeToken(id),
+  copyToken: (token) => void copyToken(token),
+  closeSecret: () => dispatch({ type: 'SET_SECRET', secret: null }),
+  logout: () => void signOut(),
+};
+
 document.addEventListener('click', (event) => {
-  const target = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-action]');
-  if (!target) return;
-  switch (target.dataset.action) {
-    case 'toggle-theme':
-      toggleTheme();
-      break;
-    case 'toggle-view':
-      if (state.screen.kind === 'settings') dispatch({ type: 'CLOSE_FLOW' });
-      else openSettings();
-      break;
-    case 'refresh':
-      void handleRefresh();
-      break;
-    case 'reload':
-      void bootstrap();
-      break;
-    case 'toggle-details':
-      if (target.dataset.provider) toggleDetails(target.dataset.provider);
-      break;
-    case 'add-entry':
-      openTemplates();
-      break;
-    case 'pick-template':
-      if (target.dataset.id) startTemplate(target.dataset.id as TemplateId);
-      break;
-    case 'oauth-start':
-      void startOAuth();
-      break;
-    case 'open-mac-sync':
-      dispatch({ type: 'OPEN_MAC_SYNC', workerUrl: workerUrl() });
-      break;
-    case 'close-sheet':
-      dispatch({ type: 'CLOSE_FLOW' });
-      break;
-    case 'generate-mac-code':
-      void generateMacCode();
-      break;
-    case 'copy-mac-code':
-      if (target.dataset.token) void copyMacCode(target.dataset.token);
-      break;
-    case 'copy-endpoint':
-      if (target.dataset.token) void copyEndpoint(target.dataset.token);
-      break;
-    case 'close-template':
-      dispatch({ type: 'CLOSE_FLOW' });
-      break;
-    case 'edit-entry':
-      if (target.dataset.id) startEditEntry(target.dataset.id);
-      break;
-    case 'delete-entry':
-      if (target.dataset.id) void deleteEntry(target.dataset.id);
-      break;
-    case 'new-code':
-      void newCode();
-      break;
-    case 'revoke-token':
-      if (target.dataset.id) void revokeToken(target.dataset.id);
-      break;
-    case 'copy-token':
-      if (target.dataset.token) void copyToken(target.dataset.token);
-      break;
-    case 'close-secret':
-      dispatch({ type: 'SET_SECRET', secret: null });
-      break;
-    case 'logout':
-      void signOut();
-      break;
-    default:
-      break;
-  }
+  handleClick(event.target as HTMLElement | null, clickHandlers);
 });
 
 document.addEventListener('submit', (event) => {
