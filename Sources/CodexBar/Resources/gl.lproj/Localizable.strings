@@ -2871,3 +2871,11 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo está a limitar as solicitudes. Téntao de novo máis tarde.";
 "MiMo request failed. Try refreshing later." = "Fallou a solicitude a MiMo. Tenta actualizar máis tarde.";
 "Skip cost refresh" = "Omitir a actualización do custo";
+
+"Refuseless" = "Refuseless";
+"Show Refuseless usage" = "Mostrar o uso de Refuseless";
+"Refuseless is rate limiting requests. Try again later." = "Refuseless está a limitar as solicitudes. Téntao de novo máis tarde.";
+"Refuseless request failed. Try refreshing later." = "Fallou a solicitude a Refuseless. Tenta actualizar máis tarde.";
+"Refuseless returned an unrecognized response. Update CodexBar and try again." = "Refuseless devolveu unha resposta descoñecida. Actualiza CodexBar e téntao de novo.";
+
+

@@ -2864,3 +2864,11 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo 正在限制请求频率。请稍后重试。";
 "MiMo request failed. Try refreshing later." = "MiMo 请求失败。请稍后尝试刷新。";
 "Skip cost refresh" = "跳过费用刷新";
+
+"Refuseless" = "Refuseless";
+"Show Refuseless usage" = "显示 Refuseless 用量";
+"Refuseless is rate limiting requests. Try again later." = "Refuseless 正在限制请求频率。请稍后重试。";
+"Refuseless request failed. Try refreshing later." = "Refuseless 请求失败。请稍后尝试刷新。";
+"Refuseless returned an unrecognized response. Update CodexBar and try again." = "Refuseless 返回了无法识别的响应。请更新 CodexBar 后重试。";
+
+

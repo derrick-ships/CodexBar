@@ -261,6 +261,7 @@ struct SettingsStoreAdditionalTests {
             .flora: [.automatic],
             .parallel: [.automatic],
             .tripo: [.automatic],
+            .refuseless: [.automatic],
             .aixy: [.automatic],
             .typesafe: [.automatic],
             .hyper: [.automatic],

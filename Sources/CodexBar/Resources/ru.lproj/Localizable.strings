@@ -2873,3 +2873,11 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo ограничивает частоту запросов. Повторите попытку позже.";
 "MiMo request failed. Try refreshing later." = "Запрос к MiMo не выполнен. Попробуйте обновить позже.";
 "Skip cost refresh" = "Пропустить обновление стоимости";
+
+"Refuseless" = "Refuseless";
+"Show Refuseless usage" = "Показывать использование Refuseless";
+"Refuseless is rate limiting requests. Try again later." = "Refuseless ограничивает частоту запросов. Повторите попытку позже.";
+"Refuseless request failed. Try refreshing later." = "Запрос к Refuseless не выполнен. Попробуйте обновить позже.";
+"Refuseless returned an unrecognized response. Update CodexBar and try again." = "Refuseless вернул неизвестный ответ. Обновите CodexBar и повторите попытку.";
+
+

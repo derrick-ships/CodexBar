@@ -2874,3 +2874,11 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo กำลังจำกัดความถี่ของคำขอ ลองอีกครั้งในภายหลัง";
 "MiMo request failed. Try refreshing later." = "คำขอ MiMo ล้มเหลว ลองรีเฟรชอีกครั้งในภายหลัง";
 "Skip cost refresh" = "ข้ามการรีเฟรชค่าใช้จ่าย";
+
+"Refuseless" = "Refuseless";
+"Show Refuseless usage" = "แสดงการใช้งาน Refuseless";
+"Refuseless is rate limiting requests. Try again later." = "Refuseless กำลังจำกัดความถี่ของคำขอ ลองอีกครั้งในภายหลัง";
+"Refuseless request failed. Try refreshing later." = "คำขอ Refuseless ล้มเหลว ลองรีเฟรชอีกครั้งในภายหลัง";
+"Refuseless returned an unrecognized response. Update CodexBar and try again." = "Refuseless ส่งการตอบกลับที่ไม่รู้จัก โปรดอัปเดต CodexBar แล้วลองอีกครั้ง";
+
+

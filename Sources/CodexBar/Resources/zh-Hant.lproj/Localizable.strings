@@ -2850,3 +2850,11 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo 正在限制請求頻率。請稍後再試。";
 "MiMo request failed. Try refreshing later." = "MiMo 請求失敗。請稍後嘗試重新整理。";
 "Skip cost refresh" = "略過費用重新整理";
+
+"Refuseless" = "Refuseless";
+"Show Refuseless usage" = "顯示 Refuseless 用量";
+"Refuseless is rate limiting requests. Try again later." = "Refuseless 正在限制請求頻率。請稍後再試。";
+"Refuseless request failed. Try refreshing later." = "Refuseless 請求失敗。請稍後嘗試重新整理。";
+"Refuseless returned an unrecognized response. Update CodexBar and try again." = "Refuseless 傳回了無法辨識的回應。請更新 CodexBar 後再試。";
+
+

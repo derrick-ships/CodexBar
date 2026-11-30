@@ -2872,3 +2872,11 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo がリクエストの頻度を制限しています。後でもう一度お試しください。";
 "MiMo request failed. Try refreshing later." = "MiMo へのリクエストに失敗しました。後でもう一度更新してください。";
 "Skip cost refresh" = "コストの更新をスキップ";
+
+"Refuseless" = "Refuseless";
+"Show Refuseless usage" = "Refuseless の使用状況を表示";
+"Refuseless is rate limiting requests. Try again later." = "Refuseless がリクエストの頻度を制限しています。後でもう一度お試しください。";
+"Refuseless request failed. Try refreshing later." = "Refuseless へのリクエストに失敗しました。後でもう一度更新してください。";
+"Refuseless returned an unrecognized response. Update CodexBar and try again." = "Refuseless から認識できない応答が返されました。CodexBar を更新して、もう一度お試しください。";
+
+

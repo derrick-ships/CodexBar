@@ -134,6 +134,8 @@ public enum UsageProvider: String, CaseIterable, Sendable, Codable {
     case tripo
     case googledeveloper
     case trustedrouter
+    case refuseless
+    case customendpoint
 }
 
 // swiftformat:enable sortDeclarations

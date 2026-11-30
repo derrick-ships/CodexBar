@@ -2875,3 +2875,11 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo istek sıklığını sınırlıyor. Daha sonra tekrar deneyin.";
 "MiMo request failed. Try refreshing later." = "MiMo isteği başarısız oldu. Daha sonra yeniden yenileyin.";
 "Skip cost refresh" = "Maliyet yenilemeyi atla";
+
+"Refuseless" = "Refuseless";
+"Show Refuseless usage" = "Refuseless kullanımını göster";
+"Refuseless is rate limiting requests. Try again later." = "Refuseless istek sıklığını sınırlıyor. Daha sonra tekrar deneyin.";
+"Refuseless request failed. Try refreshing later." = "Refuseless isteği başarısız oldu. Daha sonra yeniden yenileyin.";
+"Refuseless returned an unrecognized response. Update CodexBar and try again." = "Refuseless tanınmayan bir yanıt döndürdü. CodexBar’ı güncelleyip tekrar deneyin.";
+
+

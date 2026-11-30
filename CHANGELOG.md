@@ -2,6 +2,10 @@
 
 ## 0.85.1 — Unreleased
 
+### Added
+
+- Providers: show Refuseless.com USD credits, including the wallet balance, reservations, and the key's optional spend limit.
+
 ## 0.85.0 — 2026-11-21
 
 ### Highlights

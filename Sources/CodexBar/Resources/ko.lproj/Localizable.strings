@@ -2840,3 +2840,11 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo가 요청 빈도를 제한하고 있습니다. 나중에 다시 시도하세요.";
 "MiMo request failed. Try refreshing later." = "MiMo 요청에 실패했습니다. 나중에 다시 새로 고침하세요.";
 "Skip cost refresh" = "비용 새로 고침 건너뛰기";
+
+"Refuseless" = "Refuseless";
+"Show Refuseless usage" = "Refuseless 사용량 표시";
+"Refuseless is rate limiting requests. Try again later." = "Refuseless가 요청 빈도를 제한하고 있습니다. 나중에 다시 시도하세요.";
+"Refuseless request failed. Try refreshing later." = "Refuseless 요청에 실패했습니다. 나중에 다시 새로 고침하세요.";
+"Refuseless returned an unrecognized response. Update CodexBar and try again." = "Refuseless가 알 수 없는 응답을 반환했습니다. CodexBar를 업데이트하고 다시 시도하세요.";
+
+
