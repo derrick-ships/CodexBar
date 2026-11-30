@@ -186,6 +186,19 @@ export function renderEmptyDashboard(): Html {
   return html`<div class="thumb-deck">${renderTemplateGrid()}</div>`;
 }
 
+/** The dedicated templates screen: the same grid, reachable from +, with a Back control. */
+export function renderTemplatesScreen(): Html {
+  return html`
+    <main id="main" class="stack sheet">
+      <div class="sheet-head">
+        <button type="button" class="btn btn-secondary btn-sm" data-action="close-template">Back</button>
+        <h2 class="sheet-title">Add provider</h2>
+      </div>
+      ${renderTemplateGrid()}
+    </main>
+  `;
+}
+
 export type TemplateRoute =
   | { view: 'connect-mac'; templateId: TemplateId }
   | { view: 'template-form'; form: TemplateFormState };

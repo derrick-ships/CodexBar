@@ -302,6 +302,10 @@ export async function refresh(env:Env, now=new Date(), only?:string) {
   const existing = new Map<string,Snapshot>();
   for(const row of (await env.DB.prepare('SELECT * FROM snapshots').all<Snapshot>()).results) existing.set(row.provider_id,row);
   // Fan out every provider at once; a rejection or hang is contained per entry.
-  await Promise.allSettled(targets.map(e=>refreshEntry(env,e,existing.get(e.provider_id) ?? null,now)));
-  await env.DB.prepare("INSERT INTO sync_metadata (source,updated_at) VALUES ('cloud',?) ON CONFLICT(source) DO UPDATE SET updated_at=excluded.updated_at").bind(now.toISOString()).run();
+  const results=await Promise.allSettled(targets.map(e=>refreshEntry(env,e,existing.get(e.provider_id) ?? null,now)));
+  // Only advance the 'cloud' sync timestamp when the run actually synced something:
+  // at least one entry produced an 'ok' snapshot that persisted to the DB, or there
+  // were no entries to sync at all. A total failure must not look freshly synced.
+  const synced=results.some(r=>r.status==='fulfilled' && r.value?.status==='ok');
+  if(synced || targets.length===0) await env.DB.prepare("INSERT INTO sync_metadata (source,updated_at) VALUES ('cloud',?) ON CONFLICT(source) DO UPDATE SET updated_at=excluded.updated_at").bind(now.toISOString()).run();
 }

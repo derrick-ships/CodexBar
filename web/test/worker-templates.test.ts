@@ -358,6 +358,56 @@ describe('native opendesign template', () => {
   });
 });
 
+const cloudSync=async()=>(await db.prepare("SELECT * FROM sync_metadata WHERE source = 'cloud'").first()) as any;
+
+describe('sync_metadata advances only on a real sync (SM-D)', () => {
+  it('does not advance cloud sync time when every provider fails', async () => {
+    await seedVault('openrouter','openrouter','api_key',{secret:'r'});
+    await seedVault('deepseek','deepseek','api_key',{secret:'d'});
+    vi.stubGlobal('fetch', vi.fn(async(input:any)=>{
+      const url=String(input);
+      if(url.includes('openrouter')) throw new Error('network down');
+      return new Response('boom',{status:500});
+    }));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    expect(await cloudSync()).toBeFalsy();
+    vi.unstubAllGlobals();
+  });
+  it('advances cloud sync time when at least one provider succeeds', async () => {
+    await seedVault('openrouter','openrouter','api_key',{secret:'r'});
+    await seedVault('deepseek','deepseek','api_key',{secret:'d'});
+    vi.stubGlobal('fetch', vi.fn(async(input:any)=>{
+      const url=String(input);
+      if(url.includes('openrouter')) return Response.json({data:{total_credits:10,total_usage:0}});
+      return new Response('boom',{status:500});
+    }));
+    const now=new Date('2025-03-01T12:00:00Z');
+    await refresh(env, now);
+    const row=await cloudSync();
+    expect(row.updated_at).toBe(now.toISOString());
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('OAuth callback error paths clear oauth_state (SM-C)', () => {
+  it('clears the state cookie on an invalid state (400)', async () => {
+    const res=await request('/api/auth/github/callback?code=123&state=abc','GET',undefined,{Cookie:'oauth_state=wrong'});
+    expect(res.status).toBe(400);
+    const setCookie=res.headers.get('set-cookie') ?? '';
+    expect(setCookie).toContain('oauth_state=');
+    expect(setCookie).toContain('Max-Age=0');
+  });
+  it('clears the state cookie when the login is not allowlisted (403)', async () => {
+    vi.stubGlobal('fetch',vi.fn().mockResolvedValueOnce(Response.json({access_token:'fake'})).mockResolvedValueOnce(Response.json({login:'intruder'})));
+    const res=await request('/api/auth/github/callback?code=123&state=abc','GET',undefined,{Cookie:'oauth_state=abc'});
+    expect(res.status).toBe(403);
+    const setCookie=res.headers.get('set-cookie') ?? '';
+    expect(setCookie).toContain('oauth_state=');
+    expect(setCookie).toContain('Max-Age=0');
+    vi.unstubAllGlobals();
+  });
+});
+
 describe('PUT /api/vault/:id?refresh=1', () => {
   it('refreshes the single entry on save and returns its snapshot', async () => {
     await seedVault('other','openrouter','api_key',{secret:'r'});

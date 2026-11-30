@@ -16,17 +16,37 @@ const WHITE = [255, 255, 255];
 const FOREST = [37, 84, 41]; // #255429
 const LIME = [168, 242, 64]; // #A8F240
 const SAGE = [200, 211, 188]; // #C8D3BC
+const DARK_BG = [11, 16, 12]; // #0B100C
+const DARK_FOREST = [46, 107, 52]; // #2E6B34
+const DARK_SAGE = [159, 179, 147]; // #9FB393
 const SS = 4;
 
 // 3x3 grid, matching public/icons/icon.svg exactly.
 // Row 1: forest, forest, sage
 // Row 2: forest, lime, sage
 // Row 3: sage, sage, lime
-const cells = [
+const lightCells = [
   [FOREST, FOREST, SAGE],
   [FOREST, LIME, SAGE],
   [SAGE, SAGE, LIME],
 ];
+
+// Dark variant: lifted forest on the near-black field so the grid still reads.
+const darkCells = [
+  [DARK_FOREST, DARK_FOREST, DARK_SAGE],
+  [DARK_FOREST, LIME, DARK_SAGE],
+  [DARK_SAGE, DARK_SAGE, LIME],
+];
+
+/* Variant matrix:
+   - light: white rounded square, standard grid
+   - dark: #0B100C rounded square, dark-tuned grid
+   - transparent: transparent field, standard grid (no square behind the cells) */
+const VARIANTS = {
+  light: { cells: lightCells, background: WHITE, rounded: true },
+  dark: { cells: darkCells, background: DARK_BG, rounded: true },
+  transparent: { cells: lightCells, background: null, rounded: false },
+};
 
 const origin = 96;
 const size = 92;
@@ -43,7 +63,7 @@ const inRoundedRect = (px, py, x, y, w, h, r) => {
   return dx * dx + dy * dy <= r * r;
 };
 
-function colorAt(px, py, { maskable }) {
+function colorAt(px, py, { maskable, cells }) {
   const scale = maskable ? 0.72 : 1;
   const offset = (1 - scale) / 2;
   const ux = (px / 512 - offset) / scale;
@@ -61,7 +81,8 @@ function colorAt(px, py, { maskable }) {
   return null;
 }
 
-function render(pixelSize, { maskable = false } = {}) {
+function render(pixelSize, { maskable = false, variant = 'light' } = {}) {
+  const { cells, background, rounded } = VARIANTS[variant];
   const scale = 512 / pixelSize;
   const buffer = Buffer.alloc(pixelSize * pixelSize * 4);
 
@@ -75,13 +96,22 @@ function render(pixelSize, { maskable = false } = {}) {
         for (let sx = 0; sx < SS; sx += 1) {
           const px = (x + (sx + 0.5) / SS) * scale;
           const py = (y + (sy + 0.5) / SS) * scale;
-          let color = WHITE;
-          let alpha = 1;
-          if (!maskable && !inRoundedRect(px, py, 0, 0, 512, 512, bgRadius)) {
-            color = [0, 0, 0];
-            alpha = 0;
+          let color = [0, 0, 0];
+          let alpha = 0;
+          if (background === null) {
+            // Transparent field: only the grid cells paint.
+            const cell = colorAt(px, py, { maskable, cells });
+            if (cell) {
+              color = cell;
+              alpha = 1;
+            }
           } else {
-            color = colorAt(px, py, { maskable }) ?? WHITE;
+            // A maskable icon keeps a full square; the launcher supplies its own crop.
+            const inside = !rounded || maskable || inRoundedRect(px, py, 0, 0, 512, 512, bgRadius);
+            if (inside) {
+              color = colorAt(px, py, { maskable, cells }) ?? background;
+              alpha = 1;
+            }
           }
           r += color[0] * alpha;
           g += color[1] * alpha;
@@ -142,11 +172,51 @@ function encodePng(rgba, width, height) {
   ]);
 }
 
+const hex = ([r, g, b]) =>
+  `#${[r, g, b].map((c) => c.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+
+function svg(variant) {
+  const { cells, background } = VARIANTS[variant];
+  const backdrop =
+    background === null
+      ? ''
+      : `\n  <rect width="512" height="512" rx="112" fill="${hex(background)}"/>`;
+  const grid = cells
+    .flatMap((row, rowIndex) =>
+      row.map(
+        (color, colIndex) =>
+          `    <rect x="${origin + colIndex * (size + gap)}" y="${origin + rowIndex * (size + gap)}" width="${size}" height="${size}" rx="${radius}" fill="${hex(color)}"/>`,
+      ),
+    )
+    .join('\n');
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="UsageBox">${backdrop}
+  <g>
+${grid}
+  </g>
+</svg>
+`;
+}
+
+const svgNames = {
+  'icon.svg': 'light',
+  'logo-light.svg': 'light',
+  'logo-dark.svg': 'dark',
+  'logo-transparent.svg': 'transparent',
+};
+
+for (const [name, variant] of Object.entries(svgNames)) {
+  writeFileSync(resolve(outDir, name), svg(variant));
+  process.stdout.write(`wrote ${name}\n`);
+}
+
 const targets = [
-  ['icon-192.png', 192, {}],
-  ['icon-512.png', 512, {}],
-  ['icon-maskable-512.png', 512, { maskable: true }],
-  ['apple-touch-icon.png', 180, {}],
+  ['icon-192.png', 192, { variant: 'light' }],
+  ['icon-512.png', 512, { variant: 'light' }],
+  ['icon-maskable-512.png', 512, { maskable: true, variant: 'light' }],
+  ['apple-touch-icon.png', 180, { variant: 'light' }],
+  ['logo-transparent-512.png', 512, { variant: 'transparent' }],
+  ['logo-light-512.png', 512, { variant: 'light' }],
+  ['logo-dark-512.png', 512, { variant: 'dark' }],
 ];
 
 for (const [name, pixelSize, options] of targets) {

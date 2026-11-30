@@ -17,6 +17,7 @@ import {
   renderEmptyDashboard,
   renderTemplateForm,
   renderTemplateGrid,
+  renderTemplatesScreen,
   templateById,
   templateFormFor,
   templateRoute,
@@ -34,6 +35,13 @@ import {
   type StorageLike,
 } from '../app/src/lib/cache';
 import { logo } from '../app/src/lib/icons';
+import {
+  emptySettings,
+  formScreen,
+  initialAppState,
+  reduceState,
+  type AppState,
+} from '../app/src/lib/state';
 import type { DashboardResponse, DashboardSummary, Snapshot, VaultEntry } from '../app/src/lib/types';
 
 const snapshot = (overrides: Partial<Snapshot> = {}): Snapshot => ({
@@ -654,14 +662,14 @@ describe('single-request boot', () => {
   });
 
   it('clears the cache and shows the gate on a 401', () => {
-    expect(main).toContain('showGate');
+    expect(main).toContain('UNAUTH_401');
     expect(main).toContain('clearDashboardCache');
     expect(main).toContain('error.status === 401');
   });
 
   it('saves templates with refresh=1 and returns to the dashboard', () => {
     expect(main).toContain('api.vault.save(id, parsed.body, true)');
-    expect(main).toContain("state.view = 'dashboard'");
+    expect(main).toContain("type: 'CLOSE_FLOW'");
   });
 });
 
@@ -702,5 +710,270 @@ describe('UI source hygiene', () => {
     expect(css).toContain('--radius-card: 24px');
     expect(css).toContain('#a8f240');
     expect(css).toContain('#255429');
+  });
+});
+
+describe('app shell state machine (SM-A)', () => {
+  const populated: DashboardResponse = {
+    snapshots: [snapshot()],
+    summary: { total_remaining_usd: 66.4, active_providers: 1, last_mac_sync_at: null, last_cloud_refresh_at: null },
+  };
+
+  const dash: AppState = reduceState(initialAppState('dark', false), {
+    type: 'LOADED',
+    dashboard: populated,
+  });
+
+  it('boots to the dashboard from cache and to the gate without one', () => {
+    expect(reduceState(initialAppState('dark', false), { type: 'BOOT', cached: null, theme: 'dark' }).screen).toEqual({
+      kind: 'gate',
+      error: null,
+    });
+    const cached = reduceState(initialAppState('dark', false), {
+      type: 'BOOT',
+      cached: populated,
+      theme: 'light',
+    });
+    expect(cached.screen).toEqual({ kind: 'dashboard' });
+    expect(cached.dashboard).toEqual(populated);
+    expect(cached.theme).toBe('light');
+  });
+
+  it('sends + from a populated dashboard to the templates screen', () => {
+    expect(dash.screen).toEqual({ kind: 'dashboard' });
+    const next = reduceState(dash, { type: 'OPEN_TEMPLATES' });
+    expect(next.screen).toEqual({ kind: 'templates' });
+  });
+
+  it('sends + from settings to the templates screen too', () => {
+    const settings = reduceState(dash, { type: 'OPEN_SETTINGS' });
+    expect(settings.screen.kind).toBe('settings');
+    expect(reduceState(settings, { type: 'OPEN_TEMPLATES' }).screen).toEqual({ kind: 'templates' });
+  });
+
+  it('opens an API template as a form that owns its template', () => {
+    const state = reduceState(reduceState(dash, { type: 'OPEN_TEMPLATES' }), {
+      type: 'PICK_TEMPLATE',
+      id: 'deepseek',
+      workerUrl: 'https://box.example.com/api',
+    });
+    expect(state.screen.kind).toBe('template-form');
+    if (state.screen.kind !== 'template-form') throw new Error('expected template-form');
+    expect(state.screen.template.id).toBe('deepseek');
+    expect(state.screen.form.templateId).toBe('deepseek');
+    expect(state.screen.editing).toBeNull();
+  });
+
+  it('opens a plan template as Connect Mac', () => {
+    const state = reduceState(dash, {
+      type: 'PICK_TEMPLATE',
+      id: 'codex',
+      workerUrl: 'https://box.example.com/api',
+    });
+    expect(state.screen.kind).toBe('connect-mac');
+    if (state.screen.kind !== 'connect-mac') throw new Error('expected connect-mac');
+    expect(state.screen.template.id).toBe('codex');
+    expect(state.screen.connect.workerUrl).toBe('https://box.example.com/api');
+  });
+
+  it('resets everything to the gate on a 401 and on sign-out', () => {
+    const busy = reduceState(
+      { ...dash, settingsLoaded: true, newSecret: { token: 'tok', copied: false }, settings: { ...emptySettings(), entries: [entry()] } },
+      { type: 'OPEN_SETTINGS' },
+    );
+    const after401 = reduceState(busy, { type: 'UNAUTH_401' });
+    expect(after401.screen).toEqual({ kind: 'gate', error: null });
+    expect(after401.dashboard).toBeNull();
+    expect(after401.settingsLoaded).toBe(false);
+    expect(after401.settings.entries).toEqual([]);
+    expect(after401.settings.tokens).toEqual([]);
+    expect(after401.newSecret).toBeNull();
+
+    const afterSignOut = reduceState(busy, { type: 'SIGN_OUT' });
+    expect(afterSignOut.screen).toEqual({ kind: 'gate', error: null });
+    expect(afterSignOut.dashboard).toBeNull();
+    expect(afterSignOut.settingsLoaded).toBe(false);
+  });
+
+  it('keeps the cached dashboard on a failed reload but errors with nothing cached', () => {
+    expect(reduceState(dash, { type: 'LOAD_FAILED', message: 'offline' }).screen).toEqual({ kind: 'dashboard' });
+    const blank = reduceState(initialAppState('dark', false), { type: 'LOAD_FAILED', message: 'boom' });
+    expect(blank.screen).toEqual({ kind: 'error', message: 'boom' });
+  });
+
+  it('renders the full grid plus a back control from the templates screen', () => {
+    const out = str(renderTemplatesScreen());
+    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(12);
+    expect(out).toContain('data-action="close-template"');
+    expect(out).toContain('Back');
+    expect(out).toContain('Plans');
+    expect(out).toContain('APIs');
+    expect(out).not.toContain('thumb-deck');
+    /* Reaching the screen from a populated dashboard is the regression under test. */
+    const screen = reduceState(dash, { type: 'OPEN_TEMPLATES' }).screen;
+    expect(screen.kind).toBe('templates');
+  });
+
+  it('carries an edited vault entry on the form screen', () => {
+    const target = templateById('openai');
+    if (!target) throw new Error('missing openai template');
+    const editing = entry();
+    const screen = formScreen(target, templateFormFor('openai', true), editing);
+    const state = reduceState(dash, { type: 'EDIT_TEMPLATE', template: target, form: screen.form, entry: editing });
+    expect(state.screen.kind).toBe('template-form');
+    if (state.screen.kind !== 'template-form') throw new Error('expected template-form');
+    expect(state.screen.editing?.id).toBe('openai');
+    expect(state.screen.form.editing).toBe(true);
+  });
+});
+
+function entry(): VaultEntry {
+  return {
+    id: 'openai',
+    provider_id: 'openai',
+    label: 'OpenAI Credits',
+    kind: 'openai_budget',
+    updated_at: '2025-11-29T12:00:00.000Z',
+    configured: true,
+    monthlyBudgetUSD: 100,
+    resetDayOfMonth: 1,
+  };
+}
+
+describe('iOS horizontal clipping', () => {
+  const css = readFileSync('app/src/ui/styles.css', 'utf8');
+
+  const rule = (selector: string): string => {
+    const index = css.indexOf(`${selector} {`);
+    expect(index).toBeGreaterThanOrEqual(0);
+    return css.slice(index, css.indexOf('}', index));
+  };
+
+  it('clips overflow at the document and app frame', () => {
+    expect(css).toContain('overflow-x: clip');
+    const app = rule('.app');
+    expect(app).toContain('overflow-x: clip');
+    expect(app).toContain('max-width: 520px');
+    expect(app).toContain('width: 100%');
+    expect(app).toContain('box-sizing: border-box');
+  });
+
+  it('lets the brand shrink while the actions stay fixed', () => {
+    const brand = rule('.brand');
+    expect(brand).toContain('min-width: 0');
+    expect(brand).toContain('flex: 1 1 auto');
+    expect(brand).toContain('overflow: hidden');
+    const name = rule('.brand-name');
+    expect(name).toContain('min-width: 0');
+    expect(name).toContain('text-overflow: ellipsis');
+    expect(name).toContain('white-space: nowrap');
+    const actions = rule('.topbar-actions');
+    expect(actions).toContain('flex: 0 0 auto');
+    expect(actions).toContain('gap: 6px');
+  });
+
+  it('keeps the topbar inside the app with no negative margins', () => {
+    const topbar = rule('.topbar');
+    expect(topbar).not.toMatch(/margin[^;]*-\d/);
+    expect(topbar).toContain('margin: 0 0 1rem');
+    expect(topbar).toContain('gap: 8px');
+    expect(topbar).toContain('min-width: 0');
+    expect(rule('.topbar-actions .icon-btn')).toContain('2.75rem');
+  });
+
+  it('guards cards and the hero value', () => {
+    const card = rule('.card');
+    expect(card).toContain('min-width: 0');
+    expect(card).toContain('overflow: hidden');
+    const hero = rule('.hero');
+    expect(hero).toContain('clamp(2.1rem, 9vw, 3rem)');
+    expect(hero).toContain('min-width: 0');
+    expect(hero).toContain('overflow-wrap: anywhere');
+  });
+});
+
+describe('service worker cache lifecycle (SM-B)', () => {
+  const sw = readFileSync('app/public/sw.js', 'utf8');
+
+  it('uses the v3 cache names', () => {
+    expect(sw).toContain("'usagebox-shell-v3'");
+    expect(sw).toContain("'usagebox-assets-v3'");
+    expect(sw).not.toContain("'usagebox-shell-v1'");
+    expect(sw).not.toContain("'usagebox-immutable-v1'");
+  });
+
+  it('prunes every cache outside the current pair on activate', () => {
+    const activate = sw.slice(sw.indexOf("addEventListener('activate'"), sw.indexOf("addEventListener('fetch'"));
+    expect(activate).toContain('.keys()');
+    expect(activate).toContain('caches.delete(key)');
+    expect(activate).toContain('self.clients.claim()');
+    expect(activate).toContain('[SHELL_CACHE, IMMUTABLE_CACHE]');
+  });
+
+  it('activates immediately on install', () => {
+    expect(sw.slice(sw.indexOf("addEventListener('install'"), sw.indexOf("addEventListener('activate'"))).toContain(
+      'self.skipWaiting()',
+    );
+  });
+
+  it('serves navigation network-first with an offline cache fallback', () => {
+    const navigation = sw.slice(sw.indexOf("request.mode === 'navigate'"));
+    expect(navigation).toContain("await fetch(request, { cache: 'reload' })");
+    expect(navigation).toContain('catch');
+    expect(navigation).toContain("cache.match('/')");
+    expect(navigation).not.toContain('stale-while-revalidate');
+    expect(sw).toContain("url.pathname.startsWith('/api/')");
+    expect(sw).toContain("cache: 'no-store'");
+  });
+});
+
+describe('logo variants', () => {
+  it('ships light, dark and transparent svg marks', () => {
+    const light = readFileSync('app/public/icons/logo-light.svg', 'utf8');
+    const dark = readFileSync('app/public/icons/logo-dark.svg', 'utf8');
+    const transparent = readFileSync('app/public/icons/logo-transparent.svg', 'utf8');
+
+    expect(light).toContain('fill="#FFFFFF"');
+    expect(light).toContain('fill="#255429"');
+    expect(light).toContain('fill="#A8F240"');
+    expect((light.match(/<rect/g) ?? []).length).toBe(10);
+
+    expect(dark).toContain('fill="#0B100C"');
+    expect(dark).toContain('fill="#2E6B34"');
+    expect(dark).toContain('fill="#A8F240"');
+    expect(dark).toContain('fill="#9FB393"');
+    expect(dark).not.toContain('fill="#255429"');
+    expect((dark.match(/<rect/g) ?? []).length).toBe(10);
+
+    expect(transparent).not.toContain('width="512" height="512" rx="112"');
+    expect(transparent).toContain('fill="#255429"');
+    expect((transparent.match(/<rect/g) ?? []).length).toBe(9);
+  });
+
+  it('ships matching 512px pngs', () => {
+    for (const name of ['logo-light-512.png', 'logo-dark-512.png', 'logo-transparent-512.png']) {
+      const png = readFileSync(`app/public/icons/${name}`);
+      expect(png.subarray(1, 4).toString('ascii')).toBe('PNG');
+      expect(png.readUInt32BE(16)).toBe(512);
+      expect(png.readUInt32BE(20)).toBe(512);
+    }
+  });
+
+  it('generates all published icon names', () => {
+    const script = readFileSync('app/scripts/generate-icons.mjs', 'utf8');
+    for (const name of [
+      'icon.svg',
+      'logo-light.svg',
+      'logo-dark.svg',
+      'logo-transparent.svg',
+      'logo-light-512.png',
+      'logo-dark-512.png',
+      'logo-transparent-512.png',
+      'icon-maskable-512.png',
+      'apple-touch-icon.png',
+    ]) {
+      expect(script).toContain(name);
+    }
+    expect(script).toContain('#2E6B34'.toUpperCase());
   });
 });

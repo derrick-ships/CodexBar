@@ -55,13 +55,19 @@
   box-sizing: border-box;
 }
 
+html,
+body {
+  max-width: 100%;
+  overflow-x: clip;
+  margin: 0;
+}
+
 html {
   font-size: 112.5%; /* 18px base */
   -webkit-text-size-adjust: 100%;
 }
 
 body {
-  margin: 0;
   min-height: 100dvh;
   background: var(--bg);
   color: var(--text);
@@ -152,8 +158,11 @@ svg.mark {
   display: flex;
   flex-direction: column;
   min-height: 100dvh;
-  max-width: var(--max-width);
+  width: 100%;
+  max-width: 520px;
   margin: 0 auto;
+  overflow-x: clip;
+  box-sizing: border-box;
   padding:
     max(0.75rem, env(safe-area-inset-top))
     max(1rem, env(safe-area-inset-right))
@@ -176,10 +185,11 @@ svg.mark {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: 8px;
+  min-width: 0;
   min-height: var(--tap);
-  margin: -0.25rem -0.25rem 1rem;
-  padding: 0.25rem;
+  margin: 0 0 1rem;
+  padding: 0.25rem 0;
   background: color-mix(in srgb, var(--bg) 90%, transparent);
   backdrop-filter: blur(14px);
 }
@@ -188,6 +198,9 @@ svg.mark {
   display: flex;
   align-items: center;
   gap: 0.55rem;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
   color: var(--text);
   font-size: 1.22rem;
   font-weight: 750;
@@ -195,14 +208,29 @@ svg.mark {
 }
 
 .brand .logo {
+  flex: none;
   border-radius: 9px;
   box-shadow: 0 2px 8px rgb(17 24 18 / 0.14);
+}
+
+.brand-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .topbar-actions {
   display: flex;
   align-items: center;
-  gap: 0.1rem;
+  flex: 0 0 auto;
+  gap: 6px;
+}
+
+/* Four 44pt controls plus the brand must fit 375pt even with Dynamic Type. */
+.topbar-actions .icon-btn {
+  width: 2.75rem;
+  height: 2.75rem;
 }
 
 /* ---------- Buttons ---------- */
@@ -311,6 +339,8 @@ svg.mark {
 /* ---------- Cards ---------- */
 
 .card {
+  min-width: 0;
+  overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
   background: var(--surface);
@@ -456,11 +486,13 @@ svg.mark {
 .hero {
   display: block;
   margin: 0.15rem 0 0.1rem;
-  font-size: 2.7rem;
+  min-width: 0;
+  font-size: clamp(2.1rem, 9vw, 3rem);
   font-weight: 800;
   line-height: 1.02;
   letter-spacing: -0.045em;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
 .hero-muted {
@@ -559,6 +591,13 @@ svg.mark {
   display: flex;
   flex-direction: column;
   gap: 1.1rem;
+}
+
+.sheet-head {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: var(--tap);
 }
 
 .sheet-title {

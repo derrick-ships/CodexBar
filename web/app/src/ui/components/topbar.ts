@@ -2,9 +2,11 @@ import { attr, html, type Html } from '../../lib/html';
 import { icons, logo } from '../../lib/icons';
 import type { Theme } from '../../lib/types';
 
+export type TopbarView = 'dashboard' | 'templates' | 'settings';
+
 export interface TopbarState {
   theme: Theme;
-  view: 'dashboard' | 'settings';
+  view: TopbarView;
   refreshing?: boolean;
 }
 
