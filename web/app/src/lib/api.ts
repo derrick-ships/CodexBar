@@ -57,6 +57,12 @@ export const api = {
   dashboard: () => send('GET', '/dashboard') as Promise<import('./types').DashboardResponse>,
   refresh: () => send('POST', '/refresh') as Promise<{ ok: boolean }>,
   logout: () => send('POST', '/auth/logout') as Promise<null>,
+  oauth: {
+    start: (provider: string) =>
+      send('POST', '/oauth/start', { provider }) as Promise<{ authorize_url: string }>,
+    complete: (provider: string, input: string) =>
+      send('POST', '/oauth/complete', { provider, input }) as Promise<{ ok: boolean }>,
+  },
   vault: {
     list: () => send('GET', '/vault') as Promise<import('./types').VaultEntry[]>,
     save: (id: string, entry: import('./types').VaultWrite, refreshNow = false) =>

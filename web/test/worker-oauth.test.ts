@@ -1,0 +1,212 @@
+import {beforeAll, afterAll, beforeEach, describe, it, expect, vi} from 'vitest';
+import {Miniflare} from 'miniflare';
+import {readFileSync} from 'node:fs';
+import worker from '../src/worker/index';
+import {hash, encrypt, decrypt} from '../src/worker/crypto';
+import {refresh} from '../src/worker/refresh';
+
+const mf = new Miniflare({modules:true,script:'export default {fetch(){return new Response("ok")}}',d1Databases:['DB'],compatibilityDate:'2025-11-29'});
+const masterKey = btoa('a'.repeat(32));
+let db:any; const env:any={VAULT_MASTER_KEY:masterKey,GITHUB_CLIENT_ID:'client',GITHUB_CLIENT_SECRET:'fake',ALLOWED_GITHUB_LOGIN:'derrick-ships'};
+const ctx:any={waitUntil(){}};
+const request=async(path:string,method='GET',body?:unknown,headers:Record<string,string>={})=>worker.fetch(new Request('https://example.com'+path,{method,headers:{...(body===undefined?{}:{'Content-Type':'application/json'}),...headers},body:body===undefined?undefined:JSON.stringify(body)}),env,ctx);
+const logged=(path:string,method='GET',body?:unknown,cookie='session=test-session')=>request(path,method,body,{Cookie:cookie});
+
+beforeAll(async()=>{db=await mf.getD1Database('DB'); env.DB=db; for(const sql of readFileSync('migrations/0001_init.sql','utf8').split(';').filter(x=>x.trim())) await db.prepare(sql).run();});
+beforeEach(async()=>{vi.restoreAllMocks(); for(const table of ['sessions','vault_entries','device_tokens','snapshots','sync_metadata']) await db.prepare(`DELETE FROM ${table}`).run(); await db.prepare('INSERT INTO sessions VALUES (?,?,?,?)').bind(await hash('test-session'),'derrick-ships','2099-01-01','2025-01-01').run();});
+afterAll(async()=>{await mf.dispose();});
+
+const seedVault=async(id:string,kind:string,config:Record<string,unknown>,label=id)=>{const e=await encrypt(masterKey,config); await db.prepare('INSERT INTO vault_entries (id,provider_id,label,kind,encrypted_payload,iv,updated_at) VALUES (?,?,?,?,?,?,?)').bind(id,id,label,kind,e.encrypted_payload,e.iv,'2025-01-01').run();};
+const entryConfig=async(id:string)=>{const row:any=await db.prepare('SELECT * FROM vault_entries WHERE id = ?').bind(id).first(); return decrypt(masterKey,row.encrypted_payload,row.iv);};
+const snapshot=async(id:string)=>(await db.prepare('SELECT * FROM snapshots WHERE provider_id = ?').bind(id).first()) as any;
+const pkceCookie=(res:Response)=>{const raw=res.headers.get('set-cookie') ?? ''; const m=raw.match(/ub_pkce=([^;]*)/); return m ? `ub_pkce=${m[1]}` : '';};
+
+describe('PKCE start', () => {
+  it('requires an authenticated session', async () => {
+    expect((await request('/api/oauth/start','POST',{provider:'codex'})).status).toBe(401);
+  });
+  it('rejects an unknown provider', async () => {
+    expect((await logged('/api/oauth/start','POST',{provider:'grok'})).status).toBe(400);
+  });
+  it('builds the ChatGPT authorize URL and an encrypted PKCE cookie', async () => {
+    const res = await logged('/api/oauth/start','POST',{provider:'codex'});
+    expect(res.status).toBe(200);
+    const body = await res.json() as any;
+    expect(body).toMatchObject({provider:'codex',mode:'redirect_url'});
+    const url = new URL(body.authorize_url);
+    expect(url.origin + url.pathname).toBe('https://auth.openai.com/oauth/authorize');
+    expect(url.searchParams.get('client_id')).toBe('app_EMoamEEZ73f0CkXaXp7hrann');
+    expect(url.searchParams.get('redirect_uri')).toBe('http://localhost:1455/auth/callback');
+    expect(url.searchParams.get('code_challenge_method')).toBe('S256');
+    expect(url.searchParams.get('scope')).toBe('openid profile email offline_access');
+    expect(url.searchParams.get('codex_cli_simplified_flow')).toBe('true');
+    expect(url.searchParams.get('state')).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    const setCookie = res.headers.get('set-cookie') ?? '';
+    expect(setCookie).toContain('HttpOnly');
+    expect(setCookie).toContain('Secure');
+    expect(setCookie).toContain('SameSite=Lax');
+    expect(setCookie).toContain('Max-Age=600');
+    const [iv, payload] = setCookie.match(/ub_pkce=([^;]*)/)![1].split('.');
+    const record = await decrypt(masterKey, payload, iv);
+    expect(record.provider).toBe('codex');
+    expect(record.state).toBe(url.searchParams.get('state'));
+    expect(String(record.code_verifier)).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(JSON.stringify(body)).not.toContain(String(record.code_verifier));
+  });
+  it('builds the Claude authorize URL in code mode', async () => {
+    const body = await (await logged('/api/oauth/start','POST',{provider:'claude'})).json() as any;
+    expect(body.mode).toBe('code');
+    const url = new URL(body.authorize_url);
+    expect(url.origin + url.pathname).toBe('https://claude.ai/oauth/authorize');
+    expect(url.searchParams.get('code')).toBe('true');
+    expect(url.searchParams.get('redirect_uri')).toBe('https://console.anthropic.com/oauth/code/callback');
+    expect(url.searchParams.get('scope')).toBe('org:create_api_key user:profile user:inference');
+  });
+});
+
+describe('PKCE complete', () => {
+  const startCodex=async()=>{const res=await logged('/api/oauth/start','POST',{provider:'codex'}); const body=await res.json() as any; return {cookie:pkceCookie(res), state: new URL(body.authorize_url).searchParams.get('state')!};};
+
+  it('rejects a missing PKCE cookie', async () => {
+    expect((await logged('/api/oauth/complete','POST',{provider:'codex',input:'abc'})).status).toBe(400);
+  });
+  it('rejects a mismatched state in a callback URL', async () => {
+    const {cookie} = await startCodex();
+    const res = await logged('/api/oauth/complete','POST',{provider:'codex',input:'http://localhost:1455/auth/callback?code=abc&state=WRONG'},'session=test-session; '+cookie);
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatch(/state/i);
+  });
+  it('rejects a provider mismatch against the cookie', async () => {
+    const {cookie} = await startCodex();
+    expect((await logged('/api/oauth/complete','POST',{provider:'claude',input:'abc#def'},'session=test-session; '+cookie)).status).toBe(400);
+  });
+  it('exchanges a callback URL, stores tokens, refreshes usage and clears the cookie', async () => {
+    const {cookie, state} = await startCodex();
+    let tokenBody:any;
+    vi.stubGlobal('fetch', vi.fn(async(input:any, init:any={})=>{
+      const url = String(input);
+      if(url.endsWith('/oauth/token')) { tokenBody = JSON.parse(String(init.body)); return Response.json({access_token:'access-1',refresh_token:'refresh-1',expires_in:3600,id_token:`h.${btoa(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:'acct_1'}}))}.s`}); }
+      if(url.includes('/backend-api/wham/usage')) return Response.json({plan_type:'plus',rate_limit:{primary_window:{used_percent:20,reset_at:1893456000},secondary_window:{used_percent:40,reset_at:1893456000}}});
+      return new Response('unexpected',{status:404});
+    }));
+    const res = await logged('/api/oauth/complete','POST',{provider:'codex',input:`http://localhost:1455/auth/callback?code=the-code&state=${state}`},'session=test-session; '+cookie);
+    expect(res.status).toBe(200);
+    const body = await res.json() as any;
+    expect(body.ok).toBe(true);
+    expect(tokenBody).toMatchObject({grant_type:'authorization_code',code:'the-code',client_id:'app_EMoamEEZ73f0CkXaXp7hrann',redirect_uri:'http://localhost:1455/auth/callback'});
+    expect(tokenBody.code_verifier).toMatch(/^[A-Za-z0-9_-]+$/);
+    expect(res.headers.get('set-cookie')).toContain('Max-Age=0');
+    const row:any = await db.prepare("SELECT * FROM vault_entries WHERE id = 'codex'").first();
+    expect(row).toMatchObject({provider_id:'codex',label:'ChatGPT Plan',kind:'api_key'});
+    const stored = await decrypt(masterKey,row.encrypted_payload,row.iv);
+    expect(stored).toMatchObject({oauth:true,access_token:'access-1',refresh_token:'refresh-1',account_id:'acct_1'});
+    expect(JSON.stringify(body)).not.toContain('access-1');
+    expect(JSON.stringify(body)).not.toContain('refresh-1');
+    expect(body.snapshot).toMatchObject({provider_id:'codex',status:'ok',remaining_percent:60,primary_label:'60% left'});
+    vi.unstubAllGlobals();
+  });
+  it('accepts Claude code#state and posts state to the token endpoint', async () => {
+    const start = await logged('/api/oauth/start','POST',{provider:'claude'});
+    const state = new URL((await start.json() as any).authorize_url).searchParams.get('state')!;
+    let tokenBody:any;
+    vi.stubGlobal('fetch', vi.fn(async(input:any, init:any={})=>{
+      const url = String(input);
+      if(url.endsWith('/v1/oauth/token')) { tokenBody = JSON.parse(String(init.body)); return Response.json({access_token:'claude-access',refresh_token:'claude-refresh',expires_in:3600}); }
+      if(url.includes('/api/oauth/usage')) return Response.json({five_hour:{utilization:10,resets_at:'2026-01-01T00:00:00.000Z'},seven_day:{utilization:25,resets_at:'2026-01-02T00:00:00.000Z'}});
+      return new Response('unexpected',{status:404});
+    }));
+    const res = await logged('/api/oauth/complete','POST',{provider:'claude',input:`the-claude-code#${state}`},'session=test-session; '+pkceCookie(start));
+    expect(res.status).toBe(200);
+    expect(tokenBody).toMatchObject({grant_type:'authorization_code',code:'the-claude-code',client_id:'9d1c250a-e61b-44d9-88ed-5944d1962f5e',redirect_uri:'https://console.anthropic.com/oauth/code/callback',state});
+    expect(await entryConfig('claude')).toMatchObject({oauth:true,access_token:'claude-access'});
+    const snap = await snapshot('claude');
+    expect(snap).toMatchObject({status:'ok',remaining_percent:75,primary_label:'75% left'});
+    expect(JSON.parse(snap.details_json)).toMatchObject({window:'Weekly limit',plan:'Claude',five_hour_left:90,seven_day_left:75});
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('OAuth token auto-refresh', () => {
+  it('renews an expired ChatGPT token, persists it and retries with the new bearer', async () => {
+    await seedVault('codex','api_key',{oauth:true,access_token:'stale',refresh_token:'refresh-1',expires_at:'2000-01-01T00:00:00.000Z',account_id:'acct_1'},'ChatGPT Plan');
+    const seen:string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async(input:any, init:any={})=>{
+      const url = String(input);
+      if(url.endsWith('/oauth/token')) { expect(JSON.parse(String(init.body))).toMatchObject({grant_type:'refresh_token',refresh_token:'refresh-1',client_id:'app_EMoamEEZ73f0CkXaXp7hrann'}); return Response.json({access_token:'fresh',refresh_token:'refresh-2',expires_in:7200}); }
+      seen.push((init.headers as any).Authorization);
+      expect((init.headers as any)['ChatGPT-Account-Id']).toBe('acct_1');
+      return Response.json({plan_type:'pro',rate_limit:{primary_window:{used_percent:90,reset_at:1893456000}}});
+    }));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    expect(seen).toEqual(['Bearer fresh']);
+    const stored = await entryConfig('codex');
+    expect(stored).toMatchObject({access_token:'fresh',refresh_token:'refresh-2',account_id:'acct_1'});
+    expect(Date.parse(String(stored.expires_at))).toBeGreaterThan(Date.now());
+    const snap = await snapshot('codex');
+    expect(snap).toMatchObject({status:'ok',remaining_percent:10,primary_label:'10% left'});
+    expect(JSON.parse(snap.details_json)).toMatchObject({window:'5h limit',plan:'pro',primary_used:90});
+    vi.unstubAllGlobals();
+  });
+  it('renews a Claude token on a 401 and sends the OAuth beta header', async () => {
+    await seedVault('claude','api_key',{oauth:true,access_token:'rejected',refresh_token:'claude-refresh',expires_at:'2099-01-01T00:00:00.000Z'},'Claude Plan');
+    let refreshed = false;
+    vi.stubGlobal('fetch', vi.fn(async(input:any, init:any={})=>{
+      const url = String(input);
+      if(url.endsWith('/v1/oauth/token')) { refreshed = true; expect(String(init.body)).toBe('grant_type=refresh_token&refresh_token=claude-refresh&client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e'); expect((init.headers as any)['Content-Type']).toBe('application/x-www-form-urlencoded'); return Response.json({access_token:'claude-fresh',expires_in:3600}); }
+      if((init.headers as any).Authorization !== 'Bearer claude-fresh') return new Response('unauthorized',{status:401});
+      expect((init.headers as any)['anthropic-beta']).toBe('oauth-2025-04-20');
+      expect((init.headers as any)['User-Agent']).toBe('claude-cli/1.0 (external, cli)');
+      return Response.json({five_hour:{utilization:5,resets_at:'2026-01-01T00:00:00.000Z'}});
+    }));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    expect(refreshed).toBe(true);
+    expect(await entryConfig('claude')).toMatchObject({access_token:'claude-fresh',refresh_token:'claude-refresh'});
+    const snap = await snapshot('claude');
+    expect(snap).toMatchObject({status:'ok',remaining_percent:95,primary_label:'95% left'});
+    expect(JSON.parse(snap.details_json)).toMatchObject({window:'5h limit',plan:'Claude',five_hour_left:95,seven_day_left:null});
+    vi.unstubAllGlobals();
+  });
+  it('records an error without a refresh token when the ChatGPT token has expired', async () => {
+    await seedVault('codex','api_key',{oauth:true,access_token:'stale',refresh_token:null,expires_at:'2000-01-01T00:00:00.000Z'},'ChatGPT Plan');
+    const spy = vi.fn(async()=>Response.json({}));
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    expect(spy).not.toHaveBeenCalled();
+    const snap = await snapshot('codex');
+    expect(snap.status).toBe('error');
+    expect(JSON.parse(snap.details_json).error).toMatch(/refresh token/i);
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('Grok Plan usage mapping', () => {
+  it('maps creditUsagePercent and billing period end', async () => {
+    await seedVault('grok','api_key',{secret:'grok-key'},'Grok Plan');
+    vi.stubGlobal('fetch', vi.fn(async(input:any, init:any={})=>{
+      expect(String(input)).toBe('https://cli-chat-proxy.grok.com/v1/billing?format=credits');
+      expect((init.headers as any).Authorization).toBe('Bearer grok-key');
+      expect((init.headers as any)['x-xai-token-auth']).toBe('xai-grok-cli');
+      return Response.json({config:{creditUsagePercent:'37.5',subscriptionTier:'SuperGrok',billingPeriodEnd:'2026-02-01T00:00:00.000Z'}});
+    }));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const snap = await snapshot('grok');
+    expect(snap).toMatchObject({status:'ok',remaining_percent:62.5,primary_label:'63% left',reset_at:'2026-02-01T00:00:00.000Z'});
+    expect(JSON.parse(snap.details_json)).toMatchObject({plan:'SuperGrok',window:'Weekly limit'});
+    vi.unstubAllGlobals();
+  });
+  it('falls back to currentPeriod.end and marks error without creditUsagePercent', async () => {
+    await seedVault('grok','api_key',{secret:'grok-key'},'Grok Plan');
+    vi.stubGlobal('fetch', vi.fn(async()=>Response.json({config:{currentPeriod:{end:1893456000}}})));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    expect((await snapshot('grok')).status).toBe('error');
+    vi.unstubAllGlobals();
+  });
+  it('clamps a >100 usage to zero left', async () => {
+    await seedVault('grok','api_key',{secret:'grok-key'},'Grok Plan');
+    vi.stubGlobal('fetch', vi.fn(async()=>Response.json({config:{creditUsagePercent:140,currentPeriod:{end:1893456000}}})));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const snap = await snapshot('grok');
+    expect(snap).toMatchObject({status:'ok',remaining_percent:0,primary_label:'0% left',reset_at:new Date(1893456000 * 1000).toISOString()});
+    vi.unstubAllGlobals();
+  });
+});

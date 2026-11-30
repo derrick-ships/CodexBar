@@ -1,6 +1,6 @@
 import { attr, html, type Html } from '../../lib/html';
 import { icons } from '../../lib/icons';
-import { money, percent, providerName, resetPill } from '../../lib/format';
+import { money, percent, providerName, resetLine, updatedAgo } from '../../lib/format';
 import { brandFor, providerKey, providerMark, type ProviderBrand } from '../../lib/providers';
 import type { Snapshot } from '../../lib/types';
 import { renderEmptyDashboard } from './templates';
@@ -78,15 +78,66 @@ function heroValue(snapshot: Snapshot, pct: number | null): string | null {
   return null;
 }
 
+/** The big right-hand metric: "$41.30" for budgets, "38% left" for plan windows. */
+function metricValue(snapshot: Snapshot, pct: number | null): string | null {
+  if (pct !== null) return `${percent(pct)} left`;
+  if (snapshot.remaining_usd !== null) return money(snapshot.remaining_usd);
+  if (snapshot.status === 'error') return null;
+  return snapshot.primary_label;
+}
+
+function parsedDetails(snapshot: Snapshot): Record<string, unknown> | null {
+  if (!snapshot.details_json) return null;
+  try {
+    const parsed: unknown = JSON.parse(snapshot.details_json);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+function detailString(details: Record<string, unknown> | null, key: string): string | null {
+  const value = details?.[key];
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+/** Rounded tier pill: the plan name when the server sent one, else source/type. */
+export function tierLabel(snapshot: Snapshot): string {
+  const details = parsedDetails(snapshot);
+  const plan = detailString(details, 'plan') ?? detailString(details, 'tier');
+  if (plan) return plan;
+  const key = providerKey(snapshot.provider_id);
+  if (key === 'codex') return 'ChatGPT';
+  if (key === 'claude') return 'Claude';
+  if (key === 'grok') return 'SuperGrok';
+  if (snapshot.remaining_usd !== null || snapshot.limit_usd !== null) return 'API';
+  return snapshot.source === 'mac' ? 'Mac' : 'Cloud';
+}
+
+/** The limit name on the left of the bar: the window when known, else the unit. */
+export function limitLabel(snapshot: Snapshot): string {
+  const details = parsedDetails(snapshot);
+  const windowName = detailString(details, 'window');
+  if (windowName) return windowName;
+  if (snapshot.limit_usd !== null) return 'Credits';
+  if (snapshot.status === 'error') return 'Status';
+  return 'Remaining';
+}
+
 export function renderProviderCard(snapshot: Snapshot, index: number, openDetails: boolean): Html {
   const brand = cardBrand(snapshot);
   const key = providerKey(snapshot.provider_id);
   const name = providerName(snapshot.display_name, snapshot.provider_id);
   const pct = remainingPercent(snapshot);
-  const pill = resetPill(snapshot.reset_at);
   const panelId = `provider-details-${index}`;
   const hero = heroValue(snapshot, pct);
+  const metric = metricValue(snapshot, pct);
+  const tier = tierLabel(snapshot);
+  const limit = limitLabel(snapshot);
   const showBar = pct !== null;
+  const resets = resetLine(snapshot.reset_at);
+  const updated = updatedAgo(snapshot.updated_at);
   const hasPanel = snapshot.status !== 'ok' || detailRows(snapshot.details_json).length > 0;
 
   return html`
@@ -113,11 +164,16 @@ export function renderProviderCard(snapshot: Snapshot, index: number, openDetail
           <span class="status-dot" data-status="${snapshot.status}">
             <span class="sr-only">${statusText(snapshot.status)}</span>
           </span>
-          ${pill ? html`<span class="reset-pill">${pill}</span>` : null}
+          <span class="tier-pill">${tier}</span>
         </span>
-        ${hero
-          ? html`<span class="hero">${hero}</span>`
-          : html`<span class="hero hero-muted" aria-hidden="true">—</span>`}
+
+        <span class="limit-row">
+          <span class="limit-label">${limit}</span>
+          ${metric
+            ? html`<span class="hero metric">${metric}</span>`
+            : html`<span class="hero metric hero-muted" aria-hidden="true">—</span>`}
+        </span>
+
         ${
           showBar
             ? html`
@@ -135,6 +191,12 @@ export function renderProviderCard(snapshot: Snapshot, index: number, openDetail
               `
             : null
         }
+
+        <span class="card-foot">
+          <span class="foot-item">${resets ?? 'No reset'}</span>
+          <span class="foot-dot" aria-hidden="true"></span>
+          <span class="foot-item">${updated}</span>
+        </span>
       </button>
       ${
         hasPanel
@@ -154,6 +216,11 @@ export function renderProviderCard(snapshot: Snapshot, index: number, openDetail
                   ${detailRows(snapshot.details_json).map(
                     (row) => html`<dt>${row.key}</dt><dd>${row.value}</dd>`,
                   )}
+                  ${
+                    hero && hero !== metric
+                      ? html`<dt>Remaining</dt><dd>${hero}</dd>`
+                      : null
+                  }
                 </dl>
               </div>
             `

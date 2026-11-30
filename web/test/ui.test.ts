@@ -1,9 +1,25 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { html, escapeHtml, cls } from '../app/src/lib/html';
-import { money, percent, relativeTime, resetCountdown, resetPill, providerName } from '../app/src/lib/format';
+import {
+  money,
+  percent,
+  relativeTime,
+  resetCountdown,
+  resetLine,
+  resetPill,
+  providerName,
+  updatedAgo,
+} from '../app/src/lib/format';
 import { brandFor, providerKey, providerMark } from '../app/src/lib/providers';
-import { detailRows, renderProviderCard, remainingPercent, renderProviderList } from '../app/src/ui/components/provider-card';
+import {
+  detailRows,
+  limitLabel,
+  renderProviderCard,
+  remainingPercent,
+  renderProviderList,
+  tierLabel,
+} from '../app/src/ui/components/provider-card';
 import { renderGate } from '../app/src/ui/components/gate';
 import { renderSummary } from '../app/src/ui/components/summary';
 import { defaultSettingsState, renderSettings } from '../app/src/ui/components/settings';
@@ -12,12 +28,18 @@ import {
   PLAN_TEMPLATES,
   TEMPLATES,
   connectMacFor,
+  grokTokenFor,
+  oauthFor,
   parseTemplateForm,
+  pasteLabel,
   renderConnectMac,
   renderEmptyDashboard,
+  renderGrokToken,
+  renderOAuth,
   renderTemplateForm,
   renderTemplateGrid,
   renderTemplatesScreen,
+  signInLabel,
   templateById,
   templateFormFor,
   templateRoute,
@@ -38,7 +60,9 @@ import { logo } from '../app/src/lib/icons';
 import {
   emptySettings,
   formScreen,
+  grokTokenScreen,
   initialAppState,
+  oauthScreen,
   reduceState,
   type AppState,
 } from '../app/src/lib/state';
@@ -209,18 +233,51 @@ describe('provider card', () => {
     expect(remainingPercent(snapshot({ remaining_usd: null, limit_usd: null, remaining_percent: null }))).toBeNull();
   });
 
-  it('shows a giant hero metric, accent bar and reset pill', () => {
-    const inFiveDays = new Date(Date.now() + 5.5 * 86_400_000).toISOString();
-    const out = str(renderProviderCard(snapshot({ reset_at: inFiveDays }), 0, false));
-    expect(out).toContain('$66.40');
-    expect(out).toContain('class="hero"');
-    expect(out).toContain('style="--accent:#10A37F"');
-    expect(out).toContain('provider-glow');
+  it('renders the reference-video card: tier pill, limit row, bar and footer', () => {
+    const inFiveDays = new Date(Date.now() + 5 * 86_400_000 + 60_000).toISOString();
+    const out = str(
+      renderProviderCard(
+        snapshot({
+          reset_at: inFiveDays,
+          updated_at: new Date(Date.now() - 8_000).toISOString(),
+          details_json: '{"plan":"Pro","window":"Weekly limit"}',
+        }),
+        0,
+        false,
+      ),
+    );
+    expect(out).toContain('class="tier-pill">Pro<');
+    expect(out).toContain('class="limit-label">Weekly limit<');
+    expect(out).toContain('class="hero metric">66.4% left<');
     expect(out).toContain('role="progressbar"');
     expect(out).toContain('aria-valuenow="66"');
     expect(out).toContain('aria-valuetext="66.4% remaining"');
-    expect(out).toContain('class="reset-pill"');
-    expect(out).toContain('5d');
+    expect(out).toContain('class="bar-fill"');
+    expect(out).toMatch(/Resets \w{3} at \d{1,2}:\d{2} [AP]M/);
+    expect(out).toContain('Updated 8s ago');
+    expect(out).toContain('style="--accent:#10A37F"');
+    expect(out).toContain('provider-glow');
+  });
+
+  it('derives the tier pill and limit label without details_json', () => {
+    expect(tierLabel(snapshot({ provider_id: 'codex' }))).toBe('ChatGPT');
+    expect(tierLabel(snapshot({ provider_id: 'claude' }))).toBe('Claude');
+    expect(tierLabel(snapshot({ provider_id: 'grok' }))).toBe('SuperGrok');
+    expect(tierLabel(snapshot({ provider_id: 'deepseek', remaining_usd: 10, remaining_percent: null }))).toBe('API');
+    expect(tierLabel(snapshot({ details_json: '{"plan":"Team"}' }))).toBe('Team');
+    expect(limitLabel(snapshot({ remaining_usd: null, limit_usd: null, remaining_percent: 42 }))).toBe('Remaining');
+    expect(limitLabel(snapshot({ details_json: '{"window":"5h limit"}' }))).toBe('5h limit');
+  });
+
+  it('formats reset lines and update stamps for the footer', () => {
+    const now = Date.parse('2025-11-29T12:00:00.000Z');
+    const near = resetLine('2025-12-04T19:02:00.000Z', now);
+    expect(near).toMatch(/^Resets \w{3} at \d{1,2}:02 [AP]M$/);
+    expect(resetLine('2026-01-07T12:00:00.000Z', now)).toBe('Resets Jan 7');
+    expect(resetLine(null, now)).toBeNull();
+    expect(updatedAgo('2025-11-29T11:59:52.000Z', now)).toBe('Updated 8s ago');
+    expect(updatedAgo('2025-11-24T11:00:00.000Z', now)).toBe('Updated 5d ago');
+    expect(updatedAgo(null, now)).toBe('Updated —');
   });
 
   it('renders the provider logo badge tinted with the accent', () => {
@@ -236,13 +293,16 @@ describe('provider card', () => {
     expect(err).toContain('class="status-dot" data-status="error"');
   });
 
-  it('hides the reset pill when there is no reset time', () => {
-    expect(str(renderProviderCard(snapshot({ reset_at: null }), 0, false))).not.toContain('reset-pill');
+  it('falls back to a plain footer when there is no reset time', () => {
+    const out = str(renderProviderCard(snapshot({ reset_at: null }), 0, false));
+    expect(out).toContain('No reset');
+    expect(out).not.toContain('Resets');
+    expect(out).toContain('card-foot');
   });
 
-  it('shows percentage as the hero when money is absent', () => {
+  it('shows the remaining percentage as the bold right-hand metric', () => {
     const out = str(renderProviderCard(snapshot({ remaining_usd: null, limit_usd: null, remaining_percent: 85 }), 0, false));
-    expect(out).toContain('>85%<');
+    expect(out).toContain('>85% left<');
   });
 
   it('toggles the numeric breakdown with aria-expanded and hidden', () => {
@@ -416,18 +476,69 @@ describe('provider templates', () => {
     expect(out).toContain('<svg class="mark"');
   });
 
-  it('routes a plan tap to the one-tap Connect Mac sheet', () => {
-    for (const id of PLAN_IDS as ['codex', 'claude', 'grok']) {
-      const route = templateRoute(id);
-      expect(route.view).toBe('connect-mac');
-      if (route.view === 'connect-mac') expect(route.templateId).toBe(id);
-    }
+  it('renders the + sheet as a list with Cancel, rows and chevrons', () => {
+    const out = str(renderTemplatesScreen());
+    expect(out).toContain('data-sheet');
+    expect(out).toContain('class="sheet-backdrop" data-action="close-sheet"');
+    expect(out).toContain('data-action="close-sheet">Cancel<');
+    expect(out).toContain('id="sheet-title">Add account<');
+    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(12);
+    expect((out.match(/class="sheet-row-chevron"/g) ?? []).length).toBe(12);
+    expect(out).toContain('class="sheet-row-hint">Sign in<');
+    expect(out).toContain('class="sheet-row-hint">Token<');
+    expect(out).toContain('class="sheet-row-hint">API key<');
+    expect(out).toContain('ChatGPT Plan');
+    expect(out).toContain('Grok Plan');
+    expect(out).not.toContain('Generate Mac Code');
+  });
+
+  it('routes plans to mobile sign-in and Grok to a token field', () => {
+    expect(templateRoute('codex')).toEqual({ view: 'oauth', templateId: 'codex' });
+    expect(templateRoute('claude')).toEqual({ view: 'oauth', templateId: 'claude' });
+    expect(templateRoute('grok')).toEqual({ view: 'grok-token', templateId: 'grok' });
+    expect(templateRoute('deepseek').view).toBe('template-form');
+  });
+
+  it('opens ChatGPT Plan as direct sign-in, not a Mac code', () => {
+    expect(signInLabel('codex')).toBe('Sign in with ChatGPT');
+    expect(signInLabel('claude')).toBe('Sign in with Claude');
+    expect(pasteLabel('codex')).toBe('Paste callback URL');
+    expect(pasteLabel('claude')).toBe('Paste code');
+
+    const out = str(renderOAuth(oauthFor('codex')));
+    expect(out).toContain('data-action="oauth-start"');
+    expect(out).toContain('Sign in with ChatGPT');
+    expect(out).toContain('Paste callback URL');
+    expect(out).toContain('data-form="oauth"');
+    expect(out).toMatch(/>\s*Connect\s*</);
+    expect(out).toContain('data-action="open-mac-sync">Or sync from Mac<');
+    expect(out).not.toContain('Generate Mac Code');
+    expect(out).not.toContain('generate-mac-code');
+    expect((out.match(/<input/g) ?? []).length).toBe(1);
+  });
+
+  it('opens Claude Plan with a paste-code field', () => {
+    const out = str(renderOAuth(oauthFor('claude')));
+    expect(out).toContain('Sign in with Claude');
+    expect(out).toContain('Paste code');
+    expect(out).toContain('data-action="open-mac-sync"');
+    expect(out).not.toContain('Generate Mac Code');
+  });
+
+  it('gives Grok Plan one token field and the Mac fallback', () => {
+    const out = str(renderGrokToken(grokTokenFor('grok')));
+    expect(out).toContain('data-form="grok"');
+    expect(out).toContain('name="token"');
+    expect((out.match(/<input/g) ?? []).length).toBe(1);
+    expect(out).toContain('data-action="open-mac-sync">Or sync from Mac<');
+  });
+
+  it('keeps the Mac sync sheet reachable as the fallback', () => {
     const out = str(renderConnectMac(connectMacFor('codex', 'https://box.example.com/api')));
     expect(out).toContain('Generate Mac Code');
     expect(out).toContain('data-action="generate-mac-code"');
     expect(out).toContain('https://box.example.com/api');
     expect(out).toContain('data-action="copy-endpoint"');
-    expect((out.match(/<input/g) ?? []).length).toBe(0);
   });
 
   it('shows the code and copy control once a Mac code exists', () => {
@@ -711,6 +822,17 @@ describe('UI source hygiene', () => {
     expect(css).toContain('#a8f240');
     expect(css).toContain('#255429');
   });
+
+  it('animates the sheet with the iOS curve and honors reduced motion', () => {
+    const css = readFileSync('app/src/ui/styles.css', 'utf8');
+    expect(css).toContain('cubic-bezier(0.32, 0.72, 0, 1)');
+    expect(css).toContain('280ms');
+    expect(css).toContain('backdrop-filter: blur(8px)');
+    expect(css).toContain('translate3d(0, 100%, 0)');
+    expect(css).toContain('prefers-reduced-motion: reduce');
+    expect(css).toContain('height: 8px');
+    expect(css).toContain('tabular-nums');
+  });
 });
 
 describe('app shell state machine (SM-A)', () => {
@@ -764,16 +886,57 @@ describe('app shell state machine (SM-A)', () => {
     expect(state.screen.editing).toBeNull();
   });
 
-  it('opens a plan template as Connect Mac', () => {
+  it('opens plan templates as direct mobile sign-in', () => {
     const state = reduceState(dash, {
       type: 'PICK_TEMPLATE',
       id: 'codex',
       workerUrl: 'https://box.example.com/api',
     });
-    expect(state.screen.kind).toBe('connect-mac');
-    if (state.screen.kind !== 'connect-mac') throw new Error('expected connect-mac');
+    expect(state.screen.kind).toBe('oauth');
+    if (state.screen.kind !== 'oauth') throw new Error('expected oauth');
     expect(state.screen.template.id).toBe('codex');
-    expect(state.screen.connect.workerUrl).toBe('https://box.example.com/api');
+    expect(state.screen.signIn.input).toBe('');
+    expect(state.screen.signIn.started).toBe(false);
+
+    const grok = reduceState(dash, { type: 'PICK_TEMPLATE', id: 'grok', workerUrl: 'https://box.example.com/api' });
+    expect(grok.screen.kind).toBe('grok-token');
+  });
+
+  it('steps the OAuth screen through start and paste without leaving it', () => {
+    const oauth = oauthScreen(templateById('claude')!);
+    const state = reduceState(dash, { type: 'EDIT_TEMPLATE', template: oauth.template, form: templateFormFor('claude'), entry: null });
+    expect(state.screen.kind).toBe('template-form');
+    const direct = reduceState(dash, { type: 'PICK_TEMPLATE', id: 'claude', workerUrl: '' });
+    const started = reduceState(direct, {
+      type: 'SET_OAUTH',
+      signIn: { ...oauthFor('claude'), started: true, busy: false },
+    });
+    expect(started.screen.kind).toBe('oauth');
+    if (started.screen.kind !== 'oauth') throw new Error('expected oauth');
+    expect(started.screen.signIn.started).toBe(true);
+    const pasted = reduceState(started, {
+      type: 'SET_OAUTH',
+      signIn: { ...started.screen.signIn, input: 'code-123', submitting: true },
+    });
+    if (pasted.screen.kind !== 'oauth') throw new Error('expected oauth');
+    expect(pasted.screen.signIn.input).toBe('code-123');
+    expect(pasted.screen.signIn.submitting).toBe(true);
+  });
+
+  it('switches to the Mac sync sheet only when asked', () => {
+    const oauth = reduceState(dash, { type: 'PICK_TEMPLATE', id: 'codex', workerUrl: '' });
+    expect(oauth.screen.kind).toBe('oauth');
+    const mac = reduceState(oauth, { type: 'OPEN_MAC_SYNC', workerUrl: 'https://box.example.com/api' });
+    expect(mac.screen.kind).toBe('connect-mac');
+    if (mac.screen.kind !== 'connect-mac') throw new Error('expected connect-mac');
+    expect(mac.screen.connect.workerUrl).toBe('https://box.example.com/api');
+    expect(mac.screen.template.id).toBe('codex');
+
+    const grok = grokTokenScreen(templateById('grok')!);
+    const grokState = reduceState(dash, { type: 'PICK_TEMPLATE', id: 'grok', workerUrl: '' });
+    expect(grokState.screen.kind).toBe('grok-token');
+    expect(reduceState(grokState, { type: 'OPEN_MAC_SYNC', workerUrl: 'u' }).screen.kind).toBe('connect-mac');
+    expect(grok.form.templateId).toBe('grok');
   });
 
   it('resets everything to the gate on a 401 and on sign-out', () => {
@@ -801,17 +964,22 @@ describe('app shell state machine (SM-A)', () => {
     expect(blank.screen).toEqual({ kind: 'error', message: 'boom' });
   });
 
-  it('renders the full grid plus a back control from the templates screen', () => {
+  it('renders the Add account sheet over a dismissible backdrop from +', () => {
     const out = str(renderTemplatesScreen());
     expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(12);
-    expect(out).toContain('data-action="close-template"');
-    expect(out).toContain('Back');
+    expect(out).toContain('data-action="close-sheet">Cancel<');
+    expect(out).toContain('class="sheet-backdrop" data-action="close-sheet"');
+    expect(out).toContain('Add account');
     expect(out).toContain('Plans');
     expect(out).toContain('APIs');
     expect(out).not.toContain('thumb-deck');
     /* Reaching the screen from a populated dashboard is the regression under test. */
     const screen = reduceState(dash, { type: 'OPEN_TEMPLATES' }).screen;
     expect(screen.kind).toBe('templates');
+    expect(reduceState(dash, { type: 'OPEN_TEMPLATES' }).screen).toEqual({ kind: 'templates' });
+    expect(reduceState({ ...dash, screen: { kind: 'templates' } }, { type: 'CLOSE_FLOW' }).screen).toEqual({
+      kind: 'dashboard',
+    });
   });
 
   it('carries an edited vault entry on the form screen', () => {

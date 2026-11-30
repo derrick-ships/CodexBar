@@ -1,6 +1,7 @@
 import { attr, html, type Html } from '../../lib/html';
 import { icons } from '../../lib/icons';
 import { brandFor, providerMark, type ProviderKey } from '../../lib/providers';
+import { renderSheetFrame, renderSheetLink, renderSheetRow } from './sheet';
 
 export type TemplateId =
   | 'codex'
@@ -186,27 +187,60 @@ export function renderEmptyDashboard(): Html {
   return html`<div class="thumb-deck">${renderTemplateGrid()}</div>`;
 }
 
-/** The dedicated templates screen: the same grid, reachable from +, with a Back control. */
+/** The two-word action shown at the right of each Add account row. */
+export function addAccountAction(template: ProviderTemplate): string {
+  if (template.id === 'grok') return 'Token';
+  if (template.group === 'plan') return 'Sign in';
+  return 'API key';
+}
+
+function addAccountRow(template: ProviderTemplate): Html {
+  const brand = brandFor(template.providerId);
+  return renderSheetRow({
+    action: 'pick-template',
+    title: template.title,
+    hint: addAccountAction(template),
+    attributes: `data-id="${template.id}" data-group="${template.group}"`,
+    badge: providerMark(template.key, 22),
+    accent: brand.accent,
+  });
+}
+
+/**
+ * The + sheet: one clean list, plans first. Tapping a row replaces this sheet
+ * with that provider's sign-in or key form, which always keeps Cancel.
+ */
 export function renderTemplatesScreen(): Html {
-  return html`
-    <main id="main" class="stack sheet">
-      <div class="sheet-head">
-        <button type="button" class="btn btn-secondary btn-sm" data-action="close-template">Back</button>
-        <h2 class="sheet-title">Add provider</h2>
+  const rows = [...PLAN_TEMPLATES, ...API_TEMPLATES];
+  return renderSheetFrame(
+    { title: 'Add account' },
+    html`
+      <div class="sheet-groups">
+        <h3 class="sheet-group-title" id="add-account-plans">Plans</h3>
+        <div class="sheet-rows" role="list" aria-labelledby="add-account-plans">
+          ${PLAN_TEMPLATES.map((template) => html`<div role="listitem">${addAccountRow(template)}</div>`)}
+        </div>
+        <h3 class="sheet-group-title" id="add-account-apis">APIs</h3>
+        <div class="sheet-rows" role="list" aria-labelledby="add-account-apis">
+          ${API_TEMPLATES.map((template) => html`<div role="listitem">${addAccountRow(template)}</div>`)}
+        </div>
       </div>
-      ${renderTemplateGrid()}
-    </main>
-  `;
+      <p class="sr-only">${rows.length} providers</p>
+    `,
+  );
 }
 
 export type TemplateRoute =
-  | { view: 'connect-mac'; templateId: TemplateId }
+  | { view: 'oauth'; templateId: TemplateId }
+  | { view: 'grok-token'; templateId: TemplateId }
   | { view: 'template-form'; form: TemplateFormState };
 
-/** Where a tile tap lands: plans open Connect Mac, APIs open their key form. */
+/** Where a row tap lands: plans sign in on the phone, Grok takes a token, APIs take a key. */
 export function templateRoute(id: TemplateId): TemplateRoute {
   const template = templateById(id);
-  if (template && template.group === 'plan') return { view: 'connect-mac', templateId: id };
+  if (template && template.group === 'plan') {
+    return template.id === 'grok' ? { view: 'grok-token', templateId: id } : { view: 'oauth', templateId: id };
+  }
   return { view: 'template-form', form: templateFormFor(id) };
 }
 
@@ -234,7 +268,6 @@ export function templateFormTitle(state: TemplateFormState): string {
 export function renderTemplateForm(state: TemplateFormState): Html {
   const template = templateById(state.templateId);
   if (!template || template.group !== 'api') return html``;
-  const key = template.key;
   const brand = brandFor(template.providerId);
 
   const field = (
@@ -280,11 +313,6 @@ export function renderTemplateForm(state: TemplateFormState): Html {
 
   return html`
     <form class="form-grid template-form" data-form="template" novalidate style="--accent:${brand.accent}">
-      <div class="template-form-head">
-        <span class="provider-badge">${providerMark(key, 22)}</span>
-        <h2 class="modal-title">${templateFormTitle(state)}</h2>
-      </div>
-
       ${
         state.templateId === 'openai'
           ? html`
@@ -348,8 +376,11 @@ export function renderTemplateForm(state: TemplateFormState): Html {
       ${state.error ? html`<p class="form-error" role="alert">${icons.warning()}${state.error}</p>` : null}
 
       <div class="form-actions">
-        <button type="button" class="btn btn-secondary" data-action="close-template">Cancel</button>
-        <button type="submit" class="btn btn-primary" ${attr(state.busy && 'disabled aria-busy="true"')}>
+        <button
+          type="submit"
+          class="btn btn-primary btn-block btn-xl"
+          ${attr(state.busy && 'disabled aria-busy="true"')}
+        >
           ${state.busy ? 'Saving' : 'Save'}
         </button>
       </div>
@@ -372,6 +403,136 @@ export function connectMacFor(templateId: TemplateId, workerUrl: string): Connec
   return { templateId, token: null, copied: false, workerUrl, error: null, busy: false };
 }
 
+/* ---------- Direct mobile sign-in (OAuth PKCE) ---------- */
+
+export interface OAuthState {
+  templateId: TemplateId;
+  /** The callback URL or code the user pasted back. */
+  input: string;
+  started: boolean;
+  busy: boolean;
+  submitting: boolean;
+  error: string | null;
+}
+
+export function oauthFor(templateId: TemplateId): OAuthState {
+  return { templateId, input: '', started: false, busy: false, submitting: false, error: null };
+}
+
+/** "Sign in with ChatGPT" / "Sign in with Claude" — the real provider name. */
+export function signInLabel(templateId: TemplateId): string {
+  return templateId === 'claude' ? 'Sign in with Claude' : 'Sign in with ChatGPT';
+}
+
+/** The paste field label: a full callback URL for ChatGPT, a bare code for Claude. */
+export function pasteLabel(templateId: TemplateId): string {
+  return templateId === 'claude' ? 'Paste code' : 'Paste callback URL';
+}
+
+export function renderOAuth(state: OAuthState): Html {
+  const template = templateById(state.templateId);
+  if (!template || template.group !== 'plan') return html``;
+  const brand = brandFor(template.providerId);
+
+  return html`
+    <div class="connect-sheet" style="--accent:${brand.accent}">
+      <button
+        type="button"
+        class="btn btn-primary btn-block btn-xl"
+        data-action="oauth-start"
+        ${attr(state.busy && 'disabled aria-busy="true"')}
+      >
+        ${icons.external()}${state.busy ? 'Opening' : signInLabel(state.templateId)}
+      </button>
+
+      <form class="form-grid" data-form="oauth" novalidate>
+        <div class="field">
+          <label for="field-oauth-input">${pasteLabel(state.templateId)}</label>
+          <input
+            class="input"
+            id="field-oauth-input"
+            name="input"
+            type="text"
+            value="${state.input}"
+            placeholder="${pasteLabel(state.templateId)}"
+            autocomplete="off"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
+            inputmode="url"
+          />
+        </div>
+
+        ${state.error ? html`<p class="form-error" role="alert">${icons.warning()}${state.error}</p>` : null}
+
+        <button
+          type="submit"
+          class="btn btn-primary btn-block"
+          ${attr(state.submitting && 'disabled aria-busy="true"')}
+        >
+          ${state.submitting ? 'Connecting' : 'Connect'}
+        </button>
+      </form>
+
+      ${renderSheetLink('open-mac-sync', 'Or sync from Mac')}
+    </div>
+  `;
+}
+
+/* ---------- Grok token ---------- */
+
+export interface GrokTokenState {
+  templateId: TemplateId;
+  token: string;
+  busy: boolean;
+  error: string | null;
+}
+
+export function grokTokenFor(templateId: TemplateId): GrokTokenState {
+  return { templateId, token: '', busy: false, error: null };
+}
+
+export function renderGrokToken(state: GrokTokenState): Html {
+  const template = templateById(state.templateId);
+  if (!template) return html``;
+  const brand = brandFor(template.providerId);
+
+  return html`
+    <div class="connect-sheet" style="--accent:${brand.accent}">
+      <form class="form-grid" data-form="grok" novalidate>
+        <div class="field">
+          <label for="field-grok-token">Paste token</label>
+          <input
+            class="input"
+            id="field-grok-token"
+            name="token"
+            type="password"
+            value="${state.token}"
+            autocomplete="off"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
+          />
+        </div>
+
+        ${state.error ? html`<p class="form-error" role="alert">${icons.warning()}${state.error}</p>` : null}
+
+        <button
+          type="submit"
+          class="btn btn-primary btn-block btn-xl"
+          ${attr(state.busy && 'disabled aria-busy="true"')}
+        >
+          ${state.busy ? 'Connecting' : 'Connect'}
+        </button>
+      </form>
+
+      ${renderSheetLink('open-mac-sync', 'Or sync from Mac')}
+    </div>
+  `;
+}
+
+/* ---------- Connect Mac (fallback sync) ---------- */
+
 /** One-tap Connect Mac: one big button, the code, and the Worker URL. */
 export function renderConnectMac(state: ConnectMacState): Html {
   const template = templateById(state.templateId);
@@ -380,11 +541,6 @@ export function renderConnectMac(state: ConnectMacState): Html {
 
   return html`
     <div class="connect-sheet" style="--accent:${brand.accent}">
-      <div class="template-form-head">
-        <span class="provider-badge">${providerMark(template.key, 22)}</span>
-        <h2 class="modal-title">${template.title}</h2>
-      </div>
-
       <button
         type="button"
         class="btn btn-primary btn-block btn-xl"
@@ -429,8 +585,6 @@ export function renderConnectMac(state: ConnectMacState): Html {
       </div>
 
       ${state.error ? html`<p class="form-error" role="alert">${icons.warning()}${state.error}</p>` : null}
-
-      <button type="button" class="btn btn-secondary btn-block" data-action="close-template">Cancel</button>
     </div>
   `;
 }

@@ -1,5 +1,6 @@
-import {decrypt} from './crypto';
+import {decrypt, encrypt} from './crypto';
 import {saveSnapshot, type Env, type Snapshot} from './types';
+import {refreshAccessToken, type OAuthProvider} from './oauth-tokens';
 type Entry = {id:string;provider_id:string;label:string;kind:string;encrypted_payload:string;iv:string};
 
 const RESERVED_HEADERS = new Set(['host','cookie','content-length','transfer-encoding','connection','upgrade','proxy-authorization']);
@@ -262,10 +263,95 @@ async function openDesignSnapshot(config:Record<string,unknown>, s:Snapshot) {
   s.details_json = JSON.stringify({workspace_id:id,workspace_name:typeof workspace?.workspaceName === 'string' ? workspace.workspaceName : null,tier:typeof usage.tier === 'string' ? usage.tier : (typeof workspace?.personalMembershipTier === 'string' ? workspace.personalMembershipTier : null),unit:'credits',five_hour:primary,weekly:secondary});
 }
 
+// --- OAuth Plan providers (ChatGPT Plan, Claude Plan) ------------------------
+// Tokens live in an `api_key`-kind vault entry with an `{oauth:true,...}` config.
+// A refresh rotates them in place and re-encrypts, so the next run reuses them.
+export const OAUTH_PROVIDERS:readonly OAuthProvider[] = ['codex','claude'];
+export const isOAuthConfig = (config:Record<string,unknown>) => config.oauth === true && typeof config.access_token === 'string';
+
+const percentLeft = (used:unknown):number|null => { const n = numeric(used); return n === null ? null : Math.min(100, Math.max(0, 100 - n)); };
+const leftLabel = (percent:number|null) => percent === null ? null : `${Math.round(percent)}% left`;
+const tokenExpired = (value:unknown):boolean => { const t = typeof value === 'string' ? Date.parse(value) : NaN; return !Number.isFinite(t) || t <= Date.now() + 60_000; };
+
+// Refreshes an OAuth token set and persists it back to the vault entry. Returns
+// the config to use for this run; the caller keeps its own copy on failure.
+async function renewTokens(env:Env, e:Entry, config:Record<string,unknown>, provider:OAuthProvider):Promise<Record<string,unknown>> {
+  const refreshToken = typeof config.refresh_token === 'string' ? config.refresh_token : '';
+  if(!refreshToken) throw new Error(`${e.provider_id}: access token expired and no refresh token is stored`);
+  const renewed = await refreshAccessToken(provider, refreshToken);
+  const next = {...config, access_token:renewed.access_token, refresh_token: renewed.refresh_token ?? refreshToken, expires_at: renewed.expires_in ? new Date(Date.now() + renewed.expires_in * 1000).toISOString() : config.expires_at ?? null, account_id: renewed.account_id ?? config.account_id ?? null};
+  const encrypted = await encrypt(env.VAULT_MASTER_KEY, next);
+  await env.DB.prepare('UPDATE vault_entries SET encrypted_payload = ?, iv = ?, updated_at = ? WHERE id = ?').bind(encrypted.encrypted_payload, encrypted.iv, new Date().toISOString(), e.id).run();
+  return next;
+}
+
+// Runs one authenticated GET, renewing the access token once on expiry or 401.
+async function oauthGet(env:Env, e:Entry, config:Record<string,unknown>, provider:OAuthProvider, url:string, headers:(token:string)=>Record<string,string>, label:string):Promise<{body:unknown;config:Record<string,unknown>}> {
+  let current = tokenExpired(config.expires_at) ? await renewTokens(env, e, config, provider) : config;
+  let response = await fetch(url, bounded({headers: headers(String(current.access_token))}));
+  if(response.status === 401) { current = await renewTokens(env, e, current, provider); response = await fetch(url, bounded({headers: headers(String(current.access_token))})); }
+  if(!response.ok) throw new Error(`${label}: ${response.status === 429 ? 'rate limited' : (response.status === 401 || response.status === 403) ? 'credentials expired or rejected' : `request failed (${response.status})`}`);
+  return {body: await response.json(), config: current};
+}
+
+// ChatGPT Plan usage: rate_limit.secondary_window (weekly) preferred over
+// primary_window (5h). Windows report used_percent against a rolling reset.
+async function codexSnapshot(env:Env, e:Entry, config:Record<string,unknown>, s:Snapshot) {
+  const account = typeof config.account_id === 'string' && config.account_id ? config.account_id : null;
+  const {body} = await oauthGet(env, e, config, 'codex', 'https://chatgpt.com/backend-api/wham/usage', token => ({Authorization:`Bearer ${token}`,...(account ? {'ChatGPT-Account-Id':account} : {}),'User-Agent':'UsageBox',Accept:'application/json'}), 'ChatGPT usage');
+  const root = object(body) ?? {};
+  const limits = object(root.rate_limit);
+  const primary = object(limits?.primary_window), secondary = object(limits?.secondary_window);
+  const window = secondary ?? primary;
+  const used = window ? numeric(window.used_percent) : null;
+  if(!window || used === null) throw new Error('ChatGPT usage response had no rate limit window');
+  const percent = percentLeft(used);
+  s.remaining_percent = percent;
+  s.reset_at = isoDate(window.reset_at);
+  s.primary_label = leftLabel(percent);
+  s.details_json = JSON.stringify({plan: typeof root.plan_type === 'string' ? root.plan_type : null, window: secondary ? 'Weekly limit' : '5h limit', primary_used: primary ? numeric(primary.used_percent) : null, secondary_used: secondary ? numeric(secondary.used_percent) : null});
+}
+
+// Claude Plan usage: seven_day (weekly) preferred over five_hour, both reported
+// as `utilization` (0-100) with a `resets_at` timestamp.
+async function claudePlanSnapshot(env:Env, e:Entry, config:Record<string,unknown>, s:Snapshot) {
+  const {body} = await oauthGet(env, e, config, 'claude', 'https://api.anthropic.com/api/oauth/usage', token => ({Authorization:`Bearer ${token}`,'anthropic-beta':'oauth-2025-04-20','User-Agent':'claude-cli/1.0 (external, cli)',Accept:'application/json'}), 'Claude usage');
+  const root = object(body) ?? {};
+  const fiveHour = object(root.five_hour), sevenDay = object(root.seven_day);
+  const window = sevenDay ?? fiveHour;
+  const used = window ? numeric(window.utilization) : null;
+  if(!window || used === null) throw new Error('Claude usage response had no usage window');
+  const percent = percentLeft(used);
+  const fiveLeft = fiveHour ? percentLeft(numeric(fiveHour.utilization)) : null;
+  const sevenLeft = sevenDay ? percentLeft(numeric(sevenDay.utilization)) : null;
+  s.remaining_percent = percent;
+  s.reset_at = isoDate(window.resets_at);
+  s.primary_label = leftLabel(percent);
+  s.details_json = JSON.stringify({plan: 'Claude', window: sevenDay ? 'Weekly limit' : '5h limit', five_hour_left: fiveLeft, seven_day_left: sevenLeft});
+}
+
+// Grok Plan (xAI CLI proxy) credit usage. Auth is the vault secret plus the
+// CLI's fixed token-auth marker; usage is a single percentage for the period.
+async function grokSnapshot(config:Record<string,unknown>, s:Snapshot) {
+  const body = await fetchJson('https://cli-chat-proxy.grok.com/v1/billing?format=credits',{Authorization:`Bearer ${String(config.secret)}`,'x-xai-token-auth':'xai-grok-cli','User-Agent':'UsageBox',Accept:'application/json'},'Grok billing');
+  const root = object(body) ?? {};
+  const billing = object(root.config) ?? root;
+  const used = numeric(billing.creditUsagePercent);
+  if(used === null) throw new Error('Grok billing response had no creditUsagePercent');
+  const percent = percentLeft(used);
+  s.remaining_percent = percent;
+  s.reset_at = isoDate(billing.billingPeriodEnd ?? object(billing.currentPeriod)?.end);
+  s.primary_label = leftLabel(percent);
+  s.details_json = JSON.stringify({plan: typeof billing.subscriptionTier === 'string' ? billing.subscriptionTier : 'Grok', window: 'Weekly limit'});
+}
+
 async function cloudSnapshot(env:Env, e:Entry, existing:Snapshot|null, now:Date):Promise<Snapshot> {
   const s:Snapshot={provider_id:e.provider_id,display_name:e.label,source:'cloud',status:'ok',updated_at:now.toISOString()};
   try { const config=await decrypt(env.VAULT_MASTER_KEY,e.encrypted_payload,e.iv); let response:Response;
-   if(e.provider_id==='refuseless' && e.kind==='api_key') { response=await fetch('https://api.refuseless.com/v1/credits',bounded({headers:{Authorization:`Bearer ${config.secret}`}})); if(!response.ok) throw failed(response); const data=await response.json() as Record<string,unknown>; s.details_json=JSON.stringify({balance:data.balance,reserved:data.reserved,key_spent:data.key_spent}); const available=numeric(data.available); if(available===null) { s.status='error'; s.details_json=mergeError(s.details_json,`Refuseless "available" was missing or non-numeric (${JSON.stringify(data.available ?? null)})`); } else { s.remaining_usd=available; s.limit_usd=numeric(data.key_limit); } }
+   if(e.kind==='api_key' && isOAuthConfig(config) && e.provider_id==='codex') await codexSnapshot(env,e,config,s);
+   else if(e.kind==='api_key' && isOAuthConfig(config) && e.provider_id==='claude') await claudePlanSnapshot(env,e,config,s);
+   else if(e.kind==='api_key' && e.provider_id==='grok') await grokSnapshot(config,s);
+   else if(e.provider_id==='refuseless' && e.kind==='api_key') { response=await fetch('https://api.refuseless.com/v1/credits',bounded({headers:{Authorization:`Bearer ${config.secret}`}})); if(!response.ok) throw failed(response); const data=await response.json() as Record<string,unknown>; s.details_json=JSON.stringify({balance:data.balance,reserved:data.reserved,key_spent:data.key_spent}); const available=numeric(data.available); if(available===null) { s.status='error'; s.details_json=mergeError(s.details_json,`Refuseless "available" was missing or non-numeric (${JSON.stringify(data.available ?? null)})`); } else { s.remaining_usd=available; s.limit_usd=numeric(data.key_limit); } }
    else if(e.provider_id==='openrouter' && e.kind==='api_key') await openrouterSnapshot(config,s);
    else if(e.provider_id==='deepseek' && e.kind==='api_key') await deepseekSnapshot(config,s);
    else if(e.provider_id==='claudeplatform' && e.kind==='api_key') await claudePlatformSnapshot(config,s,now);
@@ -280,7 +366,7 @@ async function cloudSnapshot(env:Env, e:Entry, existing:Snapshot|null, now:Date)
   return s;
 }
 
-const handles = (e:Entry) => (e.kind==='api_key' && (NATIVE_API_KEY_PROVIDERS as readonly string[]).includes(e.provider_id)) || (e.kind==='api_key' && (NATIVE_SESSION_PROVIDERS as readonly string[]).includes(e.provider_id)) || (e.provider_id==='openai' && e.kind==='openai_budget') || e.kind==='custom_endpoint';
+const handles = (e:Entry) => (e.kind==='api_key' && (NATIVE_API_KEY_PROVIDERS as readonly string[]).includes(e.provider_id)) || (e.kind==='api_key' && (NATIVE_SESSION_PROVIDERS as readonly string[]).includes(e.provider_id)) || (e.kind==='api_key' && (OAUTH_PROVIDERS as readonly string[]).includes(e.provider_id)) || (e.kind==='api_key' && e.provider_id==='grok') || (e.provider_id==='openai' && e.kind==='openai_budget') || e.kind==='custom_endpoint';
 
 // Refreshes one vault entry: compute the new snapshot and persist it. Never throws
 // for a provider failure — errors land in the snapshot so one failing provider

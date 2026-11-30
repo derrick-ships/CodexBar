@@ -1,8 +1,12 @@
 import {
   connectMacFor,
+  grokTokenFor,
+  oauthFor,
   templateById,
   templateFormFor,
   type ConnectMacState,
+  type GrokTokenState,
+  type OAuthState,
   type ProviderTemplate,
   type TemplateFormState,
   type TemplateId,
@@ -32,12 +36,28 @@ export interface ConnectMacScreen {
   connect: ConnectMacState;
 }
 
+/** Direct mobile OAuth sign-in for plan providers; no Mac involved. */
+export interface OAuthScreen {
+  kind: 'oauth';
+  template: ProviderTemplate;
+  signIn: OAuthState;
+}
+
+/** Single-field token entry for Grok Plan. */
+export interface GrokTokenScreen {
+  kind: 'grok-token';
+  template: ProviderTemplate;
+  form: GrokTokenState;
+}
+
 export type AppScreen =
   | { kind: 'gate'; error: string | null }
   | { kind: 'dashboard' }
   | { kind: 'templates' }
   | TemplateFormScreen
   | ConnectMacScreen
+  | OAuthScreen
+  | GrokTokenScreen
   | { kind: 'settings' }
   | { kind: 'error'; message: string };
 
@@ -92,6 +112,9 @@ export type AppEvent =
   | { type: 'CLOSE_FLOW' }
   | { type: 'SET_TEMPLATE_FORM'; form: TemplateFormState }
   | { type: 'SET_CONNECT'; connect: ConnectMacState }
+  | { type: 'SET_OAUTH'; signIn: OAuthState }
+  | { type: 'SET_GROK_TOKEN'; form: GrokTokenState }
+  | { type: 'OPEN_MAC_SYNC'; workerUrl: string }
   | { type: 'SET_SETTINGS'; settings: SettingsCache; loaded?: boolean }
   | { type: 'SET_DASHBOARD_ERROR'; message: string | null }
   | { type: 'SET_SECRET'; secret: NewSecret | null }
@@ -154,6 +177,16 @@ export function connectScreen(template: ProviderTemplate, connect: ConnectMacSta
   return { kind: 'connect-mac', template, connect };
 }
 
+/** Build the direct mobile OAuth screen for a plan provider. */
+export function oauthScreen(template: ProviderTemplate): OAuthScreen {
+  return { kind: 'oauth', template, signIn: oauthFor(template.id) };
+}
+
+/** Build the token-entry screen for Grok Plan. */
+export function grokTokenScreen(template: ProviderTemplate): GrokTokenScreen {
+  return { kind: 'grok-token', template, form: grokTokenFor(template.id) };
+}
+
 /** The pure transition function. No DOM, no storage, no timers. */
 export function reduceState(state: AppState, event: AppEvent): AppState {
   switch (event.type) {
@@ -199,10 +232,12 @@ export function reduceState(state: AppState, event: AppEvent): AppState {
     case 'PICK_TEMPLATE': {
       const template = templateById(event.id);
       if (!template) return state;
-      if (template.group === 'plan') {
-        return { ...state, screen: connectScreen(template, connectMacFor(event.id, event.workerUrl)) };
+      if (template.group !== 'plan') {
+        return { ...state, screen: formScreen(template, templateFormFor(event.id)) };
       }
-      return { ...state, screen: formScreen(template, templateFormFor(event.id)) };
+      /* Plan taps go straight to mobile sign-in: the Mac is never required. */
+      if (template.id === 'grok') return { ...state, screen: grokTokenScreen(template) };
+      return { ...state, screen: oauthScreen(template) };
     }
 
     case 'EDIT_TEMPLATE':
@@ -215,6 +250,21 @@ export function reduceState(state: AppState, event: AppEvent): AppState {
     case 'SET_CONNECT':
       if (state.screen.kind !== 'connect-mac') return state;
       return { ...state, screen: { ...state.screen, connect: event.connect } };
+
+    case 'SET_OAUTH':
+      if (state.screen.kind !== 'oauth') return state;
+      return { ...state, screen: { ...state.screen, signIn: event.signIn } };
+
+    case 'SET_GROK_TOKEN':
+      if (state.screen.kind !== 'grok-token') return state;
+      return { ...state, screen: { ...state.screen, form: event.form } };
+
+    case 'OPEN_MAC_SYNC': {
+      const template =
+        state.screen.kind === 'oauth' || state.screen.kind === 'grok-token' ? state.screen.template : null;
+      if (!template) return state;
+      return { ...state, screen: connectScreen(template, connectMacFor(template.id, event.workerUrl)) };
+    }
 
     case 'OPEN_SETTINGS':
       return { ...state, screen: { kind: 'settings' } };
@@ -253,6 +303,8 @@ export function isSignedInScreen(screen: AppScreen): boolean {
     screen.kind === 'templates' ||
     screen.kind === 'template-form' ||
     screen.kind === 'connect-mac' ||
+    screen.kind === 'oauth' ||
+    screen.kind === 'grok-token' ||
     screen.kind === 'settings'
   );
 }

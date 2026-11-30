@@ -1,6 +1,6 @@
 import './ui/styles.css';
 import { api, ApiError } from './lib/api';
-import { escapeHtml, html, type Html } from './lib/html';
+import { attr, escapeHtml, html, raw, type Html } from './lib/html';
 import {
   browserStorage,
   clearDashboardCache,
@@ -28,8 +28,11 @@ import { renderSettings } from './ui/components/settings';
 import { renderSecretDialog } from './ui/components/secrets-dialog';
 import {
   parseTemplateForm,
+  pasteLabel,
   renderConnectMac,
   renderEmptyDashboard,
+  renderGrokToken,
+  renderOAuth,
   renderTemplateForm,
   renderTemplatesScreen,
   TEMPLATES,
@@ -38,6 +41,8 @@ import {
   type TemplateFormState,
   type TemplateId,
 } from './ui/components/templates';
+import { renderSheetFrame } from './ui/components/sheet';
+import { providerMark } from './lib/providers';
 
 export type { AppEvent, AppScreen, AppState } from './lib/state';
 
@@ -72,11 +77,13 @@ document.documentElement.dataset.theme = state.theme;
 
 /* ---------- rendering ---------- */
 
-function renderDashboard(): Html {
+/** `background` paints the inert dashboard behind an open sheet, so it owns no #main id. */
+function renderDashboard(background = false): Html {
   const data = state.dashboard;
+  const mainId = background ? '' : ' id="main"';
   if (!data || data.snapshots.length === 0) {
     return html`
-      <main id="main" class="stack empty-deck">
+      <main${raw(mainId)} class="stack empty-deck">
         ${state.dashboardError
           ? html`<p class="form-error" role="alert">${escapeHtml(state.dashboardError)}</p>`
           : null}
@@ -85,7 +92,7 @@ function renderDashboard(): Html {
     `;
   }
   return html`
-    <main id="main" class="stack">
+    <main${raw(mainId)} class="stack">
       ${state.dashboardError
         ? html`<p class="form-error" role="alert">${escapeHtml(state.dashboardError)}</p>`
         : null}
@@ -106,9 +113,25 @@ function renderBody(screen: AppScreen): Html {
     case 'settings':
       return renderSettings(settingsForRender(state));
     case 'connect-mac':
-      return html`<main class="sheet" id="main">${renderConnectMac(screen.connect)}</main>`;
+      return renderSheetFrame(
+        { title: screen.template.title, badge: providerMark(screen.template.key, 20) },
+        renderConnectMac(screen.connect),
+      );
+    case 'oauth':
+      return renderSheetFrame(
+        { title: screen.template.title, badge: providerMark(screen.template.key, 20) },
+        renderOAuth(screen.signIn),
+      );
+    case 'grok-token':
+      return renderSheetFrame(
+        { title: screen.template.title, badge: providerMark(screen.template.key, 20) },
+        renderGrokToken(screen.form),
+      );
     case 'template-form':
-      return html`<main class="sheet" id="main">${renderTemplateForm(screen.form)}</main>`;
+      return renderSheetFrame(
+        { title: screen.template.title, badge: providerMark(screen.template.key, 20) },
+        html`${renderTemplateForm(screen.form)}`,
+      );
     case 'templates':
       return renderTemplatesScreen();
     case 'error':
@@ -150,19 +173,40 @@ function render(): void {
     return;
   }
 
+  const sheet = isSheetScreen(screen);
   root.innerHTML = html`
-    <div class="app">
+    <div class="app" ${attr(sheet && 'aria-hidden="true" inert')}>
       <a class="skip-link" href="#main">Skip to content</a>
       ${state.offline ? html`<p class="offline-banner" role="status">Offline</p>` : null}
       ${renderTopbar({ theme: state.theme, view: topbarView(screen), refreshing: state.refreshing })}
       <div id="live-region" class="sr-only" aria-live="polite" role="status"></div>
-      ${renderBody(screen)}
+      ${sheet ? renderDashboard(true) : renderBody(screen)}
     </div>
+    ${sheet ? renderBody(screen) : null}
     ${state.newSecret ? renderModal(state.newSecret) : null}
   `.value;
 
   if (state.newSecret) openModal();
+  if (sheet && lastFocus === null) focusSheet();
   restoreFocus();
+}
+
+/** Screens that paint over the dashboard in a bottom sheet. */
+function isSheetScreen(screen: AppScreen): boolean {
+  return (
+    screen.kind === 'templates' ||
+    screen.kind === 'template-form' ||
+    screen.kind === 'connect-mac' ||
+    screen.kind === 'oauth' ||
+    screen.kind === 'grok-token'
+  );
+}
+
+/** Move focus into the sheet so the first control is one swipe away. */
+function focusSheet(): void {
+  if (document.activeElement && document.activeElement !== document.body) return;
+  const target = document.querySelector<HTMLElement>('.sheet-panel [data-action="close-sheet"]');
+  target?.focus({ preventScroll: true });
 }
 
 function renderModal(secret: NewSecret): Html {
@@ -478,6 +522,119 @@ async function revokeToken(id: string): Promise<void> {
   await reloadSettings();
 }
 
+/* ---------- direct mobile sign-in ---------- */
+
+/** Step 1: get an authorize URL and hand the phone to the provider. */
+async function startOAuth(): Promise<void> {
+  if (state.screen.kind !== 'oauth') return;
+  const screen = state.screen;
+  if (screen.signIn.busy) return;
+  dispatch({ type: 'SET_OAUTH', signIn: { ...screen.signIn, busy: true, error: null } });
+  try {
+    const { authorize_url } = await api.oauth.start(screen.template.providerId);
+    dispatch({
+      type: 'SET_OAUTH',
+      signIn: { ...screen.signIn, busy: false, started: true, error: null },
+    });
+    window.open(authorize_url, '_blank', 'noopener');
+    announce('Sign in, then paste the result here.');
+  } catch (error) {
+    if (isUnauthorized(error)) {
+      dispatch({ type: 'UNAUTH_401' });
+      return;
+    }
+    dispatch({
+      type: 'SET_OAUTH',
+      signIn: {
+        ...screen.signIn,
+        busy: false,
+        error: error instanceof ApiError ? error.message : 'Could not start sign-in.',
+      },
+    });
+  }
+}
+
+/** Step 2: exchange the pasted callback URL or code, then show the live card. */
+async function completeOAuth(input: string): Promise<void> {
+  if (state.screen.kind !== 'oauth') return;
+  const screen = state.screen;
+  const trimmed = input.trim();
+  if (screen.signIn.submitting) return;
+  if (!trimmed) {
+    dispatch({
+      type: 'SET_OAUTH',
+      signIn: { ...screen.signIn, error: `Enter the ${pasteLabel(screen.template.id).toLowerCase()}.` },
+    });
+    return;
+  }
+  dispatch({
+    type: 'SET_OAUTH',
+    signIn: { ...screen.signIn, input: trimmed, submitting: true, error: null },
+  });
+  try {
+    await api.oauth.complete(screen.template.providerId, trimmed);
+  } catch (error) {
+    if (isUnauthorized(error)) {
+      dispatch({ type: 'UNAUTH_401' });
+      return;
+    }
+    dispatch({
+      type: 'SET_OAUTH',
+      signIn: {
+        ...screen.signIn,
+        input: trimmed,
+        submitting: false,
+        error: error instanceof ApiError ? error.message : 'Could not connect.',
+      },
+    });
+    return;
+  }
+  dispatch({ type: 'CLOSE_FLOW' });
+  state = { ...state, settingsLoaded: false };
+  announce(`${screen.template.title} connected.`);
+  await loadDashboard();
+}
+
+/* ---------- Grok token ---------- */
+
+async function submitGrokToken(input: string): Promise<void> {
+  if (state.screen.kind !== 'grok-token') return;
+  const screen = state.screen;
+  const token = input.trim();
+  if (screen.form.busy) return;
+  if (!token) {
+    dispatch({ type: 'SET_GROK_TOKEN', form: { ...screen.form, error: 'Enter a token.' } });
+    return;
+  }
+  dispatch({ type: 'SET_GROK_TOKEN', form: { ...screen.form, token, busy: true, error: null } });
+  try {
+    await api.vault.save(
+      screen.template.providerId,
+      { provider_id: screen.template.providerId, label: screen.template.title, kind: 'api_key', config: { secret: token } },
+      true,
+    );
+  } catch (error) {
+    if (isUnauthorized(error)) {
+      dispatch({ type: 'UNAUTH_401' });
+      return;
+    }
+    dispatch({
+      type: 'SET_GROK_TOKEN',
+      form: {
+        ...screen.form,
+        token,
+        busy: false,
+        error: error instanceof ApiError ? error.message : 'Could not save.',
+      },
+    });
+    return;
+  }
+  dispatch({ type: 'CLOSE_FLOW' });
+  state = { ...state, settingsLoaded: false };
+  announce(`${screen.template.title} connected.`);
+  await loadDashboard();
+}
+
 async function generateMacCode(): Promise<void> {
   if (state.screen.kind !== 'connect-mac') return;
   const connect = state.screen.connect;
@@ -604,6 +761,15 @@ document.addEventListener('click', (event) => {
     case 'pick-template':
       if (target.dataset.id) startTemplate(target.dataset.id as TemplateId);
       break;
+    case 'oauth-start':
+      void startOAuth();
+      break;
+    case 'open-mac-sync':
+      dispatch({ type: 'OPEN_MAC_SYNC', workerUrl: workerUrl() });
+      break;
+    case 'close-sheet':
+      dispatch({ type: 'CLOSE_FLOW' });
+      break;
     case 'generate-mac-code':
       void generateMacCode();
       break;
@@ -645,9 +811,23 @@ document.addEventListener('click', (event) => {
 document.addEventListener('submit', (event) => {
   const formElement = event.target;
   if (!(formElement instanceof HTMLFormElement)) return;
-  if (formElement.dataset.form !== 'template') return;
-  event.preventDefault();
-  void submitTemplate(formElement);
+  const kind = formElement.dataset.form;
+  if (kind === 'template') {
+    event.preventDefault();
+    void submitTemplate(formElement);
+    return;
+  }
+  if (kind === 'oauth') {
+    event.preventDefault();
+    const data = new FormData(formElement);
+    void completeOAuth(String(data.get('input') ?? ''));
+    return;
+  }
+  if (kind === 'grok') {
+    event.preventDefault();
+    const data = new FormData(formElement);
+    void submitGrokToken(String(data.get('token') ?? ''));
+  }
 });
 
 document.addEventListener('visibilitychange', () => {

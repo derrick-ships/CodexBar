@@ -50,6 +50,39 @@ export function resetPill(resetAt: string | null | undefined, now = Date.now()):
   return `${Math.max(1, Math.round(delta / MINUTE))}m`;
 }
 
+/**
+ * Compact reset line for the card footer: "Resets Thu at 11:02 AM" when the
+ * reset lands within a week (weekday alone is unambiguous), otherwise "Resets
+ * Dec 7". Null when nothing is scheduled.
+ */
+export function resetLine(resetAt: string | null | undefined, now = Date.now()): string | null {
+  if (!resetAt) return null;
+  const target = Date.parse(resetAt);
+  if (!Number.isFinite(target)) return null;
+  const date = new Date(target);
+  if (target - now <= 0) return 'Resets now';
+  if (Math.abs(target - now) < 7 * DAY) {
+    const weekday = date.toLocaleDateString('en-US', { weekday: 'short' });
+    const time = date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    return `Resets ${weekday} at ${time}`;
+  }
+  const day = date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  return `Resets ${day}`;
+}
+
+/** "Updated 8s ago", "Updated 3m ago", "Updated 2d ago", or "Updated —". */
+export function updatedAgo(iso: string | null | undefined, now = Date.now()): string {
+  if (!iso) return 'Updated —';
+  const stamp = Date.parse(iso);
+  if (!Number.isFinite(stamp)) return 'Updated —';
+  const delta = Math.max(0, now - stamp);
+  if (delta < 5_000) return 'Updated now';
+  if (delta < MINUTE) return `Updated ${Math.floor(delta / 1000)}s ago`;
+  if (delta < HOUR) return `Updated ${Math.floor(delta / MINUTE)}m ago`;
+  if (delta < DAY) return `Updated ${Math.floor(delta / HOUR)}h ago`;
+  return `Updated ${Math.floor(delta / DAY)}d ago`;
+}
+
 /** "Synced 2m ago", "Synced 3h ago", or "Never synced". */
 export function relativeTime(iso: string | null | undefined, now = Date.now()): string {
   if (!iso) return 'Never';

@@ -17,6 +17,8 @@ export const icons = {
   trash: () => svg('<path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/>'),
   close: () => svg('<path d="M18 6L6 18M6 6l12 12"/>'),
   key: () => svg('<circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.5 12.5L21 2m-4 4l3 3m-6 0l3 3"/>'),
+  chevronRight: () => svg('<path d="M9 6l6 6-6 6"/>'),
+  external: () => svg('<path d="M15 3h6v6"/><path d="M10 14L21 3"/><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/>'),
   logout: () => svg('<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/>'),
   laptop: () => svg('<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/>'),
   plus: () => svg('<path d="M12 5v14M5 12h14"/>'),
