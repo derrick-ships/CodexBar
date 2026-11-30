@@ -2906,3 +2906,8 @@
 "key_limit" = "key_limit";
 "resets_at" = "resets_at";
 "Authorization" = "Authorization";
+"Monthly credits budget (USD)" = "Aylık kredi bütçesi (USD)";
+"Open billing limits" = "Faturalama limitlerini aç";
+"Budget reset day" = "Bütçe sıfırlama günü";
+"Matched API credits included with your plan. When set, the card shows credits remaining in dollars and %, plus the reset countdown, instead of raw spend." = "Planınıza dahil eşleşen API kredileri. Ayarlandığında kart, ham harcama yerine kalan kredileri dolar ve % olarak ve sıfırlama geri sayımını gösterir.";
+"Day of the month (1–31) matched credits reset. Days past a month's length clamp to its last day. Defaults to the 1st." = "Eşleşen kredilerin sıfırlandığı ayın günü (1–31). Ayın uzunluğunu aşan günler son güne sabitlenir. Varsayılan 1'dir.";

@@ -2901,3 +2901,8 @@
 "key_limit" = "key_limit";
 "resets_at" = "resets_at";
 "Authorization" = "Authorization";
+"Monthly credits budget (USD)" = "Monatliches Guthaben-Budget (USD)";
+"Open billing limits" = "Abrechnungslimits öffnen";
+"Budget reset day" = "Tag der Budget-Zurücksetzung";
+"Matched API credits included with your plan. When set, the card shows credits remaining in dollars and %, plus the reset countdown, instead of raw spend." = "Passende API-Guthaben aus deinem Tarif. Wenn gesetzt, zeigt die Karte verbleibende Guthaben in Dollar und Prozent sowie den Reset-Countdown statt der reinen Ausgaben.";
+"Day of the month (1–31) matched credits reset. Days past a month's length clamp to its last day. Defaults to the 1st." = "Tag des Monats (1–31), an dem die passenden Guthaben zurückgesetzt werden. Tage jenseits der Monatslänge werden auf den letzten Tag begrenzt. Standard ist der 1.";

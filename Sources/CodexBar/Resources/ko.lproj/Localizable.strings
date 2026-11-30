@@ -2871,3 +2871,8 @@
 "key_limit" = "key_limit";
 "resets_at" = "resets_at";
 "Authorization" = "Authorization";
+"Monthly credits budget (USD)" = "월간 크레딧 예산(USD)";
+"Open billing limits" = "결제 한도 열기";
+"Budget reset day" = "예산 초기화 일";
+"Matched API credits included with your plan. When set, the card shows credits remaining in dollars and %, plus the reset countdown, instead of raw spend." = "플랜에 포함된 매칭 API 크레딧입니다. 설정하면 카드가 원시 지출 대신 남은 크레딧을 달러와 %로, 초기화 카운트다운과 함께 표시합니다.";
+"Day of the month (1–31) matched credits reset. Days past a month's length clamp to its last day. Defaults to the 1st." = "매칭 크레딧이 초기화되는 날짜(1–31)입니다. 해당 월의 일수를 넘는 날짜는 말일로 조정됩니다. 기본값은 1일입니다.";

@@ -13,6 +13,10 @@ struct OpenAIAPIProviderImplementation: ProviderImplementation {
     @MainActor
     func observeSettings(_ settings: SettingsStore) {
         _ = settings.providerConfig(for: self.id)?.pluginSettings?["OPENAI_LIVE_MINUTES"]
+        _ = settings.providerConfig(for: self.id)?
+            .pluginSettings?[OpenAIAPISettingsReader.monthlyBudgetUSDKey]
+        _ = settings.providerConfig(for: self.id)?
+            .pluginSettings?[OpenAIAPISettingsReader.budgetResetDayKey]
         _ = settings[
             providerConfig: .openai,
             field: .apiKey,
@@ -197,6 +201,54 @@ struct OpenAIAPIProviderImplementation: ProviderImplementation {
                         url: URL(string: "https://platform.openai.com/settings/organization/projects")),
                 ],
                 isVisible: nil),
+            ProviderSettingsFieldDescriptor(
+                id: "openai-monthly-budget-usd",
+                title: "Monthly credits budget (USD)",
+                subtitle: "Matched API credits included with your plan. When set, the card shows credits remaining " +
+                    "in dollars and %, plus the reset countdown, instead of raw spend.",
+                kind: .plain,
+                placeholder: nil,
+                binding: self.pluginSettingBinding(
+                    context: context,
+                    key: OpenAIAPISettingsReader.monthlyBudgetUSDKey),
+                actions: [
+                    ProviderSettingsActionDescriptor.openURL(
+                        id: "openai-open-budgets",
+                        title: "Open billing limits",
+                        url: URL(string: "https://platform.openai.com/settings/organization/limits")),
+                ],
+                isVisible: nil),
+            ProviderSettingsFieldDescriptor(
+                id: "openai-budget-reset-day",
+                title: "Budget reset day",
+                subtitle: "Day of the month (1–31) matched credits reset. Days past a month's length clamp to its " +
+                    "last day. Defaults to the 1st.",
+                kind: .plain,
+                placeholder: nil,
+                binding: self.pluginSettingBinding(
+                    context: context,
+                    key: OpenAIAPISettingsReader.budgetResetDayKey),
+                actions: [],
+                isVisible: nil),
         ]
+    }
+
+    /// Stores a provider plugin setting in the same `pluginSettings` map refreshes read.
+    @MainActor
+    private func pluginSettingBinding(context: ProviderSettingsContext, key: String) -> Binding<String> {
+        Binding(
+            get: { context.settings.providerConfig(for: self.id)?.pluginSettings?[key] ?? "" },
+            set: { value in
+                context.settings.updateProviderConfig(provider: self.id) { config in
+                    var values = config.pluginSettings ?? [:]
+                    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty {
+                        values.removeValue(forKey: key)
+                    } else {
+                        values[key] = trimmed
+                    }
+                    config.pluginSettings = values.isEmpty ? nil : values
+                }
+            })
     }
 }

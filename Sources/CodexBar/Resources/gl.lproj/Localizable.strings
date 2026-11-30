@@ -2902,3 +2902,8 @@
 "key_limit" = "key_limit";
 "resets_at" = "resets_at";
 "Authorization" = "Authorization";
+"Monthly credits budget (USD)" = "Orzamento mensual de créditos (USD)";
+"Open billing limits" = "Abrir límites de facturación";
+"Budget reset day" = "Día de reinicio do orzamento";
+"Matched API credits included with your plan. When set, the card shows credits remaining in dollars and %, plus the reset countdown, instead of raw spend." = "Créditos API igualados incluídos no teu plan. Cando se define, a tarxeta mostra os créditos restantes en dólares e % e a conta atrás de reinicio en lugar do gasto bruto.";
+"Day of the month (1–31) matched credits reset. Days past a month's length clamp to its last day. Defaults to the 1st." = "Día do mes (1–31) en que se reinician os créditos igualados. Os días posteriores á duración do mes axústanse ao último día. Por defecto, o 1.";

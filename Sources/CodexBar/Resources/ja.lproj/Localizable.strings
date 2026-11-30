@@ -2903,3 +2903,8 @@
 "key_limit" = "key_limit";
 "resets_at" = "resets_at";
 "Authorization" = "Authorization";
+"Monthly credits budget (USD)" = "月間クレジット予算（USD）";
+"Open billing limits" = "請求上限を開く";
+"Budget reset day" = "予算リセット日";
+"Matched API credits included with your plan. When set, the card shows credits remaining in dollars and %, plus the reset countdown, instead of raw spend." = "プランに含まれる API クレジットの同額枠です。設定すると、カードは支出額の代わりに残りクレジットをドルと %、およびリセットまでのカウントダウンで表示します。";
+"Day of the month (1–31) matched credits reset. Days past a month's length clamp to its last day. Defaults to the 1st." = "一致するクレジットがリセットされる日付（1〜31）。月の日数を超える日は末日に調整されます。既定は 1 日です。";

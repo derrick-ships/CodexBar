@@ -2904,3 +2904,8 @@
 "key_limit" = "key_limit";
 "resets_at" = "resets_at";
 "Authorization" = "Authorization";
+"Monthly credits budget (USD)" = "Місячний бюджет кредитів (USD)";
+"Open billing limits" = "Відкрити ліміти оплати";
+"Budget reset day" = "День скидання бюджету";
+"Matched API credits included with your plan. When set, the card shows credits remaining in dollars and %, plus the reset countdown, instead of raw spend." = "Зіставлені API-кредити, включені до тарифу. Якщо задано, картка показує залишок кредитів у доларах і відсотках та зворотний відлік до скидання замість суми витрат.";
+"Day of the month (1–31) matched credits reset. Days past a month's length clamp to its last day. Defaults to the 1st." = "День місяця (1–31), коли скидаються зіставлені кредити. Дні, що перевищують довжину місяця, приводяться до останнього дня. Типово — 1-ше число.";

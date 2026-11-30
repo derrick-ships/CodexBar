@@ -127,7 +127,7 @@ extension UsageMenuCardView.Model {
         case .clawRouter:
             (cost?.limit ?? 0) <= 0
         case .generic, .hidden, .extraUsageBalance, .creditsUsage, .zenBalance, .pointsBalance, .prepaidCredits,
-             .payAsYouGoBalance:
+             .payAsYouGoBalance, .matchedCredits:
             false
         }
     }
@@ -471,7 +471,8 @@ extension UsageMenuCardView.Model {
         style: ProviderCostMenuCardStyle,
         percentStyle: PercentStyle = .used,
         isClaudeAdminAPI: Bool = false,
-        preferredCurrencyCode: String = "auto") -> ProviderCostSection?
+        preferredCurrencyCode: String = "auto",
+        now: Date = .now) -> ProviderCostSection?
     {
         guard style != .hidden else { return nil }
         guard let cost else { return nil }
@@ -545,6 +546,14 @@ extension UsageMenuCardView.Model {
             return Self.creditsUsageSection(cost: cost, percentStyle: percentStyle)
         }
 
+        if style == .matchedCredits {
+            return Self.matchedCreditsSection(
+                cost: cost,
+                percentStyle: percentStyle,
+                formatCost: formatCost,
+                now: now)
+        }
+
         if style == .apiSpend || (style == .claude && isClaudeAdminAPI) {
             let spend = formatCost(cost.used)
             let periodLabel = Self.localizedPeriodLabel(cost.period ?? "Last 30 days")
@@ -615,6 +624,51 @@ extension UsageMenuCardView.Model {
             personalSpendLine: personalSpendLine,
             showsInProviderDetails: style != .claude,
             percentStyle: style == .claude ? percentStyle : .used)
+    }
+
+    /// OpenAI matched API credits: dollar + percent remaining and the reset countdown lead; spend stays secondary.
+    static func matchedCreditsSection(
+        cost: ProviderCostSnapshot,
+        percentStyle: PercentStyle,
+        formatCost: (Double, String?) -> String,
+        now: Date) -> ProviderCostSection?
+    {
+        let remaining = cost.balance.map { max(0, $0) }
+        guard cost.limit > 0 || (remaining ?? 0) > 0 else { return nil }
+        // Without a configured budget there is no percentage, so present the bare remaining balance.
+        guard cost.limit > 0 else {
+            guard let remaining else { return nil }
+            return .inlineBalance(title: L("Credits remaining"), value: formatCost(remaining))
+        }
+        let clampedRemaining = min(cost.limit, remaining ?? max(0, cost.limit - cost.used))
+        // Derive the used percentage straight from spend so a clean spend round-trips exactly
+        // (42 of 100 → 42, not 42.00000000000001); remaining is its complement.
+        let clampedUsed = Self.clamped(cost.limit - clampedRemaining)
+        let percentUsed = Self.clamped(clampedUsed / cost.limit * 100)
+        let remainingPercent = Self.clamped(100 - percentUsed)
+        let percentText = String(
+            format: L("%.0f%% %@"),
+            locale: Locale(identifier: "en_US"),
+            remainingPercent,
+            L("usage_percent_suffix_left"))
+        let spendLine = "\(formatCost(clampedRemaining)) / \(formatCost(cost.limit)) · \(percentText)"
+        let resetText: String? = cost.resetsAt.flatMap { resetsAt in
+            UsageFormatter.resetLine(
+                for: RateWindow(
+                    usedPercent: percentUsed,
+                    windowMinutes: nil,
+                    resetsAt: resetsAt,
+                    resetDescription: nil),
+                style: .countdown,
+                now: now)
+        }
+        return ProviderCostSection(
+            title: L("Credits remaining"),
+            percentUsed: percentStyle == .used ? percentUsed : remainingPercent,
+            spendLine: spendLine,
+            percentLine: resetText ?? percentText,
+            balanceLine: nil,
+            percentStyle: percentStyle)
     }
 
     /// Provider-specific by design: Claude cloud credits share the inline balance style of prepaid credits.

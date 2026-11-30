@@ -2905,3 +2905,8 @@
 "key_limit" = "key_limit";
 "resets_at" = "resets_at";
 "Authorization" = "Authorization";
+"Monthly credits budget (USD)" = "งบประมาณเครดิตรายเดือน (USD)";
+"Open billing limits" = "เปิดขีดจำกัดการเรียกเก็บเงิน";
+"Budget reset day" = "วันรีเซ็ตงบประมาณ";
+"Matched API credits included with your plan. When set, the card shows credits remaining in dollars and %, plus the reset countdown, instead of raw spend." = "เครดิต API ที่จับคู่ซึ่งรวมอยู่ในแพ็กเกจของคุณ เมื่อตั้งค่าแล้ว การ์ดจะแสดงเครดิตคงเหลือเป็นดอลลาร์และ % พร้อมการนับถอยหลังรีเซ็ต แทนการใช้จ่ายดิบ";
+"Day of the month (1–31) matched credits reset. Days past a month's length clamp to its last day. Defaults to the 1st." = "วันที่ของเดือน (1–31) ที่เครดิตที่จับคู่จะรีเซ็ต วันที่เกินความยาวของเดือนจะถูกปรับเป็นวันสุดท้าย ค่าเริ่มต้นคือวันที่ 1";

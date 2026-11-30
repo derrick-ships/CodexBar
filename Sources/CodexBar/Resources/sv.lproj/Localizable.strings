@@ -2902,3 +2902,8 @@
 "key_limit" = "key_limit";
 "resets_at" = "resets_at";
 "Authorization" = "Authorization";
+"Monthly credits budget (USD)" = "Månatlig kreditbudget (USD)";
+"Open billing limits" = "Öppna faktureringsgränser";
+"Budget reset day" = "Dag för budgetåterställning";
+"Matched API credits included with your plan. When set, the card shows credits remaining in dollars and %, plus the reset countdown, instead of raw spend." = "Matchade API-krediter som ingår i din plan. När den är inställd visar kortet återstående krediter i dollar och % samt nedräkningen till återställning i stället för råa utgifter.";
+"Day of the month (1–31) matched credits reset. Days past a month's length clamp to its last day. Defaults to the 1st." = "Dag i månaden (1–31) då matchade krediter återställs. Dagar som överskrider månadens längd justeras till sista dagen. Standard är den 1:a.";
