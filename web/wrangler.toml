@@ -11,7 +11,7 @@ run_worker_first = ["/api/*"]
 [[d1_databases]]
 binding = "DB"
 database_name = "codexbar"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "1a66f2c1-b9ca-4744-b4b1-4a07c8cab90c"
 migrations_dir = "migrations"
 
 [triggers]
