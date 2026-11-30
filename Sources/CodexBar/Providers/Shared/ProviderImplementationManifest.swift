@@ -121,5 +121,6 @@ enum ProviderImplementationManifest {
         PluginCookieProviderImplementation(spec: GoogleDeveloperProviderDescriptor.spec),
         PluginAPIKeyProviderImplementation(spec: TrustedRouterProviderDescriptor.spec),
         PluginAPIKeyProviderImplementation(spec: RefuselessProviderDescriptor.spec),
+        CustomEndpointProviderImplementation(),
     ]
 }

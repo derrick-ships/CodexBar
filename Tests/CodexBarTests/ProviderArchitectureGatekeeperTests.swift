@@ -156,9 +156,9 @@ struct ProviderArchitectureGatekeeperTests {
             Self.hash(descriptor.branding.burnDownWidgetColor, into: &burnDownFingerprint)
         }
 
-        // Refuseless extends the audited palette without changing existing provider colors.
-        #expect(widgetFingerprint == 3_803_846_720_563_750_343)
-        #expect(burnDownFingerprint == 3_588_900_290_412_119_784)
+        // Custom Endpoint extends the audited palette without changing existing provider colors.
+        #expect(widgetFingerprint == 14_474_928_201_422_389_510)
+        #expect(burnDownFingerprint == 15_178_488_534_818_111_426)
     }
 
     @Test
@@ -199,12 +199,13 @@ struct ProviderArchitectureGatekeeperTests {
         #expect(Set(descriptors.filter(\.metadata.balanceOnly).map(\.id)) == [
             .deepseek, .deepinfra, .moonshot, .poe, .hyper, .atlascloud, .vercel, .lithosai, .xapi, .linkup, .tinyapi,
             .sailresearch, .sofya, .fal, .flora, .parallel, .siliconflow, .tripo, .refuseless,
+            .customendpoint,
         ])
         #expect(Set(descriptors.filter(\.metadata.usesDetailBackedWindow).map(\.id)) == [
             .perplexity,
             .warp, .kilo, .mistral, .deepseek, .deepinfra, .qoder, .chutes, .longcat, .litellm, .bifrost, .manus,
             .mimo, .neuralwatt, .abacus, .v0, .llmman, .aixy, .raycast, .workbuddy, .claudeplatform, .abliteration,
-            .googledeveloper, .trustedrouter, .refuseless,
+            .googledeveloper, .trustedrouter, .refuseless, .customendpoint,
         ])
         #if os(macOS)
         // Antigravity and Muse use bounded local usage readers.

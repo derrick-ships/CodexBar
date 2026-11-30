@@ -26,6 +26,7 @@ struct PluginProviderSpecTests {
         .cosmic, .aerostack, .sailresearch, .sofya, .fal, .flora, .parallel, .munito, .tripo,
         .trustedrouter,
         .refuseless,
+        .customendpoint,
     ]
 
     private static let isolatedEnvironment = [

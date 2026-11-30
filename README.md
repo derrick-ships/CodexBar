@@ -10,7 +10,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-6e5aff?style=flat-square)](LICENSE)
 [![Site](https://img.shields.io/badge/site-codexbar.app-16d3b4?style=flat-square)](https://codexbar.app)
 
-<a href="https://codexbar.app"><img src="docs/social.png?v=b34db92095031795" alt="CodexBar — every AI coding limit in your menu bar. 116 providers." width="100%" /></a>
+<a href="https://codexbar.app"><img src="docs/social.png?v=b34db92095031795" alt="CodexBar — every AI coding limit in your menu bar. 117 providers." width="100%" /></a>
 
 Tiny macOS 14+ menu bar app that keeps **AI coding-provider limits visible** and shows when each window resets. See the [supported providers](#providers) below. One status item per provider, or Merge Icons mode with a provider switcher. No Dock icon, minimal UI, dynamic bar icons.
 
@@ -209,6 +209,7 @@ See [CLI configuration](docs/cli-configuration.md) for the full flow.
 - [Google Developer Program](docs/googledeveloper.md) — Browser or manual me.developers.google.com session cookies for the current monthly Gen AI & Cloud credit of Google AI Pro and Ultra.
 - [TrustedRouter](docs/trustedrouter.md) — API key for the key's remaining limit and daily, weekly, monthly, and total spend.
 - [Refuseless](docs/refuseless.md) — API key for available USD credits, reservations, and the key's optional spend limit.
+- [Custom Endpoint](docs/customendpoint.md) — API key plus a user-configured HTTPS URL, auth header, and JSON dot-paths.
 <!-- End generated provider additions -->
 - Open to new providers: [provider authoring guide](docs/provider.md).
 

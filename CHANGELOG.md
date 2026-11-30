@@ -5,6 +5,7 @@
 ### Added
 
 - Providers: show Refuseless.com USD credits, including the wallet balance, reservations, and the key's optional spend limit.
+- Providers: add a Custom Endpoint provider that reads any public HTTPS credits API with configurable auth headers and JSON dot-paths, validating the origin and rejecting prototype-key paths before any request.
 
 ## 0.85.0 — 2026-11-21
 

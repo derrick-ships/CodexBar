@@ -768,6 +768,7 @@ struct LocalizationLanguageCatalogTests {
             "Output",
             "Pro",
             "Refuseless",
+            "Custom Endpoint",
             "Select",
             "SiliconFlow",
             "Singapore",

@@ -119,6 +119,7 @@ extension ProviderInstanceID {
     public static let googledeveloper = UsageProvider.googledeveloper.instanceID
     public static let trustedrouter = UsageProvider.trustedrouter.instanceID
     public static let refuseless = UsageProvider.refuseless.instanceID
+    public static let customendpoint = UsageProvider.customendpoint.instanceID
 }
 
 // swiftformat:enable sortDeclarations

@@ -121,5 +121,6 @@ public enum ProviderManifest {
         GoogleDeveloperProviderDescriptor.descriptor,
         TrustedRouterProviderDescriptor.descriptor,
         RefuselessProviderDescriptor.descriptor,
+        CustomEndpointProviderDescriptor.descriptor,
     ]
 }

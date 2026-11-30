@@ -262,6 +262,7 @@ struct SettingsStoreAdditionalTests {
             .parallel: [.automatic],
             .tripo: [.automatic],
             .refuseless: [.automatic],
+            .customendpoint: [.automatic],
             .aixy: [.automatic],
             .typesafe: [.automatic],
             .hyper: [.automatic],

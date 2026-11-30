@@ -754,5 +754,19 @@
     "strategies": ["refuseless.js"],
     "supportsTokenCost": false,
     "workspaceOrder": null
+  },
+  {
+    "availability": [false, false, true],
+    "cliResolution": {"CUSTOMENDPOINT": ["customendpoint"]},
+    "enterpriseHost": true,
+    "environmentAvailability": [[false, false], [true, true], [true, true], [true, true]],
+    "fields": ["plain", "plain", "plain", "plain", "plain", "plain", "plain", "secure"],
+    "id": "customendpoint",
+    "projectToken": "",
+    "projections": {"CUSTOM_ENDPOINT_API_KEY": "fixture-key", "CUSTOM_ENDPOINT_URL": "https://fixture.example.com"},
+    "sourceModes": ["api", "auto"],
+    "strategies": ["customendpoint.js"],
+    "supportsTokenCost": false,
+    "workspaceOrder": null
   }
 ]

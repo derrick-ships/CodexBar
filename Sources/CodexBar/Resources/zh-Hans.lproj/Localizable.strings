@@ -2871,4 +2871,27 @@
 "Refuseless request failed. Try refreshing later." = "Refuseless 请求失败。请稍后尝试刷新。";
 "Refuseless returned an unrecognized response. Update CodexBar and try again." = "Refuseless 返回了无法识别的响应。请更新 CodexBar 后重试。";
 
+"Custom Endpoint" = "Custom Endpoint";
+"Show Custom Endpoint usage" = "Show Custom Endpoint usage";
+"Endpoint URL" = "Endpoint URL";
+"Display name" = "Display name";
+"Auth header" = "Auth header";
+"Auth prefix" = "Auth prefix";
+"Remaining path" = "Remaining path";
+"Limit path" = "Limit path";
+"Reset path" = "Reset path";
+"Public HTTPS URL that returns a JSON credits object." = "Public HTTPS URL that returns a JSON credits object.";
+"Dot-separated path to the remaining USD amount, for example available or data.credits.remaining." = "Dot-separated path to the remaining USD amount, for example available or data.credits.remaining.";
+"Optional dot-separated path to the total cap, for example key_limit." = "Optional dot-separated path to the total cap, for example key_limit.";
+"Optional dot-separated path to an ISO 8601 or Unix reset timestamp." = "Optional dot-separated path to an ISO 8601 or Unix reset timestamp.";
+"Header that carries the token. Defaults to Authorization." = "Header that carries the token. Defaults to Authorization.";
+"Optional prefix before the token. Defaults to \"Bearer \" for Authorization and \"\" for other headers." = "Optional prefix before the token. Defaults to \"Bearer \" for Authorization and \"\" for other headers.";
+"Optional label shown for this provider." = "Optional label shown for this provider.";
+"Token sent to the configured endpoint. Stored in the CodexBar config file." = "Token sent to the configured endpoint. Stored in the CodexBar config file.";
+"https://api.example.com/v1/credits" = "https://api.example.com/v1/credits";
+"Bearer " = "Bearer ";
 
+"available" = "available";
+"key_limit" = "key_limit";
+"resets_at" = "resets_at";
+"Authorization" = "Authorization";

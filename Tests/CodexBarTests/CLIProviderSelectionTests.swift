@@ -53,6 +53,7 @@ struct CLIProviderSelectionTests {
             "|googledeveloper|",
             "|trustedrouter|",
             "|refuseless|",
+            "|customendpoint|",
             "|both|",
             "|all]",
         ]
