@@ -38,6 +38,9 @@ private enum KeychainPromptMessage {
     static let minimaxToken =
         "CodexBar will ask macOS Keychain for your MiniMax API token " +
         "so it can fetch usage. Click OK to continue."
+    static let pwaSyncToken =
+        "CodexBar will ask macOS Keychain for the device sync token " +
+        "so it can push usage snapshots to your Cloudflare dashboard. Click OK to continue."
 }
 
 struct KeychainPromptAlertModel: Equatable {
@@ -149,6 +152,8 @@ enum KeychainPromptCoordinator {
             L(KeychainPromptMessage.providerCookie, "Augment")
         case .ampCookie:
             L(KeychainPromptMessage.providerCookie, "Amp")
+        case .pwaSyncToken:
+            L(KeychainPromptMessage.pwaSyncToken)
         }
         return self.alertModel(purpose: purpose)
     }

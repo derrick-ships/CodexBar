@@ -2876,3 +2876,20 @@
 "MiMo is rate limiting requests. Try again later." = "يفرض MiMo حدًا على عدد الطلبات. حاول لاحقًا.";
 "MiMo request failed. Try refreshing later." = "فشل طلب MiMo. حاول التحديث لاحقًا.";
 "Skip cost refresh" = "تخطي تحديث التكلفة";
+
+/* Cloudflare PWA Sync */
+"pwa_sync_section" = "Cloudflare PWA";
+"pwa_sync_enable" = "دفع الاستخدام إلى لوحة Cloudflare";
+"pwa_sync_worker_url" = "عنوان URL للـ Worker";
+"pwa_sync_device_token" = "رمز مزامنة الجهاز";
+"pwa_sync_now" = "مزامنة الآن";
+"pwa_sync_footer" = "تُرسل اللقطات باستخدام رمز جهاز محفوظ في Keychain على macOS.";
+"pwa_sync_status_never" = "لم تتم المزامنة بعد";
+"pwa_sync_status_last" = "آخر مزامنة %@";
+"pwa_sync_invalid_worker_url" = "أدخل عنوان URL للـ Worker يبدأ بـ https:// (يُسمح بـ http لـ localhost).";
+"pwa_sync_error_not_configured" = "أضف عنوان URL للـ Worker ورمز مزامنة الجهاز للمزامنة.";
+"pwa_sync_error_unauthorized" = "تم رفض رمز مزامنة الجهاز (401). أنشئ رمزًا جديدًا في لوحة التحكم.";
+"pwa_sync_error_server" = "خطأ في الـ Worker %d.";
+"pwa_sync_error_server_detail" = "خطأ في الـ Worker %d: %@";
+"pwa_sync_error_transport" = "خطأ في الشبكة: %@";
+"pwa_sync_error_invalid_response" = "أعاد الـ Worker استجابة غير متوقعة.";

@@ -2873,3 +2873,20 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo đang giới hạn tần suất yêu cầu. Hãy thử lại sau.";
 "MiMo request failed. Try refreshing later." = "Yêu cầu MiMo không thành công. Hãy thử làm mới sau.";
 "Skip cost refresh" = "Bỏ qua làm mới chi phí";
+
+/* Cloudflare PWA Sync */
+"pwa_sync_section" = "Cloudflare PWA";
+"pwa_sync_enable" = "Gửi mức sử dụng tới bảng điều khiển Cloudflare";
+"pwa_sync_worker_url" = "URL Worker";
+"pwa_sync_device_token" = "Mã đồng bộ thiết bị";
+"pwa_sync_now" = "Đồng bộ ngay";
+"pwa_sync_footer" = "Ảnh chụp được gửi bằng mã thiết bị lưu trong Keychain của macOS.";
+"pwa_sync_status_never" = "Chưa đồng bộ";
+"pwa_sync_status_last" = "Đồng bộ lần cuối %@";
+"pwa_sync_invalid_worker_url" = "Nhập URL Worker https:// (http được phép cho localhost).";
+"pwa_sync_error_not_configured" = "Thêm URL Worker và mã đồng bộ thiết bị để đồng bộ.";
+"pwa_sync_error_unauthorized" = "Mã đồng bộ thiết bị bị từ chối (401). Hãy tạo mã mới trong bảng điều khiển.";
+"pwa_sync_error_server" = "Lỗi Worker %d.";
+"pwa_sync_error_server_detail" = "Lỗi Worker %d: %@";
+"pwa_sync_error_transport" = "Lỗi mạng: %@";
+"pwa_sync_error_invalid_response" = "Worker trả về phản hồi không mong đợi.";

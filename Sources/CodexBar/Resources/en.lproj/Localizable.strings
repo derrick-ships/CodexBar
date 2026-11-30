@@ -1554,6 +1554,23 @@
 "%dh ago" = "%dh ago";
 "%dd ago" = "%dd ago";
 
+/* Cloudflare PWA Sync */
+"pwa_sync_section" = "Cloudflare PWA";
+"pwa_sync_enable" = "Push usage to a Cloudflare dashboard";
+"pwa_sync_worker_url" = "Worker URL";
+"pwa_sync_device_token" = "Device sync token";
+"pwa_sync_now" = "Sync Now";
+"pwa_sync_footer" = "Snapshots are sent with a bearer device token kept in the macOS Keychain.";
+"pwa_sync_status_never" = "Not synced yet";
+"pwa_sync_status_last" = "Last synced %@";
+"pwa_sync_invalid_worker_url" = "Enter an https:// worker URL (http is allowed for localhost).";
+"pwa_sync_error_not_configured" = "Add a worker URL and device sync token to sync.";
+"pwa_sync_error_unauthorized" = "Device sync token was rejected (401). Create a new token in the dashboard.";
+"pwa_sync_error_server" = "Worker error %d.";
+"pwa_sync_error_server_detail" = "Worker error %d: %@";
+"pwa_sync_error_transport" = "Network error: %@";
+"pwa_sync_error_invalid_response" = "Worker returned an unexpected response.";
+
 "Cumulative" = "Cumulative";
 "Token activity" = "Token activity";
 "Earlier activity" = "Earlier activity";

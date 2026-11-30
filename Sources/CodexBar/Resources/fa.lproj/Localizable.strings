@@ -2876,3 +2876,20 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo تعداد درخواست‌ها را محدود کرده است. بعداً دوباره امتحان کنید.";
 "MiMo request failed. Try refreshing later." = "درخواست MiMo ناموفق بود. بعداً دوباره تازه‌سازی کنید.";
 "Skip cost refresh" = "رد کردن به‌روزرسانی هزینه";
+
+/* Cloudflare PWA Sync */
+"pwa_sync_section" = "Cloudflare PWA";
+"pwa_sync_enable" = "ارسال مصرف به داشبورد Cloudflare";
+"pwa_sync_worker_url" = "نشانی Worker";
+"pwa_sync_device_token" = "توکن همگام‌سازی دستگاه";
+"pwa_sync_now" = "اکنون همگام‌سازی کن";
+"pwa_sync_footer" = "عکس‌های فوری با توکن دستگاهی که در Keychain مک نگهداری می‌شود ارسال می‌شوند.";
+"pwa_sync_status_never" = "هنوز همگام‌سازی نشده";
+"pwa_sync_status_last" = "آخرین همگام‌سازی %@";
+"pwa_sync_invalid_worker_url" = "یک نشانی Worker با https:// وارد کنید (برای localhost، http مجاز است).";
+"pwa_sync_error_not_configured" = "برای همگام‌سازی، نشانی Worker و توکن همگام‌سازی دستگاه را اضافه کنید.";
+"pwa_sync_error_unauthorized" = "توکن همگام‌سازی دستگاه رد شد (401). در داشبورد توکن جدید بسازید.";
+"pwa_sync_error_server" = "خطای Worker %d.";
+"pwa_sync_error_server_detail" = "خطای Worker %d: %@";
+"pwa_sync_error_transport" = "خطای شبکه: %@";
+"pwa_sync_error_invalid_response" = "Worker پاسخی غیرمنتظره برگرداند.";

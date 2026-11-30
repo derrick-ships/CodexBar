@@ -2869,3 +2869,20 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo beperkt het aantal verzoeken. Probeer het later opnieuw.";
 "MiMo request failed. Try refreshing later." = "Het MiMo-verzoek is mislukt. Probeer later opnieuw te vernieuwen.";
 "Skip cost refresh" = "Vernieuwen van kosten overslaan";
+
+/* Cloudflare PWA Sync */
+"pwa_sync_section" = "Cloudflare PWA";
+"pwa_sync_enable" = "Gebruik naar een Cloudflare-dashboard sturen";
+"pwa_sync_worker_url" = "Worker-URL";
+"pwa_sync_device_token" = "Apparaatsynchronisatietoken";
+"pwa_sync_now" = "Nu synchroniseren";
+"pwa_sync_footer" = "Snapshots worden verzonden met een apparaattoken dat in de macOS-sleutelhanger wordt bewaard.";
+"pwa_sync_status_never" = "Nog niet gesynchroniseerd";
+"pwa_sync_status_last" = "Laatst gesynchroniseerd %@";
+"pwa_sync_invalid_worker_url" = "Voer een https://-worker-URL in (http is toegestaan voor localhost).";
+"pwa_sync_error_not_configured" = "Voeg een worker-URL en apparaatsynchronisatietoken toe om te synchroniseren.";
+"pwa_sync_error_unauthorized" = "Het apparaatsynchronisatietoken is geweigerd (401). Maak een nieuw token in het dashboard.";
+"pwa_sync_error_server" = "Worker-fout %d.";
+"pwa_sync_error_server_detail" = "Worker-fout %d: %@";
+"pwa_sync_error_transport" = "Netwerkfout: %@";
+"pwa_sync_error_invalid_response" = "De worker gaf een onverwacht antwoord.";

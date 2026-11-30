@@ -2864,3 +2864,20 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo 正在限制请求频率。请稍后重试。";
 "MiMo request failed. Try refreshing later." = "MiMo 请求失败。请稍后尝试刷新。";
 "Skip cost refresh" = "跳过费用刷新";
+
+/* Cloudflare PWA Sync */
+"pwa_sync_section" = "Cloudflare PWA";
+"pwa_sync_enable" = "将使用情况推送到 Cloudflare 面板";
+"pwa_sync_worker_url" = "Worker 网址";
+"pwa_sync_device_token" = "设备同步令牌";
+"pwa_sync_now" = "立即同步";
+"pwa_sync_footer" = "快照会使用保存在 macOS 钥匙串中的设备令牌发送。";
+"pwa_sync_status_never" = "尚未同步";
+"pwa_sync_status_last" = "上次同步 %@";
+"pwa_sync_invalid_worker_url" = "请输入以 https:// 开头的 Worker 网址（localhost 允许使用 http）。";
+"pwa_sync_error_not_configured" = "添加 Worker 网址和设备同步令牌以进行同步。";
+"pwa_sync_error_unauthorized" = "设备同步令牌被拒绝（401）。请在面板中创建新令牌。";
+"pwa_sync_error_server" = "Worker 错误 %d。";
+"pwa_sync_error_server_detail" = "Worker 错误 %d：%@";
+"pwa_sync_error_transport" = "网络错误：%@";
+"pwa_sync_error_invalid_response" = "Worker 返回了意外响应。";

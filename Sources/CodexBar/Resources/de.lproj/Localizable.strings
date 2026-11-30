@@ -2870,3 +2870,20 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo begrenzt die Anzahl der Anfragen. Versuche es später erneut.";
 "MiMo request failed. Try refreshing later." = "Die Anfrage an MiMo ist fehlgeschlagen. Versuche es später erneut.";
 "Skip cost refresh" = "Kostenaktualisierung überspringen";
+
+/* Cloudflare PWA Sync */
+"pwa_sync_section" = "Cloudflare PWA";
+"pwa_sync_enable" = "Nutzung an ein Cloudflare-Dashboard senden";
+"pwa_sync_worker_url" = "Worker-URL";
+"pwa_sync_device_token" = "Geräte-Synchronisierungstoken";
+"pwa_sync_now" = "Jetzt synchronisieren";
+"pwa_sync_footer" = "Snapshots werden mit einem im macOS-Schlüsselbund gesicherten Gerätetoken gesendet.";
+"pwa_sync_status_never" = "Noch nicht synchronisiert";
+"pwa_sync_status_last" = "Zuletzt synchronisiert %@";
+"pwa_sync_invalid_worker_url" = "Gib eine https://-Worker-URL ein (http ist für localhost erlaubt).";
+"pwa_sync_error_not_configured" = "Füge eine Worker-URL und ein Geräte-Synchronisierungstoken hinzu.";
+"pwa_sync_error_unauthorized" = "Das Geräte-Synchronisierungstoken wurde abgelehnt (401). Erstelle im Dashboard ein neues.";
+"pwa_sync_error_server" = "Worker-Fehler %d.";
+"pwa_sync_error_server_detail" = "Worker-Fehler %d: %@";
+"pwa_sync_error_transport" = "Netzwerkfehler: %@";
+"pwa_sync_error_invalid_response" = "Der Worker hat eine unerwartete Antwort geliefert.";

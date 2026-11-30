@@ -2875,3 +2875,20 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo istek sıklığını sınırlıyor. Daha sonra tekrar deneyin.";
 "MiMo request failed. Try refreshing later." = "MiMo isteği başarısız oldu. Daha sonra yeniden yenileyin.";
 "Skip cost refresh" = "Maliyet yenilemeyi atla";
+
+/* Cloudflare PWA Sync */
+"pwa_sync_section" = "Cloudflare PWA";
+"pwa_sync_enable" = "Kullanımı bir Cloudflare panosuna gönder";
+"pwa_sync_worker_url" = "Worker URL’si";
+"pwa_sync_device_token" = "Cihaz eşitleme belirteci";
+"pwa_sync_now" = "Şimdi eşitle";
+"pwa_sync_footer" = "Anlık görüntüler macOS Anahtar Zinciri’nde saklanan bir cihaz belirteciyle gönderilir.";
+"pwa_sync_status_never" = "Henüz eşitlenmedi";
+"pwa_sync_status_last" = "Son eşitleme %@";
+"pwa_sync_invalid_worker_url" = "https:// ile başlayan bir Worker URL’si girin (localhost için http’ye izin verilir).";
+"pwa_sync_error_not_configured" = "Eşitlemek için bir Worker URL’si ve cihaz eşitleme belirteci ekleyin.";
+"pwa_sync_error_unauthorized" = "Cihaz eşitleme belirteci reddedildi (401). Panoda yeni bir belirteç oluşturun.";
+"pwa_sync_error_server" = "Worker hatası %d.";
+"pwa_sync_error_server_detail" = "Worker hatası %d: %@";
+"pwa_sync_error_transport" = "Ağ hatası: %@";
+"pwa_sync_error_invalid_response" = "Worker beklenmeyen bir yanıt döndürdü.";

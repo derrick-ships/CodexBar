@@ -2874,3 +2874,20 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo membatasi frekuensi permintaan. Coba lagi nanti.";
 "MiMo request failed. Try refreshing later." = "Permintaan MiMo gagal. Coba segarkan lagi nanti.";
 "Skip cost refresh" = "Lewati pembaruan biaya";
+
+/* Cloudflare PWA Sync */
+"pwa_sync_section" = "Cloudflare PWA";
+"pwa_sync_enable" = "Kirim penggunaan ke dasbor Cloudflare";
+"pwa_sync_worker_url" = "URL Worker";
+"pwa_sync_device_token" = "Token sinkronisasi perangkat";
+"pwa_sync_now" = "Sinkronkan Sekarang";
+"pwa_sync_footer" = "Snapshot dikirim dengan token perangkat yang disimpan di Keychain macOS.";
+"pwa_sync_status_never" = "Belum disinkronkan";
+"pwa_sync_status_last" = "Terakhir disinkronkan %@";
+"pwa_sync_invalid_worker_url" = "Masukkan URL Worker https:// (http diizinkan untuk localhost).";
+"pwa_sync_error_not_configured" = "Tambahkan URL Worker dan token sinkronisasi perangkat untuk menyinkronkan.";
+"pwa_sync_error_unauthorized" = "Token sinkronisasi perangkat ditolak (401). Buat token baru di dasbor.";
+"pwa_sync_error_server" = "Kesalahan Worker %d.";
+"pwa_sync_error_server_detail" = "Kesalahan Worker %d: %@";
+"pwa_sync_error_transport" = "Kesalahan jaringan: %@";
+"pwa_sync_error_invalid_response" = "Worker mengembalikan respons yang tidak terduga.";

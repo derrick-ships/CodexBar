@@ -2874,3 +2874,20 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo กำลังจำกัดความถี่ของคำขอ ลองอีกครั้งในภายหลัง";
 "MiMo request failed. Try refreshing later." = "คำขอ MiMo ล้มเหลว ลองรีเฟรชอีกครั้งในภายหลัง";
 "Skip cost refresh" = "ข้ามการรีเฟรชค่าใช้จ่าย";
+
+/* Cloudflare PWA Sync */
+"pwa_sync_section" = "Cloudflare PWA";
+"pwa_sync_enable" = "ส่งข้อมูลการใช้งานไปยังแดชบอร์ด Cloudflare";
+"pwa_sync_worker_url" = "URL ของ Worker";
+"pwa_sync_device_token" = "โทเค็นซิงค์อุปกรณ์";
+"pwa_sync_now" = "ซิงค์ตอนนี้";
+"pwa_sync_footer" = "สแนปช็อตถูกส่งพร้อมโทเค็นอุปกรณ์ที่เก็บไว้ใน Keychain ของ macOS";
+"pwa_sync_status_never" = "ยังไม่ได้ซิงค์";
+"pwa_sync_status_last" = "ซิงค์ล่าสุด %@";
+"pwa_sync_invalid_worker_url" = "ป้อน URL ของ Worker ที่ขึ้นต้นด้วย https:// (อนุญาต http สำหรับ localhost)";
+"pwa_sync_error_not_configured" = "เพิ่ม URL ของ Worker และโทเค็นซิงค์อุปกรณ์เพื่อซิงค์";
+"pwa_sync_error_unauthorized" = "โทเค็นซิงค์อุปกรณ์ถูกปฏิเสธ (401) สร้างโทเค็นใหม่ในแดชบอร์ด";
+"pwa_sync_error_server" = "ข้อผิดพลาดของ Worker %d";
+"pwa_sync_error_server_detail" = "ข้อผิดพลาดของ Worker %d: %@";
+"pwa_sync_error_transport" = "ข้อผิดพลาดเครือข่าย: %@";
+"pwa_sync_error_invalid_response" = "Worker ส่งการตอบกลับที่ไม่คาดคิด";

@@ -2871,3 +2871,20 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo begränsar antalet förfrågningar. Försök igen senare.";
 "MiMo request failed. Try refreshing later." = "MiMo-förfrågan misslyckades. Försök uppdatera senare.";
 "Skip cost refresh" = "Hoppa över kostnadsuppdatering";
+
+/* Cloudflare PWA Sync */
+"pwa_sync_section" = "Cloudflare PWA";
+"pwa_sync_enable" = "Skicka användning till en Cloudflare-instrumentpanel";
+"pwa_sync_worker_url" = "Worker-URL";
+"pwa_sync_device_token" = "Enhetssynkroniseringstoken";
+"pwa_sync_now" = "Synkronisera nu";
+"pwa_sync_footer" = "Ögonblicksbilder skickas med en enhetstoken som förvaras i macOS-nyckelringen.";
+"pwa_sync_status_never" = "Inte synkroniserat än";
+"pwa_sync_status_last" = "Senast synkroniserad %@";
+"pwa_sync_invalid_worker_url" = "Ange en https://-worker-URL (http tillåts för localhost).";
+"pwa_sync_error_not_configured" = "Lägg till en worker-URL och enhetssynkroniseringstoken för att synkronisera.";
+"pwa_sync_error_unauthorized" = "Enhetssynkroniseringstoken avvisades (401). Skapa en ny token i instrumentpanelen.";
+"pwa_sync_error_server" = "Worker-fel %d.";
+"pwa_sync_error_server_detail" = "Worker-fel %d: %@";
+"pwa_sync_error_transport" = "Nätverksfel: %@";
+"pwa_sync_error_invalid_response" = "Workern returnerade ett oväntat svar.";

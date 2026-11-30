@@ -2850,3 +2850,20 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo 正在限制請求頻率。請稍後再試。";
 "MiMo request failed. Try refreshing later." = "MiMo 請求失敗。請稍後嘗試重新整理。";
 "Skip cost refresh" = "略過費用重新整理";
+
+/* Cloudflare PWA Sync */
+"pwa_sync_section" = "Cloudflare PWA";
+"pwa_sync_enable" = "將使用情況推送到 Cloudflare 面板";
+"pwa_sync_worker_url" = "Worker 網址";
+"pwa_sync_device_token" = "裝置同步權杖";
+"pwa_sync_now" = "立即同步";
+"pwa_sync_footer" = "快照會使用儲存在 macOS 鑰匙圈中的裝置權杖傳送。";
+"pwa_sync_status_never" = "尚未同步";
+"pwa_sync_status_last" = "上次同步 %@";
+"pwa_sync_invalid_worker_url" = "請輸入以 https:// 開頭的 Worker 網址（localhost 允許使用 http）。";
+"pwa_sync_error_not_configured" = "新增 Worker 網址和裝置同步權杖以進行同步。";
+"pwa_sync_error_unauthorized" = "裝置同步權杖遭拒（401）。請在面板中建立新權杖。";
+"pwa_sync_error_server" = "Worker 錯誤 %d。";
+"pwa_sync_error_server_detail" = "Worker 錯誤 %d：%@";
+"pwa_sync_error_transport" = "網路錯誤：%@";
+"pwa_sync_error_invalid_response" = "Worker 傳回了非預期的回應。";

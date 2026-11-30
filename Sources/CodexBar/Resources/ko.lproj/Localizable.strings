@@ -2840,3 +2840,20 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo가 요청 빈도를 제한하고 있습니다. 나중에 다시 시도하세요.";
 "MiMo request failed. Try refreshing later." = "MiMo 요청에 실패했습니다. 나중에 다시 새로 고침하세요.";
 "Skip cost refresh" = "비용 새로 고침 건너뛰기";
+
+/* Cloudflare PWA Sync */
+"pwa_sync_section" = "Cloudflare PWA";
+"pwa_sync_enable" = "사용량을 Cloudflare 대시보드로 전송";
+"pwa_sync_worker_url" = "Worker URL";
+"pwa_sync_device_token" = "기기 동기화 토큰";
+"pwa_sync_now" = "지금 동기화";
+"pwa_sync_footer" = "스냅샷은 macOS 키체인에 저장된 기기 토큰으로 전송됩니다.";
+"pwa_sync_status_never" = "아직 동기화되지 않음";
+"pwa_sync_status_last" = "마지막 동기화 %@";
+"pwa_sync_invalid_worker_url" = "https:// Worker URL을 입력하세요(localhost에는 http가 허용됨).";
+"pwa_sync_error_not_configured" = "동기화하려면 Worker URL과 기기 동기화 토큰을 추가하세요.";
+"pwa_sync_error_unauthorized" = "기기 동기화 토큰이 거부되었습니다(401). 대시보드에서 새 토큰을 만드세요.";
+"pwa_sync_error_server" = "Worker 오류 %d.";
+"pwa_sync_error_server_detail" = "Worker 오류 %d: %@";
+"pwa_sync_error_transport" = "네트워크 오류: %@";
+"pwa_sync_error_invalid_response" = "Worker가 예기치 않은 응답을 반환했습니다.";

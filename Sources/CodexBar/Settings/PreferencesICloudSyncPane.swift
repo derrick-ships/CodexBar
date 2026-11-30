@@ -84,6 +84,10 @@ struct ICloudSyncPane: View {
             } footer: {
                 SettingsSectionFooter(L(Self.securityFootnote))
             }
+
+            PWASyncSettingsSection(
+                config: PWASyncEnvironment.shared.config,
+                bridge: PWASyncEnvironment.shared.bridge)
         }
         .formStyle(.grouped)
     }

@@ -2872,3 +2872,20 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo がリクエストの頻度を制限しています。後でもう一度お試しください。";
 "MiMo request failed. Try refreshing later." = "MiMo へのリクエストに失敗しました。後でもう一度更新してください。";
 "Skip cost refresh" = "コストの更新をスキップ";
+
+/* Cloudflare PWA Sync */
+"pwa_sync_section" = "Cloudflare PWA";
+"pwa_sync_enable" = "使用状況を Cloudflare ダッシュボードに送信";
+"pwa_sync_worker_url" = "Worker URL";
+"pwa_sync_device_token" = "デバイス同期トークン";
+"pwa_sync_now" = "今すぐ同期";
+"pwa_sync_footer" = "スナップショットは macOS キーチェーンに保存されたデバイストークンで送信されます。";
+"pwa_sync_status_never" = "まだ同期されていません";
+"pwa_sync_status_last" = "最終同期 %@";
+"pwa_sync_invalid_worker_url" = "https:// で始まる Worker URL を入力してください（localhost では http も使用できます）。";
+"pwa_sync_error_not_configured" = "同期するには Worker URL とデバイス同期トークンを追加してください。";
+"pwa_sync_error_unauthorized" = "デバイス同期トークンが拒否されました（401）。ダッシュボードで新しいトークンを作成してください。";
+"pwa_sync_error_server" = "Worker エラー %d。";
+"pwa_sync_error_server_detail" = "Worker エラー %d: %@";
+"pwa_sync_error_transport" = "ネットワークエラー: %@";
+"pwa_sync_error_invalid_response" = "Worker が予期しない応答を返しました。";

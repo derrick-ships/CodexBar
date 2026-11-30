@@ -2870,3 +2870,20 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo está limitando las solicitudes. Inténtalo más tarde.";
 "MiMo request failed. Try refreshing later." = "La solicitud a MiMo ha fallado. Intenta actualizar más tarde.";
 "Skip cost refresh" = "Omitir la actualización de costes";
+
+/* Cloudflare PWA Sync */
+"pwa_sync_section" = "Cloudflare PWA";
+"pwa_sync_enable" = "Enviar el uso a un panel de Cloudflare";
+"pwa_sync_worker_url" = "URL del Worker";
+"pwa_sync_device_token" = "Token de sincronización del dispositivo";
+"pwa_sync_now" = "Sincronizar ahora";
+"pwa_sync_footer" = "Las instantáneas se envían con un token de dispositivo guardado en el Llavero de macOS.";
+"pwa_sync_status_never" = "Aún no sincronizado";
+"pwa_sync_status_last" = "Última sincronización %@";
+"pwa_sync_invalid_worker_url" = "Introduce una URL de Worker https:// (se permite http para localhost).";
+"pwa_sync_error_not_configured" = "Añade una URL de Worker y un token de sincronización para sincronizar.";
+"pwa_sync_error_unauthorized" = "El token de sincronización fue rechazado (401). Crea uno nuevo en el panel.";
+"pwa_sync_error_server" = "Error del Worker %d.";
+"pwa_sync_error_server_detail" = "Error del Worker %d: %@";
+"pwa_sync_error_transport" = "Error de red: %@";
+"pwa_sync_error_invalid_response" = "El Worker devolvió una respuesta inesperada.";

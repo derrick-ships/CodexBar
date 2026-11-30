@@ -2873,3 +2873,20 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo ограничивает частоту запросов. Повторите попытку позже.";
 "MiMo request failed. Try refreshing later." = "Запрос к MiMo не выполнен. Попробуйте обновить позже.";
 "Skip cost refresh" = "Пропустить обновление стоимости";
+
+/* Cloudflare PWA Sync */
+"pwa_sync_section" = "Cloudflare PWA";
+"pwa_sync_enable" = "Отправлять использование в панель Cloudflare";
+"pwa_sync_worker_url" = "URL воркера";
+"pwa_sync_device_token" = "Токен синхронизации устройства";
+"pwa_sync_now" = "Синхронизировать сейчас";
+"pwa_sync_footer" = "Снимки отправляются с токеном устройства, хранящимся в связке ключей macOS.";
+"pwa_sync_status_never" = "Ещё не синхронизировано";
+"pwa_sync_status_last" = "Последняя синхронизация %@";
+"pwa_sync_invalid_worker_url" = "Введите URL воркера с https:// (для localhost разрешён http).";
+"pwa_sync_error_not_configured" = "Добавьте URL воркера и токен синхронизации устройства для синхронизации.";
+"pwa_sync_error_unauthorized" = "Токен синхронизации отклонён (401). Создайте новый токен в панели.";
+"pwa_sync_error_server" = "Ошибка воркера %d.";
+"pwa_sync_error_server_detail" = "Ошибка воркера %d: %@";
+"pwa_sync_error_transport" = "Ошибка сети: %@";
+"pwa_sync_error_invalid_response" = "Воркер вернул неожиданный ответ.";

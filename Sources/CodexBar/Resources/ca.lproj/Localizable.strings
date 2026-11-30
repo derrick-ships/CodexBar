@@ -2874,3 +2874,20 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo limita la freqüència de les sol·licituds. Torna-ho a provar més tard.";
 "MiMo request failed. Try refreshing later." = "La sol·licitud a MiMo ha fallat. Torna a actualitzar més tard.";
 "Skip cost refresh" = "Omet l’actualització dels costos";
+
+/* Cloudflare PWA Sync */
+"pwa_sync_section" = "Cloudflare PWA";
+"pwa_sync_enable" = "Envia l’ús a un tauler de Cloudflare";
+"pwa_sync_worker_url" = "URL del Worker";
+"pwa_sync_device_token" = "Testimoni de sincronització del dispositiu";
+"pwa_sync_now" = "Sincronitza ara";
+"pwa_sync_footer" = "Les instantànies s’envien amb un testimoni de dispositiu desat al Keychain del macOS.";
+"pwa_sync_status_never" = "Encara no sincronitzat";
+"pwa_sync_status_last" = "Darrera sincronització %@";
+"pwa_sync_invalid_worker_url" = "Introduïu una URL de Worker https:// (es permet http per a localhost).";
+"pwa_sync_error_not_configured" = "Afegiu una URL de Worker i un testimoni de sincronització per sincronitzar.";
+"pwa_sync_error_unauthorized" = "El testimoni de sincronització ha estat rebutjat (401). Creeu-ne un de nou al tauler.";
+"pwa_sync_error_server" = "Error del Worker %d.";
+"pwa_sync_error_server_detail" = "Error del Worker %d: %@";
+"pwa_sync_error_transport" = "Error de xarxa: %@";
+"pwa_sync_error_invalid_response" = "El Worker ha retornat una resposta inesperada.";
