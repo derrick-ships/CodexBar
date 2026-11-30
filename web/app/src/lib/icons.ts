@@ -24,9 +24,30 @@ export const icons = {
   warning: () => svg('<path d="M12 9v4M12 17h.01M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>'),
 };
 
-/** The CodexBar mark: a bar-chart glyph suggesting remaining capacity. */
+/** The UsageBox mark: a 3x3 grid of rounded squares in the brand palette. */
 export function logo(size = 28): Html {
+  const cells: Array<[number, number, string]> = [
+    [1, 1, '#255429'],
+    [2, 1, '#255429'],
+    [3, 1, '#C8D3BC'],
+    [1, 2, '#255429'],
+    [2, 2, '#A8F240'],
+    [3, 2, '#C8D3BC'],
+    [1, 3, '#C8D3BC'],
+    [2, 3, '#C8D3BC'],
+    [3, 3, '#A8F240'],
+  ];
+  const square = 8;
+  const gap = 2;
+  const start = 2;
+  const body = cells
+    .map(([col, row, color]) => {
+      const x = start + (col - 1) * (square + gap);
+      const y = start + (row - 1) * (square + gap);
+      return `<rect x="${x}" y="${y}" width="${square}" height="${square}" rx="2.2" fill="${color}"/>`;
+    })
+    .join('');
   return raw(
-    `<svg viewBox="0 0 32 32" width="${size}" height="${size}" aria-hidden="true" focusable="false"><rect x="1" y="1" width="30" height="30" rx="8" fill="currentColor" opacity="0.12"/><rect x="8" y="17" width="4" height="8" rx="1.5" fill="currentColor"/><rect x="14" y="12" width="4" height="13" rx="1.5" fill="currentColor"/><rect x="20" y="7" width="4" height="18" rx="1.5" fill="currentColor"/></svg>`,
+    `<svg class="logo" viewBox="0 0 32 32" width="${size}" height="${size}" aria-hidden="true" focusable="false"><rect x="0.5" y="0.5" width="31" height="31" rx="7.5" fill="#FFFFFF"/>${body}</svg>`,
   );
 }

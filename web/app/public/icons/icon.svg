@@ -1,7 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="CodexBar">
-  <rect width="512" height="512" rx="112" fill="#080a0d"/>
-  <rect x="120" y="132" width="60" height="268" rx="22" fill="#2b333d"/>
-  <rect x="120" y="284" width="60" height="116" rx="22" fill="#78acff"/>
-  <rect x="226" y="212" width="60" height="188" rx="22" fill="#78acff"/>
-  <rect x="332" y="132" width="60" height="268" rx="22" fill="#78acff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="UsageBox">
+  <rect width="512" height="512" rx="112" fill="#FFFFFF"/>
+  <g>
+    <rect x="96" y="96" width="92" height="92" rx="24" fill="#255429"/>
+    <rect x="210" y="96" width="92" height="92" rx="24" fill="#255429"/>
+    <rect x="324" y="96" width="92" height="92" rx="24" fill="#C8D3BC"/>
+    <rect x="96" y="210" width="92" height="92" rx="24" fill="#255429"/>
+    <rect x="210" y="210" width="92" height="92" rx="24" fill="#A8F240"/>
+    <rect x="324" y="210" width="92" height="92" rx="24" fill="#C8D3BC"/>
+    <rect x="96" y="324" width="92" height="92" rx="24" fill="#C8D3BC"/>
+    <rect x="210" y="324" width="92" height="92" rx="24" fill="#C8D3BC"/>
+    <rect x="324" y="324" width="92" height="92" rx="24" fill="#A8F240"/>
+  </g>
 </svg>

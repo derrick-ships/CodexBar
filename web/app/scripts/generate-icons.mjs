@@ -1,5 +1,5 @@
 /**
- * Generates the PNG app icons from the same geometry as icons/icon.svg.
+ * Generates the PNG app icons for the UsageBox 3x3 grid mark.
  * Run: node scripts/generate-icons.mjs
  * Pure Node (zlib only), 4x supersampling for clean edges.
  */
@@ -12,19 +12,26 @@ const here = dirname(fileURLToPath(import.meta.url));
 const outDir = resolve(here, '..', 'public', 'icons');
 mkdirSync(outDir, { recursive: true });
 
-const BG = [8, 10, 13];
-const ACCENT = [120, 172, 255];
-const MUTED = [43, 51, 61];
+const WHITE = [255, 255, 255];
+const FOREST = [37, 84, 41]; // #255429
+const LIME = [168, 242, 64]; // #A8F240
+const SAGE = [200, 211, 188]; // #C8D3BC
 const SS = 4;
 
-// Unit-space geometry (0..1 of the 512 viewBox).
-// Order matters: later entries paint on top.
-const rects = [
-  { x: 120, y: 132, w: 60, h: 268, r: 22, color: MUTED },
-  { x: 120, y: 284, w: 60, h: 116, r: 22, color: ACCENT },
-  { x: 226, y: 212, w: 60, h: 188, r: 22, color: ACCENT },
-  { x: 332, y: 132, w: 60, h: 268, r: 22, color: ACCENT },
+// 3x3 grid, matching public/icons/icon.svg exactly.
+// Row 1: forest, forest, sage
+// Row 2: forest, lime, sage
+// Row 3: sage, sage, lime
+const cells = [
+  [FOREST, FOREST, SAGE],
+  [FOREST, LIME, SAGE],
+  [SAGE, SAGE, LIME],
 ];
+
+const origin = 96;
+const size = 92;
+const gap = 22;
+const radius = 24;
 const bgRadius = 112;
 
 const inRoundedRect = (px, py, x, y, w, h, r) => {
@@ -36,14 +43,30 @@ const inRoundedRect = (px, py, x, y, w, h, r) => {
   return dx * dx + dy * dy <= r * r;
 };
 
-function render(size, { maskable = false } = {}) {
-  const scale = 512 / size;
-  const inset = maskable ? 0.72 : 1; // maskable art stays inside the safe zone
-  const offset = (1 - inset) / 2;
-  const buffer = Buffer.alloc(size * size * 4);
+function colorAt(px, py, { maskable }) {
+  const scale = maskable ? 0.72 : 1;
+  const offset = (1 - scale) / 2;
+  const ux = (px / 512 - offset) / scale;
+  const uy = (py / 512 - offset) / scale;
+  for (let row = 0; row < 3; row += 1) {
+    for (let col = 0; col < 3; col += 1) {
+      const x = (origin + col * (size + gap)) / 512;
+      const y = (origin + row * (size + gap)) / 512;
+      const w = size / 512;
+      const h = size / 512;
+      const r = (radius / 512) * scale;
+      if (inRoundedRect(ux, uy, x, y, w, h, r)) return cells[row][col];
+    }
+  }
+  return null;
+}
 
-  for (let y = 0; y < size; y += 1) {
-    for (let x = 0; x < size; x += 1) {
+function render(pixelSize, { maskable = false } = {}) {
+  const scale = 512 / pixelSize;
+  const buffer = Buffer.alloc(pixelSize * pixelSize * 4);
+
+  for (let y = 0; y < pixelSize; y += 1) {
+    for (let x = 0; x < pixelSize; x += 1) {
       let r = 0;
       let g = 0;
       let b = 0;
@@ -52,31 +75,13 @@ function render(size, { maskable = false } = {}) {
         for (let sx = 0; sx < SS; sx += 1) {
           const px = (x + (sx + 0.5) / SS) * scale;
           const py = (y + (sy + 0.5) / SS) * scale;
-          let color = BG;
+          let color = WHITE;
           let alpha = 1;
           if (!maskable && !inRoundedRect(px, py, 0, 0, 512, 512, bgRadius)) {
             color = [0, 0, 0];
             alpha = 0;
           } else {
-            const ux = (px / 512 - offset) / inset * 512;
-            const uy = (py / 512 - offset) / inset * 512;
-            for (const rect of rects) {
-              const rr = rect.r * inset * 0.85;
-              if (
-                inRoundedRect(
-                  ux,
-                  uy,
-                  rect.x * inset,
-                  rect.y * inset,
-                  rect.w * inset,
-                  rect.h * inset,
-                  Math.max(2, rr),
-                )
-              ) {
-                color = rect.color;
-                break;
-              }
-            }
+            color = colorAt(px, py, { maskable }) ?? WHITE;
           }
           r += color[0] * alpha;
           g += color[1] * alpha;
@@ -85,7 +90,7 @@ function render(size, { maskable = false } = {}) {
         }
       }
       const samples = SS * SS;
-      const idx = (y * size + x) * 4;
+      const idx = (y * pixelSize + x) * 4;
       const alpha = a / samples;
       buffer[idx] = alpha === 0 ? 0 : Math.round(r / Math.max(a, 1));
       buffer[idx + 1] = alpha === 0 ? 0 : Math.round(g / Math.max(a, 1));
@@ -93,7 +98,7 @@ function render(size, { maskable = false } = {}) {
       buffer[idx + 3] = Math.round(alpha * 255);
     }
   }
-  return encodePng(buffer, size, size);
+  return encodePng(buffer, pixelSize, pixelSize);
 }
 
 const crcTable = Array.from({ length: 256 }, (_, n) => {
@@ -144,7 +149,7 @@ const targets = [
   ['apple-touch-icon.png', 180, {}],
 ];
 
-for (const [name, size, options] of targets) {
-  writeFileSync(resolve(outDir, name), render(size, options));
+for (const [name, pixelSize, options] of targets) {
+  writeFileSync(resolve(outDir, name), render(pixelSize, options));
   process.stdout.write(`wrote ${name}\n`);
 }

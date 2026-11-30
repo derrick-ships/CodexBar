@@ -1,34 +1,33 @@
-/* CodexBar service worker: offline shell caching, network-first API. */
+/* UsageBox service worker:
+   - /assets/* and /icons/* immutable: cache-first
+   - "/" navigation: stale-while-revalidate
+   - /api/*: network-only, no store */
 
-const SHELL_CACHE = 'codexbar-shell-v1';
-const SHELL_ASSETS = [
-  '/',
-  '/index.html',
-  '/manifest.webmanifest',
-  '/icons/icon.svg',
-  '/icons/icon-192.png',
-  '/icons/icon-512.png',
-  '/icons/apple-touch-icon.png',
-];
+const SHELL_CACHE = 'usagebox-shell-v1';
+const IMMUTABLE_CACHE = 'usagebox-immutable-v1';
+const PRECACHE = ['/', '/manifest.webmanifest', '/icons/icon.svg', '/icons/apple-touch-icon.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
-      .open(SHELL_CACHE)
-      .then((cache) => cache.addAll(SHELL_ASSETS.map((url) => new Request(url, { cache: 'reload' }))))
+      .open(IMMUTABLE_CACHE)
+      .then((cache) => cache.addAll(PRECACHE.map((url) => new Request(url, { cache: 'reload' }))))
       .catch(() => undefined)
       .then(() => self.skipWaiting()),
   );
 });
 
 self.addEventListener('activate', (event) => {
+  const keep = new Set([SHELL_CACHE, IMMUTABLE_CACHE]);
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== SHELL_CACHE).map((key) => caches.delete(key))))
+      .then((keys) => Promise.all(keys.filter((key) => !keep.has(key)).map((key) => caches.delete(key))))
       .then(() => self.clients.claim()),
   );
 });
+
+const isImmutable = (pathname) => pathname.startsWith('/assets/') || pathname.startsWith('/icons/');
 
 self.addEventListener('fetch', (event) => {
   const request = event.request;
@@ -37,34 +36,57 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // API calls: network-first so balances are never served stale when online.
+  // API: never cached, never stale.
   if (url.pathname.startsWith('/api/')) {
     event.respondWith(
-      fetch(request).catch(() =>
-        new Response(JSON.stringify({ error: 'Offline' }), {
-          status: 503,
-          headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
-        }),
+      fetch(request, { cache: 'no-store' }).catch(
+        () =>
+          new Response(JSON.stringify({ error: 'Offline' }), {
+            status: 503,
+            headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+          }),
       ),
     );
     return;
   }
 
-  // Navigation: network-first with cached shell fallback so the app opens offline.
-  if (request.mode === 'navigate') {
+  // Immutable build assets and icons: cache-first.
+  if (isImmutable(url.pathname)) {
     event.respondWith(
-      fetch(request)
-        .then((response) => {
-          const copy = response.clone();
-          caches.open(SHELL_CACHE).then((cache) => cache.put('/index.html', copy)).catch(() => undefined);
-          return response;
-        })
-        .catch(async () => (await caches.match('/index.html')) ?? (await caches.match('/')) ?? Response.error()),
+      caches.match(request).then(
+        (cached) =>
+          cached ??
+          fetch(request).then((response) => {
+            if (response.ok) {
+              const copy = response.clone();
+              caches.open(IMMUTABLE_CACHE).then((cache) => cache.put(request, copy)).catch(() => undefined);
+            }
+            return response;
+          }),
+      ),
     );
     return;
   }
 
-  // Static assets: cache-first, then network with cache backfill.
+  // App shell: stale-while-revalidate.
+  if (request.mode === 'navigate' || url.pathname === '/' || url.pathname === '/index.html') {
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(SHELL_CACHE);
+        const cached = await cache.match('/');
+        const network = fetch(request)
+          .then((response) => {
+            if (response.ok) cache.put('/', response.clone()).catch(() => undefined);
+            return response;
+          })
+          .catch(() => null);
+        return cached ?? (await network) ?? Response.error();
+      })(),
+    );
+    return;
+  }
+
+  // Everything else: cache-first with backfill.
   event.respondWith(
     caches.match(request).then(
       (cached) =>
@@ -72,7 +94,7 @@ self.addEventListener('fetch', (event) => {
         fetch(request).then((response) => {
           if (response.ok) {
             const copy = response.clone();
-            caches.open(SHELL_CACHE).then((cache) => cache.put(request, copy)).catch(() => undefined);
+            caches.open(IMMUTABLE_CACHE).then((cache) => cache.put(request, copy)).catch(() => undefined);
           }
           return response;
         }),

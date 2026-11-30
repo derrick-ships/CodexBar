@@ -1,16 +1,15 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>CodexBar</title>
-    <meta name="description" content="Provider limits, credits, and reset windows for your AI subscriptions." />
-    <meta name="color-scheme" content="dark light" />
-    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#080a0d" />
-    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#eef1f5" />
+    <title>UsageBox</title>
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f7f4" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b100c" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="CodexBar" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="UsageBox" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="format-detection" content="telephone=no" />
     <link rel="manifest" href="/manifest.webmanifest" />
@@ -19,27 +18,21 @@
     <script>
       (function () {
         try {
-          var stored = localStorage.getItem('codexbar.theme');
-          var media = window.matchMedia('(prefers-color-scheme: light)');
-          document.documentElement.dataset.theme = stored === 'light' || stored === 'dark' ? stored : media.matches ? 'light' : 'dark';
+          var stored = localStorage.getItem('usagebox.theme');
+          var media = window.matchMedia('(prefers-color-scheme: dark)');
+          document.documentElement.dataset.theme =
+            stored === 'light' || stored === 'dark' ? stored : media.matches ? 'dark' : 'light';
         } catch (error) {
-          document.documentElement.dataset.theme = 'dark';
+          document.documentElement.dataset.theme = 'light';
         }
       })();
     </script>
   </head>
   <body>
-    <div id="app">
-      <div class="app">
-        <div class="boot" role="status" aria-live="polite">
-          <div class="spinner" aria-hidden="true"></div>
-          <p>Loading CodexBar</p>
-        </div>
-      </div>
-    </div>
+    <div id="app"></div>
     <noscript>
-      <p style="padding: 2rem; font-family: system-ui; color: #f4f7fa; background: #080a0d; min-height: 100vh; margin: 0">
-        CodexBar needs JavaScript enabled to show provider limits.
+      <p style="padding: 2rem; font-family: system-ui; color: #111812; background: #f6f7f4; min-height: 100vh; margin: 0">
+        UsageBox needs JavaScript enabled.
       </p>
     </noscript>
     <script type="module" src="/src/main.ts"></script>

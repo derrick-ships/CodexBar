@@ -38,6 +38,18 @@ export function resetCountdown(resetAt: string | null | undefined, now = Date.no
   return `Resets in ${Math.max(1, Math.round(delta / MINUTE))}m`;
 }
 
+/** Compact reset pill: "5d", "12h", "45m", or null when nothing is scheduled. */
+export function resetPill(resetAt: string | null | undefined, now = Date.now()): string | null {
+  if (!resetAt) return null;
+  const target = Date.parse(resetAt);
+  if (!Number.isFinite(target)) return null;
+  const delta = target - now;
+  if (delta <= 0) return '0m';
+  if (delta >= DAY) return `${Math.floor(delta / DAY)}d`;
+  if (delta >= HOUR) return `${Math.floor(delta / HOUR)}h`;
+  return `${Math.max(1, Math.round(delta / MINUTE))}m`;
+}
+
 /** "Synced 2m ago", "Synced 3h ago", or "Never synced". */
 export function relativeTime(iso: string | null | undefined, now = Date.now()): string {
   if (!iso) return 'Never';

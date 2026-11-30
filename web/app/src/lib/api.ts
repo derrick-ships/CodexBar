@@ -59,8 +59,12 @@ export const api = {
   logout: () => send('POST', '/auth/logout') as Promise<null>,
   vault: {
     list: () => send('GET', '/vault') as Promise<import('./types').VaultEntry[]>,
-    save: (id: string, entry: import('./types').VaultWrite) =>
-      send('PUT', `/vault/${encodeURIComponent(id)}`, entry) as Promise<{ id: string }>,
+    save: (id: string, entry: import('./types').VaultWrite, refreshNow = false) =>
+      send(
+        'PUT',
+        `/vault/${encodeURIComponent(id)}${refreshNow ? '?refresh=1' : ''}`,
+        entry,
+      ) as Promise<{ id: string }>,
     remove: (id: string) => send('DELETE', `/vault/${encodeURIComponent(id)}`) as Promise<null>,
   },
   tokens: {

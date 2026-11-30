@@ -1,9 +1,10 @@
-import { attr, cls, html, type Html } from '../../lib/html';
+import { attr, html, type Html } from '../../lib/html';
 import { icons } from '../../lib/icons';
-import { money, percent, providerName, resetCountdown, sourceLabel, statusLabel } from '../../lib/format';
+import { money, percent, providerName, resetPill } from '../../lib/format';
+import { brandFor, providerKey, providerMark, type ProviderBrand } from '../../lib/providers';
 import type { Snapshot } from '../../lib/types';
 
-interface DetailRow {
+export interface DetailRow {
   key: string;
   value: string;
 }
@@ -44,19 +45,6 @@ function formatDetailValue(value: unknown): string {
   return JSON.stringify(value);
 }
 
-function badgeClass(status: Snapshot['status'], source: Snapshot['source']): string {
-  if (status === 'error') return 'badge badge-error';
-  if (status === 'stale') return 'badge badge-stale';
-  return source === 'mac' ? 'badge badge-ok' : 'badge badge-cloud';
-}
-
-function barClass(pct: number | null): string {
-  if (pct === null) return 'bar-fill';
-  if (pct <= 10) return 'bar-fill is-critical';
-  if (pct <= 30) return 'bar-fill is-low';
-  return 'bar-fill';
-}
-
 function clampPercent(value: number | null): number | null {
   if (value === null || !Number.isFinite(value)) return null;
   return Math.min(100, Math.max(0, value));
@@ -71,135 +59,120 @@ export function remainingPercent(snapshot: Snapshot): number | null {
   return null;
 }
 
+export function cardBrand(snapshot: Pick<Snapshot, 'provider_id' | 'display_name'>): ProviderBrand {
+  return brandFor(snapshot.provider_id);
+}
+
+function statusText(status: Snapshot['status']): string {
+  if (status === 'error') return 'error';
+  if (status === 'stale') return 'sync';
+  return 'live';
+}
+
+function heroValue(snapshot: Snapshot, pct: number | null): string | null {
+  if (snapshot.remaining_usd !== null) return money(snapshot.remaining_usd);
+  if (pct !== null) return percent(pct);
+  if (snapshot.status === 'error') return null;
+  if (snapshot.primary_label) return snapshot.primary_label;
+  return null;
+}
+
 export function renderProviderCard(snapshot: Snapshot, index: number, openDetails: boolean): Html {
+  const brand = cardBrand(snapshot);
+  const key = providerKey(snapshot.provider_id);
   const name = providerName(snapshot.display_name, snapshot.provider_id);
   const pct = remainingPercent(snapshot);
+  const pill = resetPill(snapshot.reset_at);
   const panelId = `provider-details-${index}`;
-  const hasMoney = snapshot.remaining_usd !== null || snapshot.limit_usd !== null;
-  const rows = detailRows(snapshot.details_json);
-  const status = snapshot.status;
-  const reset = resetCountdown(snapshot.reset_at);
-
-  const primary = (() => {
-    if (hasMoney) {
-      return html`
-        <span class="metric-value">
-          ${money(snapshot.remaining_usd)}
-          ${snapshot.limit_usd !== null ? html`<span class="metric-limit">/ ${money(snapshot.limit_usd)}</span>` : null}
-        </span>
-        <span class="metric-pct">${pct !== null ? `${percent(pct)} left` : ''}</span>
-      `;
-    }
-    if (snapshot.primary_label) return html`<span class="metric-label">${snapshot.primary_label}</span>`;
-    if (status === 'error') return html`<span class="metric-label">Unavailable</span>`;
-    if (pct !== null) {
-      return html`
-        <span class="metric-value">${percent(pct)}</span>
-        <span class="metric-pct">remaining</span>
-      `;
-    }
-    return html`<span class="metric-label">No reading yet</span>`;
-  })();
-
-  const showBar = pct !== null || hasMoney;
+  const hero = heroValue(snapshot, pct);
+  const showBar = pct !== null;
+  const hasPanel = snapshot.status !== 'ok' || detailRows(snapshot.details_json).length > 0;
 
   return html`
     <article
       class="card provider"
-      data-status="${status}"
+      data-status="${snapshot.status}"
+      data-provider="${key}"
+      style="--accent:${brand.accent}"
       aria-labelledby="provider-name-${index}"
     >
-      <div class="provider-head">
-        <h3 class="provider-name" id="provider-name-${index}">${name}</h3>
-        <span class="${badgeClass(status, snapshot.source)}">
-          <span class="sr-only">Source: </span>${sourceLabel(snapshot.source, status)}
+      <div class="provider-glow" aria-hidden="true"></div>
+      <button
+        type="button"
+        class="provider-hit"
+        data-action="toggle-details"
+        data-provider="${snapshot.provider_id}"
+        aria-expanded="${openDetails ? 'true' : 'false'}"
+        aria-controls="${panelId}"
+        ${attr(!hasPanel && 'disabled')}
+      >
+        <span class="provider-head">
+          <span class="provider-badge" aria-hidden="true">${providerMark(key, 20)}</span>
+          <span class="provider-name" id="provider-name-${index}">${name}</span>
+          <span class="status-dot" data-status="${snapshot.status}">
+            <span class="sr-only">${statusText(snapshot.status)}</span>
+          </span>
+          ${pill ? html`<span class="reset-pill">${pill}</span>` : null}
         </span>
-      </div>
-
-      <div class="metric">${primary}</div>
-
-      ${showBar
-        ? html`
-            <div
-              class="bar"
-              role="progressbar"
-              aria-label="${name} remaining"
-              aria-valuemin="0"
-              aria-valuemax="100"
-              aria-valuenow="${pct !== null ? Math.round(pct) : 0}"
-              aria-valuetext="${pct !== null ? `${percent(pct)} remaining` : 'No percentage available'}"
-            >
-              <span class="${barClass(pct)}" style="width:${pct ?? 0}%"></span>
-            </div>
-          `
-        : null}
-
-      ${status === 'error'
-        ? html`<p class="notice is-error">${icons.warning()}Last refresh failed. Values may be out of date.</p>`
-        : status === 'stale'
-          ? html`<p class="notice is-warn">${icons.warning()}Data is stale. Waiting for a fresh sync.</p>`
-          : null}
-
-      <div class="provider-foot">
-        <span class="provider-reset">${reset}</span>
-        <button
-          type="button"
-          class="disclosure"
-          data-action="toggle-details"
-          data-provider="${snapshot.provider_id}"
-          aria-expanded="${openDetails ? 'true' : 'false'}"
-          aria-controls="${panelId}"
-        >
-          Details ${icons.chevron()}
-        </button>
-      </div>
-
-      <div class="details" id="${panelId}" ${attr(!openDetails && 'hidden')}>
-        <dl>
-          <dt>Status</dt>
-          <dd>${statusLabel(status)}</dd>
-          <dt>Updated</dt>
-          <dd>${new Date(snapshot.updated_at).toLocaleString('en-US', {
-            month: 'short',
-            day: 'numeric',
-            hour: 'numeric',
-            minute: '2-digit',
-          })}</dd>
-          ${snapshot.reset_at
-            ? html`<dt>Resets at</dt><dd>${new Date(snapshot.reset_at).toLocaleString('en-US', {
-                month: 'short',
-                day: 'numeric',
-                hour: 'numeric',
-                minute: '2-digit',
-              })}</dd>`
-            : null}
-          ${rows.map((row) => html`<dt>${row.key}</dt><dd>${row.value}</dd>`)}
-        </dl>
-      </div>
+        ${hero
+          ? html`<span class="hero">${hero}</span>`
+          : html`<span class="hero hero-muted" aria-hidden="true">—</span>`}
+        ${
+          showBar
+            ? html`
+                <span
+                  class="bar"
+                  role="progressbar"
+                  aria-label="${name} remaining"
+                  aria-valuemin="0"
+                  aria-valuemax="100"
+                  aria-valuenow="${Math.round(pct ?? 0)}"
+                  aria-valuetext="${percent(pct)} remaining"
+                >
+                  <span class="bar-fill" style="width:${pct ?? 0}%"></span>
+                </span>
+              `
+            : null
+        }
+      </button>
+      ${
+        hasPanel
+          ? html`
+              <div class="details" id="${panelId}" ${attr(!openDetails && 'hidden')}>
+                <dl>
+                  ${
+                    snapshot.status === 'error'
+                      ? html`<dt>Status</dt><dd>${icons.warning()}Error</dd>`
+                      : null
+                  }
+                  ${
+                    snapshot.limit_usd !== null
+                      ? html`<dt>Limit</dt><dd>${money(snapshot.limit_usd)}</dd>`
+                      : null
+                  }
+                  ${detailRows(snapshot.details_json).map(
+                    (row) => html`<dt>${row.key}</dt><dd>${row.value}</dd>`,
+                  )}
+                </dl>
+              </div>
+            `
+          : null
+      }
     </article>
   `;
 }
 
-export function renderProviderList(
-  snapshots: Snapshot[],
-  open: Set<string>,
-): Html {
+export function renderProviderList(snapshots: Snapshot[], open: Set<string>): Html {
   if (snapshots.length === 0) {
     return html`
       <div class="card empty">
-        ${icons.cloud()}
-        <h3>No providers yet</h3>
-        <p>
-          Add an API key or budget in Settings to pull cloud limits, or pair this Mac to sync
-          local providers.
-        </p>
+        ${icons.plus()}
+        <p>Tap Add to connect your first provider.</p>
       </div>
     `;
   }
-  return html`<div class="stack" role="list">${snapshots.map(
+  return html`<div class="grid" role="list">${snapshots.map(
     (snapshot, index) =>
       html`<div role="listitem">${renderProviderCard(snapshot, index, open.has(snapshot.provider_id))}</div>`,
   )}</div>`;
 }
-
-export { cls };

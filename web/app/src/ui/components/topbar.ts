@@ -1,25 +1,46 @@
-import { html, type Html } from '../../lib/html';
+import { attr, html, type Html } from '../../lib/html';
 import { icons, logo } from '../../lib/icons';
 import type { Theme } from '../../lib/types';
 
 export interface TopbarState {
   theme: Theme;
   view: 'dashboard' | 'settings';
+  refreshing?: boolean;
 }
 
 export function renderTopbar(state: TopbarState): Html {
   const nextTheme = state.theme === 'dark' ? 'light' : 'dark';
+  const refreshing = state.refreshing === true;
   return html`
     <header class="topbar">
-      <span class="brand">${logo(26)}CodexBar</span>
+      <span class="brand">${logo(28)}<span class="brand-name">UsageBox</span></span>
       <div class="topbar-actions">
+        <button
+          type="button"
+          class="icon-btn"
+          data-action="add-entry"
+          aria-label="Add provider"
+          title="Add provider"
+        >
+          ${icons.plus()}
+        </button>
+        <button
+          type="button"
+          class="icon-btn${refreshing ? ' is-spinning' : ''}"
+          data-action="refresh"
+          aria-label="Refresh"
+          title="Refresh"
+          ${attr(refreshing && 'disabled aria-busy="true"')}
+        >
+          ${icons.refresh()}
+        </button>
         <button
           type="button"
           class="icon-btn"
           data-action="toggle-theme"
           aria-label="Switch to ${nextTheme} theme"
-          aria-pressed="${state.theme === 'dark' ? 'true' : 'false'}"
           title="Switch to ${nextTheme} theme"
+          aria-pressed="${state.theme === 'dark' ? 'true' : 'false'}"
         >
           ${state.theme === 'dark' ? icons.sun() : icons.moon()}
         </button>
@@ -27,9 +48,9 @@ export function renderTopbar(state: TopbarState): Html {
           type="button"
           class="icon-btn"
           data-action="toggle-view"
-          aria-label="${state.view === 'settings' ? 'Close settings' : 'Open settings'}"
+          aria-label="${state.view === 'settings' ? 'Close menu' : 'Open menu'}"
+          title="${state.view === 'settings' ? 'Close menu' : 'Open menu'}"
           aria-pressed="${state.view === 'settings' ? 'true' : 'false'}"
-          title="${state.view === 'settings' ? 'Close settings' : 'Open settings'}"
         >
           ${state.view === 'settings' ? icons.close() : icons.settings()}
         </button>

@@ -1,14 +1,13 @@
 {
-  "name": "CodexBar",
-  "short_name": "CodexBar",
-  "description": "Provider limits, credits, and reset windows for your AI subscriptions.",
+  "name": "UsageBox",
+  "short_name": "UsageBox",
   "id": "/",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait-primary",
-  "background_color": "#080a0d",
-  "theme_color": "#080a0d",
+  "background_color": "#f6f7f4",
+  "theme_color": "#f6f7f4",
   "categories": ["productivity", "utilities"],
   "icons": [
     {

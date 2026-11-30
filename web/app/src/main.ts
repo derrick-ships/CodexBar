@@ -1,35 +1,49 @@
 import './ui/styles.css';
 import { api, ApiError } from './lib/api';
-import { html, escapeHtml, type Html } from './lib/html';
-import { absoluteTime } from './lib/format';
-import type { CreatedDeviceToken, DashboardResponse, Theme, VaultKind } from './lib/types';
+import { escapeHtml, html, type Html } from './lib/html';
+import {
+  browserStorage,
+  clearDashboardCache,
+  readDashboardCache,
+  readTheme,
+  writeDashboardCache,
+  writeTheme,
+} from './lib/cache';
+import type { CreatedDeviceToken, DashboardResponse, Theme } from './lib/types';
 import { renderTopbar } from './ui/components/topbar';
 import { renderGate } from './ui/components/gate';
 import { renderProviderList } from './ui/components/provider-card';
 import { renderSummary } from './ui/components/summary';
 import { defaultSettingsState, renderSettings, type SettingsState } from './ui/components/settings';
 import { renderSecretDialog } from './ui/components/secrets-dialog';
-import { EMPTY_FORM, defaultsForKind, formValuesFromEntry, parseForm, type VaultFormState } from './ui/components/vault-form';
+import {
+  parseTemplateForm,
+  renderTemplateForm,
+  renderTemplateGrid,
+  templateById,
+  templateFormFor,
+  type TemplateFormState,
+  type TemplateId,
+} from './ui/components/templates';
 
 const POLL_INTERVAL_MS = 30_000;
-const THEME_KEY = 'codexbar.theme';
 
-type View = 'dashboard' | 'settings';
-type Phase = 'boot' | 'gate' | 'ready' | 'error';
+type View = 'dashboard' | 'settings' | 'templates' | 'template-form';
+type Phase = 'gate' | 'ready' | 'error';
 
 interface AppState {
   phase: Phase;
   view: View;
   theme: Theme;
-  login: string | null;
   gateError: string | null;
   dashboard: DashboardResponse | null;
   dashboardError: string | null;
   refreshing: boolean;
   openDetails: Set<string>;
   settings: SettingsState;
+  template: TemplateFormState | null;
+  editingId: string | null;
   secret: { token: string; copied: boolean } | null;
-  toast: string | null;
   offline: boolean;
 }
 
@@ -37,55 +51,77 @@ const mount = document.getElementById('app');
 if (!mount) throw new Error('Missing #app root');
 const root: HTMLElement = mount;
 
+const storage = browserStorage();
+
 const prefersDark = (): boolean =>
   typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)').matches : true;
 
 function initialTheme(): Theme {
-  try {
-    const stored = localStorage.getItem(THEME_KEY);
-    if (stored === 'dark' || stored === 'light') return stored;
-  } catch {
-    /* storage unavailable */
-  }
+  const stored = readTheme(storage);
+  if (stored) return stored;
   return prefersDark() ? 'dark' : 'light';
 }
 
+/* Boot from cache on frame 0: the dashboard paints before any network call. */
+const cached = readDashboardCache(storage);
+
 const state: AppState = {
-  phase: 'boot',
+  phase: cached ? 'ready' : 'gate',
   view: 'dashboard',
   theme: initialTheme(),
-  login: null,
   gateError: null,
-  dashboard: null,
+  dashboard: cached,
   dashboardError: null,
   refreshing: false,
   openDetails: new Set(),
   settings: defaultSettingsState(),
+  template: null,
+  editingId: null,
   secret: null,
-  toast: null,
-  offline: !navigator.onLine,
+  offline: typeof navigator !== 'undefined' ? !navigator.onLine : false,
 };
 
 let pollTimer: number | undefined;
-let toastTimer: number | undefined;
 let settingsLoaded = false;
+
+document.documentElement.dataset.theme = state.theme;
 
 /* ---------- rendering ---------- */
 
+function renderDashboard(): Html {
+  const data = state.dashboard;
+  if (!data) {
+    return html`<main id="main"><div class="card empty"><p>No data yet.</p></div></main>`;
+  }
+  return html`
+    <main id="main" class="stack">
+      ${state.dashboardError
+        ? html`<p class="form-error" role="alert">${escapeHtml(state.dashboardError)}</p>`
+        : null}
+      ${renderSummary(data.summary)}
+      ${renderProviderList(data.snapshots, state.openDetails)}
+    </main>
+  `;
+}
+
+function renderBody(): Html {
+  if (state.view === 'settings') return renderSettings(state.settings);
+  if (state.view === 'templates') {
+    return html`
+      <main class="sheet" id="main">
+        <h2 class="sheet-title">Add Provider</h2>
+        ${renderTemplateGrid()}
+      </main>
+    `;
+  }
+  if (state.view === 'template-form' && state.template) {
+    return html`<main class="sheet" id="main">${renderTemplateForm(state.template)}</main>`;
+  }
+  return renderDashboard();
+}
+
 function render(): void {
   document.documentElement.dataset.theme = state.theme;
-
-  if (state.phase === 'boot') {
-    root.innerHTML = html`
-      <div class="app">
-        <div class="boot" role="status" aria-live="polite">
-          <div class="spinner" aria-hidden="true"></div>
-          <p>Loading CodexBar</p>
-        </div>
-      </div>
-    `.value;
-    return;
-  }
 
   if (state.phase === 'gate') {
     root.innerHTML = html`<div class="app">${renderGate(state.gateError)}</div>`.value;
@@ -96,66 +132,30 @@ function render(): void {
     root.innerHTML = html`
       <div class="app">
         <main class="gate" id="main">
-          <div class="card gate-card" role="alert">
-            <h1 class="modal-title">Could not load CodexBar</h1>
-            <p class="gate-lede">${state.dashboardError ?? 'Unexpected error.'}</p>
-            <button type="button" class="btn btn-primary btn-block" data-action="reload">Try again</button>
-          </div>
+          <h1 class="gate-title">UsageBox</h1>
+          <p class="form-error" role="alert">${state.dashboardError ?? 'Something went wrong.'}</p>
+          <button type="button" class="btn btn-primary btn-block btn-xl" data-action="reload">
+            Try again
+          </button>
         </main>
       </div>
     `.value;
     return;
   }
 
-  const body =
-    state.view === 'settings'
-      ? renderSettings(state.settings)
-      : renderDashboard();
-
   root.innerHTML = html`
     <div class="app">
       <a class="skip-link" href="#main">Skip to content</a>
-      ${state.offline
-        ? html`<p class="offline-banner" role="status">Offline. Showing the last loaded data.</p>`
-        : null}
-      ${renderTopbar({ theme: state.theme, view: state.view })}
+      ${state.offline ? html`<p class="offline-banner" role="status">Offline</p>` : null}
+      ${renderTopbar({ theme: state.theme, view: state.view === 'settings' ? 'settings' : 'dashboard', refreshing: state.refreshing })}
       <div id="live-region" class="sr-only" aria-live="polite" role="status"></div>
-      ${body}
+      ${renderBody()}
     </div>
     ${state.secret ? renderModal() : null}
-    ${state.toast ? html`<p class="toast" role="status">${state.toast}</p>` : null}
   `.value;
 
   if (state.secret) openModal();
   restoreFocus();
-}
-
-function renderDashboard(): Html {
-  const data = state.dashboard;
-  if (!data) {
-    return html`
-      <main id="main">
-        <div class="card empty">
-          <p>${state.dashboardError ?? 'Loading dashboard…'}</p>
-        </div>
-      </main>
-    `;
-  }
-  return html`
-    <main id="main" class="stack">
-      ${state.dashboardError
-        ? html`<p class="form-error" role="alert">${escapeHtml(state.dashboardError)}</p>`
-        : null}
-      ${renderSummary(data.summary, state.refreshing)}
-      <div class="section">
-        <div class="section-head">
-          <h2 class="section-title">Providers</h2>
-          <span class="hint">${data.snapshots.length} tracked</span>
-        </div>
-        ${renderProviderList(data.snapshots, state.openDetails)}
-      </div>
-    </main>
-  `;
 }
 
 function renderModal(): Html {
@@ -193,63 +193,46 @@ function announce(message: string): void {
   if (region) region.textContent = message;
 }
 
-function toast(message: string): void {
-  state.toast = message;
-  if (toastTimer) window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => {
-    state.toast = null;
-    render();
-  }, 3200);
+/* ---------- data flow ---------- */
+
+function showGate(error: string | null): void {
+  state.phase = 'gate';
+  state.gateError = error;
+  state.dashboard = null;
+  state.secret = null;
+  stopPolling();
+  clearDashboardCache(storage);
   render();
 }
-
-/* ---------- data flow ---------- */
 
 async function loadDashboard(): Promise<void> {
   try {
     const data = await api.dashboard();
     state.dashboard = data;
     state.dashboardError = null;
-    if (state.phase !== 'ready') state.phase = 'ready';
+    state.phase = 'ready';
+    writeDashboardCache(storage, data);
+    render();
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) {
-      state.phase = 'gate';
-      stopPolling();
-      render();
+      showGate(null);
       return;
     }
     if (state.dashboard) {
-      state.dashboardError = error instanceof ApiError ? error.message : 'Unable to refresh dashboard.';
+      state.dashboardError = error instanceof ApiError ? error.message : 'Could not refresh.';
+      state.phase = 'ready';
     } else {
+      state.dashboardError = error instanceof ApiError ? error.message : 'Could not load.';
       state.phase = 'error';
-      state.dashboardError = error instanceof ApiError ? error.message : 'Unable to load dashboard.';
     }
+    render();
   }
-  render();
 }
 
 async function bootstrap(): Promise<void> {
-  state.phase = 'boot';
-  render();
-  let me: { github_login?: string } | null;
-  try {
-    me = await api.me();
-  } catch (error) {
-    state.phase = 'gate';
-    state.gateError = error instanceof ApiError ? error.message : 'Unable to verify session.';
-    render();
-    return;
-  }
-  if (!me) {
-    state.phase = 'gate';
-    state.gateError = null;
-    render();
-    return;
-  }
-  state.login = me.github_login ?? null;
-  state.phase = 'ready';
+  // Cached dashboard is already painted; this is the only boot request.
   await loadDashboard();
-  startPolling();
+  if (state.phase === 'ready') startPolling();
 }
 
 function startPolling(): void {
@@ -274,24 +257,19 @@ async function handleRefresh(): Promise<void> {
   render();
   try {
     await api.refresh();
-    await loadDashboard();
-    announce('Budgets refreshed.');
-    toast('Refreshed from cloud providers.');
   } catch (error) {
+    state.refreshing = false;
     if (error instanceof ApiError && error.status === 401) {
-      state.phase = 'gate';
-      stopPolling();
-      render();
+      showGate(null);
       return;
     }
-    state.refreshing = false;
     state.dashboardError = error instanceof ApiError ? error.message : 'Refresh failed.';
-    toast(state.dashboardError);
     render();
     return;
   }
   state.refreshing = false;
-  render();
+  await loadDashboard();
+  announce('Refreshed.');
 }
 
 /* ---------- settings ---------- */
@@ -308,8 +286,7 @@ async function ensureSettingsLoaded(): Promise<void> {
     loadingTokens: false,
     entries: entries.status === 'fulfilled' ? entries.value : [],
     tokens: tokens.status === 'fulfilled' ? tokens.value : [],
-    entryError:
-      entries.status === 'rejected' ? 'Could not load vault entries.' : null,
+    entryError: entries.status === 'rejected' ? 'Could not load providers.' : null,
   };
   if (state.view === 'settings') render();
 }
@@ -321,23 +298,28 @@ async function reloadSettings(): Promise<void> {
 
 function openSettings(): void {
   state.view = 'settings';
-  state.settings = { ...state.settings, form: null };
+  state.template = null;
   render();
   void ensureSettingsLoaded();
 }
 
-function closeSettings(): void {
+function closeToDashboard(): void {
   state.view = 'dashboard';
-  state.settings = { ...state.settings, form: null };
+  state.template = null;
   render();
 }
 
-function startAddEntry(): void {
-  const defaults = defaultsForKind('openai_budget');
-  state.settings = {
-    ...state.settings,
-    form: { ...EMPTY_FORM, kind: 'openai_budget', values: defaults },
-  };
+function openTemplates(): void {
+  state.view = 'templates';
+  state.template = null;
+  state.editingId = null;
+  render();
+}
+
+function startTemplate(id: TemplateId): void {
+  state.editingId = null;
+  state.template = templateFormFor(id, false);
+  state.view = 'template-form';
   render();
   focusFirstField();
 }
@@ -345,99 +327,115 @@ function startAddEntry(): void {
 function startEditEntry(id: string): void {
   const entry = state.settings.entries.find((item) => item.id === id);
   if (!entry) return;
-  state.settings = {
-    ...state.settings,
-    form: {
-      id: entry.id,
-      kind: entry.kind,
-      error: null,
-      busy: false,
-      values: formValuesFromEntry(entry),
-    },
+  const mapping: Record<string, TemplateId> = {
+    openai_budget: 'openai',
+    api_key: entry.provider_id === 'openrouter' ? 'openrouter' : entry.provider_id === 'deepseek' ? 'deepseek' : 'refuseless',
+    custom_endpoint: 'custom',
   };
+  const form = templateFormFor(mapping[entry.kind] ?? 'custom', true);
+  if (entry.kind === 'openai_budget') {
+    if (entry.monthlyBudgetUSD !== undefined) form.budget = String(entry.monthlyBudgetUSD);
+    if (entry.resetDayOfMonth !== undefined) form.resetDay = String(entry.resetDayOfMonth);
+  }
+  if (entry.kind === 'custom_endpoint') {
+    form.url = entry.url ?? '';
+    form.path = entry.remainingPath ?? '';
+    form.limitPath = entry.limitPath ?? '';
+    form.resetAtPath = entry.resetAtPath ?? '';
+  }
+  state.editingId = entry.id;
+  state.template = form;
+  state.view = 'template-form';
   render();
   focusFirstField();
 }
 
 function focusFirstField(): void {
-  const field = document.querySelector<HTMLInputElement>('[data-form="vault"] .input');
+  const field = document.querySelector<HTMLInputElement>('[data-form="template"] .input');
   field?.focus({ preventScroll: true });
 }
 
-function pickKind(kind: VaultKind): void {
-  const form = state.settings.form;
-  if (!form || form.id) return;
-  const preserved: Record<string, string> = {};
-  if (form.values.label) preserved.label = form.values.label;
-  state.settings = {
-    ...state.settings,
-    form: { ...form, kind, error: null, values: { ...defaultsForKind(kind), ...preserved } },
-  };
-  render();
-}
-
-async function submitVaultForm(formElement: HTMLFormElement): Promise<void> {
-  const form = state.settings.form;
-  if (!form || form.busy) return;
-  const values: Record<string, string> = { ...form.values };
+function templateValuesFromForm(formElement: HTMLFormElement): Record<string, string> {
+  const values: Record<string, string> = {};
   for (const element of Array.from(formElement.elements)) {
     if (element instanceof HTMLInputElement && element.name) values[element.name] = element.value;
   }
-  const working: VaultFormState = { ...form, values };
-  const parsed = parseForm(working);
+  return values;
+}
+
+async function submitTemplate(formElement: HTMLFormElement): Promise<void> {
+  const form = state.template;
+  if (!form || form.busy) return;
+  const values = templateValuesFromForm(formElement);
+  const working: TemplateFormState = {
+    ...form,
+    secret: values.secret ?? form.secret,
+    budget: values.budget ?? form.budget,
+    resetDay: values.resetDay ?? form.resetDay,
+    url: values.url ?? form.url,
+    path: values.path ?? form.path,
+    limitPath: values.limitPath ?? form.limitPath,
+    resetAtPath: values.resetAtPath ?? form.resetAtPath,
+  };
+  const template = templateById(working.templateId);
+  const parsed = parseTemplateForm(working);
+  const editingId = state.editingId;
   if (!parsed.ok) {
-    state.settings = { ...state.settings, form: { ...working, error: parsed.message } };
+    state.template = { ...working, error: parsed.message };
     render();
-    const field = parsed.field ? document.getElementById(`field-${parsed.field}`) : null;
+    const field = document.getElementById(`field-${parsed.field}`);
     field?.focus({ preventScroll: true });
     return;
   }
-  state.settings = { ...state.settings, form: { ...working, busy: true, error: null } };
+  state.template = { ...working, busy: true, error: null };
   render();
-  const id = form.id ?? `${parsed.body.provider_id}-${Date.now().toString(36)}`;
+  const id = editingId ?? `${parsed.body.provider_id}-${Date.now().toString(36)}`;
   try {
-    await api.vault.save(id, parsed.body);
+    await api.vault.save(id, parsed.body, true);
   } catch (error) {
-    state.settings = {
-      ...state.settings,
-      form: { ...working, busy: false, error: error instanceof ApiError ? error.message : 'Could not save entry.' },
+    if (error instanceof ApiError && error.status === 401) {
+      showGate(null);
+      return;
+    }
+    state.template = {
+      ...working,
+      busy: false,
+      error: error instanceof ApiError ? error.message : 'Could not save.',
     };
     render();
     return;
   }
-  state.settings = { ...state.settings, form: null };
-  await reloadSettings();
-  toast('Vault entry saved.');
+  state.editingId = null;
+  state.template = null;
+  state.view = 'dashboard';
+  settingsLoaded = false;
+  render();
+  announce(template ? `${template.title} saved.` : 'Saved.');
+  await loadDashboard();
 }
 
 async function deleteEntry(id: string): Promise<void> {
   const entry = state.settings.entries.find((item) => item.id === id);
-  const name = entry?.label ?? 'this entry';
-  if (!window.confirm(`Delete ${name}? This cannot be undone.`)) return;
+  const name = entry?.label ?? 'this provider';
+  if (!window.confirm(`Remove ${name}?`)) return;
   try {
     await api.vault.remove(id);
   } catch (error) {
     state.settings = {
       ...state.settings,
-      entryError: error instanceof ApiError ? error.message : 'Could not delete entry.',
+      entryError: error instanceof ApiError ? error.message : 'Could not remove.',
     };
     render();
     return;
   }
   await reloadSettings();
-  toast('Vault entry deleted.');
 }
 
-async function submitTokenForm(formElement: HTMLFormElement): Promise<void> {
-  const name = (new FormData(formElement).get('name') ?? '').toString().trim();
-  if (!name) {
-    state.settings = { ...state.settings, tokenError: 'Enter a name for this device.' };
-    render();
-    document.getElementById('token-name')?.focus();
-    return;
-  }
-  state.settings = { ...state.settings, creatingToken: true, tokenError: null, tokenName: name };
+async function newCode(): Promise<void> {
+  if (state.settings.creatingToken) return;
+  state.settings = { ...state.settings, creatingToken: true, tokenError: null };
   render();
+  const name = `Mac ${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
   let created: CreatedDeviceToken;
   try {
     created = await api.tokens.create(name);
@@ -445,33 +443,32 @@ async function submitTokenForm(formElement: HTMLFormElement): Promise<void> {
     state.settings = {
       ...state.settings,
       creatingToken: false,
-      tokenError: error instanceof ApiError ? error.message : 'Could not create token.',
+      tokenError: error instanceof ApiError ? error.message : 'Could not create code.',
     };
     render();
     return;
   }
-  state.settings = { ...state.settings, creatingToken: false, tokenName: '' };
+  state.settings = { ...state.settings, creatingToken: false };
   state.secret = { token: created.token, copied: false };
+  lastFocus = document.querySelector('[data-action="new-code"]');
   await reloadSettings();
-  lastFocus = document.getElementById('token-name');
-  toast('Device token generated.');
+  render();
 }
 
 async function revokeToken(id: string): Promise<void> {
   const token = state.settings.tokens.find((item) => item.id === id);
-  if (!window.confirm(`Revoke ${token?.name ?? 'this token'}? The Mac using it will stop syncing.`)) return;
+  if (!window.confirm(`Revoke ${token?.name ?? 'this code'}?`)) return;
   try {
     await api.tokens.remove(id);
   } catch (error) {
     state.settings = {
       ...state.settings,
-      entryError: error instanceof ApiError ? error.message : 'Could not revoke token.',
+      entryError: error instanceof ApiError ? error.message : 'Could not revoke.',
     };
     render();
     return;
   }
   await reloadSettings();
-  toast('Token revoked.');
 }
 
 async function copyToken(token: string): Promise<void> {
@@ -491,41 +488,32 @@ async function copyToken(token: string): Promise<void> {
       selection?.removeAllRanges();
       selection?.addRange(range);
     }
-    toast('Select and copy the token manually.');
+    announce('Select and copy the code manually.');
     return;
   }
   if (state.secret) state.secret = { ...state.secret, copied: true };
   render();
-  announce('Token copied to clipboard.');
+  announce('Copied.');
 }
 
 async function signOut(): Promise<void> {
   try {
     await api.logout();
   } catch {
-    /* ignore: treat as signed out */
+    /* treat as signed out */
   }
   settingsLoaded = false;
-  stopPolling();
-  state.phase = 'gate';
-  state.dashboard = null;
   state.settings = defaultSettingsState();
   state.view = 'dashboard';
-  state.login = null;
-  render();
+  showGate(null);
 }
 
 /* ---------- events ---------- */
 
 function toggleTheme(): void {
   state.theme = state.theme === 'dark' ? 'light' : 'dark';
-  try {
-    localStorage.setItem(THEME_KEY, state.theme);
-  } catch {
-    /* storage unavailable */
-  }
+  writeTheme(storage, state.theme);
   render();
-  announce(`${state.theme === 'dark' ? 'Dark' : 'Light'} theme enabled.`);
 }
 
 function toggleDetails(providerId: string): void {
@@ -534,23 +522,21 @@ function toggleDetails(providerId: string): void {
   else next.add(providerId);
   state.openDetails = next;
   render();
-  const button = document.querySelector<HTMLElement>(
+  const card = document.querySelector<HTMLElement>(
     `[data-action="toggle-details"][data-provider="${CSS.escape(providerId)}"]`,
   );
-  button?.focus({ preventScroll: true });
+  card?.focus({ preventScroll: true });
 }
 
 document.addEventListener('click', (event) => {
   const target = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-action]');
   if (!target) return;
-  const action = target.dataset.action;
-
-  switch (action) {
+  switch (target.dataset.action) {
     case 'toggle-theme':
       toggleTheme();
       break;
     case 'toggle-view':
-      if (state.view === 'settings') closeSettings();
+      if (state.view === 'settings') closeToDashboard();
       else openSettings();
       break;
     case 'refresh':
@@ -563,7 +549,16 @@ document.addEventListener('click', (event) => {
       if (target.dataset.provider) toggleDetails(target.dataset.provider);
       break;
     case 'add-entry':
-      startAddEntry();
+      openTemplates();
+      break;
+    case 'pick-template':
+      if (target.dataset.id) startTemplate(target.dataset.id as TemplateId);
+      break;
+    case 'close-template':
+      state.template = null;
+      state.editingId = null;
+      state.view = 'templates';
+      render();
       break;
     case 'edit-entry':
       if (target.dataset.id) startEditEntry(target.dataset.id);
@@ -571,12 +566,8 @@ document.addEventListener('click', (event) => {
     case 'delete-entry':
       if (target.dataset.id) void deleteEntry(target.dataset.id);
       break;
-    case 'close-vault':
-      state.settings = { ...state.settings, form: null };
-      render();
-      break;
-    case 'pick-kind':
-      if (target.dataset.kind) pickKind(target.dataset.kind as VaultKind);
+    case 'new-code':
+      void newCode();
       break;
     case 'revoke-token':
       if (target.dataset.id) void revokeToken(target.dataset.id);
@@ -597,22 +588,11 @@ document.addEventListener('click', (event) => {
 });
 
 document.addEventListener('submit', (event) => {
-  const formElement = event.target as HTMLFormElement | null;
-  if (!formElement || !(formElement instanceof HTMLFormElement)) return;
-  const kind = formElement.dataset.form;
-  if (!kind) return;
+  const formElement = event.target;
+  if (!(formElement instanceof HTMLFormElement)) return;
+  if (formElement.dataset.form !== 'template') return;
   event.preventDefault();
-  if (kind === 'vault') void submitVaultForm(formElement);
-  if (kind === 'token') void submitTokenForm(formElement);
-});
-
-document.addEventListener('input', (event) => {
-  const input = event.target;
-  if (!(input instanceof HTMLInputElement) || !input.form?.dataset.form) return;
-  const form = state.settings.form;
-  if (!form) return;
-  // Keep values in state so re-renders (busy, errors) preserve typing.
-  form.values[input.name] = input.value;
+  void submitTemplate(formElement);
 });
 
 document.addEventListener('visibilitychange', () => {
@@ -643,10 +623,7 @@ function registerServiceWorker(): void {
   });
 }
 
+/* First paint uses the cache; the network patch arrives after. */
+render();
 void bootstrap();
 registerServiceWorker();
-
-/* ---------- boot theme before first paint ---------- */
-document.documentElement.dataset.theme = state.theme;
-
-export { absoluteTime };
