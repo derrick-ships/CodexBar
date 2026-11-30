@@ -41,7 +41,9 @@ struct CursorProviderImplementation: ProviderImplementation {
                 },
                 trailingText: {
                     ProviderCookieSourceUI.cachedTrailingText(provider: .cursor)
-                }),
+                },
+                trailingActions: ProviderCookieSourceUI.webLoginTrailingActions(
+                    provider: .cursor, context: context)),
         ]
     }
 
