@@ -2875,3 +2875,8 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo ogranicza częstotliwość żądań. Spróbuj ponownie później.";
 "MiMo request failed. Try refreshing later." = "Żądanie MiMo nie powiodło się. Spróbuj odświeżyć później.";
 "Skip cost refresh" = "Pomiń odświeżanie kosztów";
+"Monthly credits budget (USD)" = "Miesięczny budżet kredytów (USD)";
+"Open billing limits" = "Otwórz limity rozliczeń";
+"Budget reset day" = "Dzień resetu budżetu";
+"Matched API credits included with your plan. When set, the card shows credits remaining in dollars and %, plus the reset countdown, instead of raw spend." = "Dopasowane kredyty API zawarte w planie. Po ustawieniu karta pokazuje pozostałe kredyty w dolarach i % oraz odliczanie do resetu zamiast surowych wydatków.";
+"Day of the month (1–31) matched credits reset. Days past a month's length clamp to its last day. Defaults to the 1st." = "Dzień miesiąca (1–31), w którym resetują się dopasowane kredyty. Dni przekraczające długość miesiąca są ograniczane do ostatniego dnia. Domyślnie 1.";

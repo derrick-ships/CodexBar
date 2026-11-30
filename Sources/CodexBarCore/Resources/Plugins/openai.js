@@ -10,6 +10,8 @@ defineProvider({
     { key: "OPENAI_LIVE_MINUTES", title: "Tokens per minute", type: "plain" },
     { key: "OPENAI_HISTORY_DAYS", title: "History days", type: "plain" },
     { key: "OPENAI_ALLOW_BALANCE_FALLBACK", title: "Balance fallback", type: "plain" },
+    { key: "OPENAI_MONTHLY_BUDGET_USD", title: "Monthly budget (USD)", type: "plain" },
+    { key: "OPENAI_BUDGET_RESET_DAY", title: "Budget reset day", type: "plain" },
   ],
 
   async fetchUsage(ctx) {
@@ -28,6 +30,42 @@ defineProvider({
     const projectID = ctx.settings.get("OPENAI_PROJECT_ID");
     const rawHistoryDays = Number(ctx.settings.get("OPENAI_HISTORY_DAYS") || "30");
     const historyDays = Number.isInteger(rawHistoryDays) ? Math.max(1, Math.min(365, rawHistoryDays)) : 30;
+
+    function monthlyBudgetUSD() {
+      const raw = ctx.settings.get("OPENAI_MONTHLY_BUDGET_USD");
+      if (raw == null) return null;
+      const value = Number(String(raw).trim());
+      return Number.isFinite(value) && value > 0 ? value : null;
+    }
+    function budgetResetDay() {
+      const raw = ctx.settings.get("OPENAI_BUDGET_RESET_DAY");
+      const value = raw == null ? NaN : Number(String(raw).trim());
+      return Number.isInteger(value) && value >= 1 && value <= 31 ? value : 1;
+    }
+    // Foundation-style end-of-month clamping: day 31 becomes 28/29 in February.
+    function resetInstant(year, month, day) {
+      const maxDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+      return Date.UTC(year, month, Math.min(day, maxDay));
+    }
+    // The reset instant is 00:00 UTC on the configured day; the cycle ends at the following one.
+    function budgetCycle(resetDay) {
+      const now = ctx.date.now();
+      const year = now.getUTCFullYear();
+      const month = now.getUTCMonth();
+      const today = Date.UTC(year, month, now.getUTCDate());
+      let start = resetInstant(year, month, resetDay);
+      let end;
+      if (today >= start) {
+        end = resetInstant(year, month + 1, resetDay);
+      } else {
+        start = resetInstant(year, month - 1, resetDay);
+        end = resetInstant(year, month, resetDay);
+      }
+      return {
+        range: { start: Math.floor(start / 1000), end: Math.floor(end / 1000), limit: 31 },
+        resetsAt: ctx.date.unixMillis(end),
+      };
+    }
 
     function finite(value, field, optional) {
       if (optional && (value === null || value === undefined || value === "")) return null;
@@ -75,9 +113,9 @@ defineProvider({
       }
       return result;
     }
-    async function pages(path, groupBy) {
+    async function pages(path, groupBy, pageRanges = ranges()) {
       const buckets = [];
-      for (const range of ranges()) {
+      for (const range of pageRanges) {
         let page = null;
         const seen = new Set();
         for (let count = 0; count < 100; count += 1) {
@@ -118,6 +156,56 @@ defineProvider({
         }
       }
       return buckets;
+    }
+
+    async function cycleCost(range) {
+      const buckets = await pages("/v1/organization/costs", "line_item", [range]);
+      let total = 0;
+      for (const raw of buckets) {
+        if (
+          !raw ||
+          typeof raw !== "object" ||
+          Array.isArray(raw) ||
+          !Number.isSafeInteger(raw.start_time) ||
+          !Number.isSafeInteger(raw.end_time) ||
+          !Array.isArray(raw.results)
+        ) {
+          throw ctx.fail.parseFailure("Failed to parse OpenAI usage bucket");
+        }
+        for (const item of raw.results) {
+          if (!item || typeof item !== "object" || Array.isArray(item))
+            throw ctx.fail.parseFailure("Failed to parse OpenAI cost result");
+          if (
+            item.amount != null &&
+            (typeof item.amount !== "object" ||
+              Array.isArray(item.amount) ||
+              (item.amount.currency != null && typeof item.amount.currency !== "string"))
+          ) {
+            throw ctx.fail.parseFailure("Invalid OpenAI cost amount");
+          }
+          total += item.amount ? finite(item.amount.value, "cost amount", true) || 0 : 0;
+        }
+      }
+      return total;
+    }
+
+    // Best-effort enrichment: a rejected legacy balance read must never hide the budget cycle.
+    async function liveCreditBalance() {
+      if (ctx.settings.get("OPENAI_ALLOW_BALANCE_FALLBACK") !== "1") return null;
+      const organizationID = ctx.settings.get("OPENAI_ORGANIZATION_ID");
+      try {
+        const response = await ctx.http.get("https://api.openai.com/v1/dashboard/billing/credit_grants", {
+          headers: organizationID ? { "OpenAI-Organization": organizationID } : {},
+        });
+        if (response.status !== 200) return null;
+        const body = parseJSON(response.bodyText);
+        if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+        const available = finite(body.total_available, "total_available", true);
+        return available == null ? null : { available: Math.max(0, available) };
+      } catch (error) {
+        if (error.transportClass === "cancelled") throw error;
+        return null;
+      }
     }
 
     async function liveUsage() {
@@ -309,40 +397,85 @@ defineProvider({
       const live = await liveUsage();
       const identity = { loginMethod: projectID ? `Admin API: ${projectID}` : "Admin API" };
       if (projectID) identity.organization = `Project: ${projectID}`;
+      const card = {
+        openAIAPIUsage: {
+          ...(live ? { live } : {}),
+          historyDays,
+          projectID: projectID || null,
+          daily: days.map((day) => ({
+            startTime: day.start,
+            endTime: day.end,
+            costUSD: day.cost,
+            requests: day.requests,
+            inputTokens: day.input,
+            cachedInputTokens: day.cached,
+            outputTokens: day.output,
+            totalTokens: day.tokens,
+            lineItems: Array.from(day.lines, ([name, costUSD]) => ({ name, costUSD })).sort(
+              (a, b) => b.costUSD - a.costUSD || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+            ),
+            models: Array.from(day.models, ([name, model]) => ({
+              name,
+              requests: model.requests,
+              inputTokens: model.input,
+              cachedInputTokens: model.cached,
+              outputTokens: model.output,
+              totalTokens: model.tokens,
+            })).sort((a, b) => b.totalTokens - a.totalTokens || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
+          })),
+        },
+      };
+      const costSnapshot = {
+        used: cost,
+        currency: "USD",
+        period: historyDays === 1 ? "Today" : `Last ${historyDays} days`,
+      };
+      const budget = monthlyBudgetUSD();
+      if (budget != null) {
+        // Matched credits are a monthly allowance, so bill the configured cycle instead of the history window.
+        const cycle = budgetCycle(budgetResetDay());
+        let cycleSpend;
+        try {
+          cycleSpend = await cycleCost(cycle.range);
+        } catch {
+          cycleSpend = cost;
+        }
+        const liveBalance = await liveCreditBalance();
+        const clampedSpend = Math.max(0, cycleSpend);
+        // Prefer the live credit balance when present, but keep the configured budget as the limit.
+        const remaining = liveBalance ? Math.min(budget, liveBalance.available) : Math.max(0, budget - clampedSpend);
+        // Derive the percentage from spend (not `100 - remainingPercent`) so round-tripping a clean
+        // spend produces an exact percent instead of floating-point drift like 42.00000000000001.
+        const used = liveBalance ? Math.max(0, budget - remaining) : Math.min(budget, clampedSpend);
+        const usedPercent = ctx.pct(used, budget);
+        return {
+          usage: {
+            primary: {
+              usedPercent,
+              resetDescription: `${usd(remaining)} / ${usd(budget)} · ${Math.round(ctx.pct(remaining, budget))}% left`,
+              resetsAt: cycle.resetsAt,
+            },
+            cost: {
+              used,
+              limit: budget,
+              balance: remaining,
+              resetsAt: cycle.resetsAt,
+              currency: "USD",
+              period: "Monthly credits",
+            },
+            identity,
+          },
+          sourceLabel: projectID ? "admin-api:project" : "admin-api",
+          card,
+        };
+      }
       return {
         usage: {
-          cost: { used: cost, currency: "USD", period: historyDays === 1 ? "Today" : `Last ${historyDays} days` },
+          cost: costSnapshot,
           identity,
         },
         sourceLabel: projectID ? "admin-api:project" : "admin-api",
-        card: {
-          openAIAPIUsage: {
-            ...(live ? { live } : {}),
-            historyDays,
-            projectID: projectID || null,
-            daily: days.map((day) => ({
-              startTime: day.start,
-              endTime: day.end,
-              costUSD: day.cost,
-              requests: day.requests,
-              inputTokens: day.input,
-              cachedInputTokens: day.cached,
-              outputTokens: day.output,
-              totalTokens: day.tokens,
-              lineItems: Array.from(day.lines, ([name, costUSD]) => ({ name, costUSD })).sort(
-                (a, b) => b.costUSD - a.costUSD || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
-              ),
-              models: Array.from(day.models, ([name, model]) => ({
-                name,
-                requests: model.requests,
-                inputTokens: model.input,
-                cachedInputTokens: model.cached,
-                outputTokens: model.output,
-                totalTokens: model.tokens,
-              })).sort((a, b) => b.totalTokens - a.totalTokens || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
-            })),
-          },
-        },
+        card,
       };
     } catch (usageError) {
       if (ctx.settings.get("OPENAI_ALLOW_BALANCE_FALLBACK") !== "1") throw usageError;

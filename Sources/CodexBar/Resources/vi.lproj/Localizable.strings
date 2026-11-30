@@ -2873,3 +2873,8 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo đang giới hạn tần suất yêu cầu. Hãy thử lại sau.";
 "MiMo request failed. Try refreshing later." = "Yêu cầu MiMo không thành công. Hãy thử làm mới sau.";
 "Skip cost refresh" = "Bỏ qua làm mới chi phí";
+"Monthly credits budget (USD)" = "Ngân sách tín dụng hàng tháng (USD)";
+"Open billing limits" = "Mở giới hạn thanh toán";
+"Budget reset day" = "Ngày đặt lại ngân sách";
+"Matched API credits included with your plan. When set, the card shows credits remaining in dollars and %, plus the reset countdown, instead of raw spend." = "Tín dụng API tương ứng đi kèm gói của bạn. Khi được đặt, thẻ sẽ hiển thị tín dụng còn lại bằng đô la và % cùng đếm ngược đặt lại thay vì chi tiêu thô.";
+"Day of the month (1–31) matched credits reset. Days past a month's length clamp to its last day. Defaults to the 1st." = "Ngày trong tháng (1–31) tín dụng tương ứng được đặt lại. Những ngày vượt quá độ dài tháng sẽ được điều chỉnh về ngày cuối cùng. Mặc định là ngày 1.";

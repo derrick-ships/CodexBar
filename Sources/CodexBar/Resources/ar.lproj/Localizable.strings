@@ -2876,3 +2876,8 @@
 "MiMo is rate limiting requests. Try again later." = "يفرض MiMo حدًا على عدد الطلبات. حاول لاحقًا.";
 "MiMo request failed. Try refreshing later." = "فشل طلب MiMo. حاول التحديث لاحقًا.";
 "Skip cost refresh" = "تخطي تحديث التكلفة";
+"Monthly credits budget (USD)" = "ميزانية الرصيد الشهرية (USD)";
+"Open billing limits" = "فتح حدود الفوترة";
+"Budget reset day" = "يوم إعادة ضبط الميزانية";
+"Matched API credits included with your plan. When set, the card shows credits remaining in dollars and %, plus the reset countdown, instead of raw spend." = "أرصدة API المطابقة المضمنة في خطتك. عند ضبطها، تعرض البطاقة الرصيد المتبقي بالدولار والنسبة المئوية والعد التنازلي لإعادة الضبط بدلاً من الإنفاق الخام.";
+"Day of the month (1–31) matched credits reset. Days past a month's length clamp to its last day. Defaults to the 1st." = "يوم الشهر (1–31) الذي تُعاد فيه ضبط الأرصدة المطابقة. الأيام التي تتجاوز طول الشهر تُضبط على آخر يوم. الافتراضي هو اليوم الأول.";

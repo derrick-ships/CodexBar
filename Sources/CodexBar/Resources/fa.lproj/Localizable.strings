@@ -2876,3 +2876,8 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo تعداد درخواست‌ها را محدود کرده است. بعداً دوباره امتحان کنید.";
 "MiMo request failed. Try refreshing later." = "درخواست MiMo ناموفق بود. بعداً دوباره تازه‌سازی کنید.";
 "Skip cost refresh" = "رد کردن به‌روزرسانی هزینه";
+"Monthly credits budget (USD)" = "بودجه ماهانه اعتبار (USD)";
+"Open billing limits" = "باز کردن محدودیت‌های صورت‌حساب";
+"Budget reset day" = "روز بازنشانی بودجه";
+"Matched API credits included with your plan. When set, the card shows credits remaining in dollars and %, plus the reset countdown, instead of raw spend." = "اعتبارهای API منطبق شامل طرح شما. در صورت تنظیم، کارت به‌جای هزینه خام، اعتبار باقی‌مانده را به دلار و درصد به‌همراه شمارش معکوس بازنشانی نشان می‌دهد.";
+"Day of the month (1–31) matched credits reset. Days past a month's length clamp to its last day. Defaults to the 1st." = "روز ماه (1–31) برای بازنشانی اعتبارهای منطبق. روزهای بیشتر از طول ماه به آخرین روز محدود می‌شوند. پیش‌فرض روز اول است.";

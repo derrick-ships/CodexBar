@@ -2877,3 +2877,8 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo is rate limiting requests. Try again later.";
 "MiMo request failed. Try refreshing later." = "MiMo request failed. Try refreshing later.";
 "Skip cost refresh" = "Skip cost refresh";
+"Monthly credits budget (USD)" = "Monthly credits budget (USD)";
+"Open billing limits" = "Open billing limits";
+"Budget reset day" = "Budget reset day";
+"Matched API credits included with your plan. When set, the card shows credits remaining in dollars and %, plus the reset countdown, instead of raw spend." = "Matched API credits included with your plan. When set, the card shows credits remaining in dollars and %, plus the reset countdown, instead of raw spend.";
+"Day of the month (1–31) matched credits reset. Days past a month's length clamp to its last day. Defaults to the 1st." = "Day of the month (1–31) matched credits reset. Days past a month's length clamp to its last day. Defaults to the 1st.";

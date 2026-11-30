@@ -949,7 +949,8 @@ extension UsageMenuCardView.Model {
                 style: providerCostStyle,
                 percentStyle: input.usageBarsShowUsed ? .used : .left,
                 isClaudeAdminAPI: isClaudeAdminAPI,
-                preferredCurrencyCode: input.preferredCurrencyCode)
+                preferredCurrencyCode: input.preferredCurrencyCode,
+                now: input.now)
         }
         if paceVisible, providerCost?.percentUsed != nil {
             providerCost?.dailyTargetText = Self.monthlyCostTarget(

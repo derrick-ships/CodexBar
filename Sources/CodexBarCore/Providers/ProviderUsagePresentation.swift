@@ -67,6 +67,8 @@ public enum ProviderCostMenuCardStyle: Sendable, Equatable {
     case claude
     case apiSpend
     case clawRouter
+    /// OpenAI matched API credits: remaining of a configured budget in dollars and percent, plus reset countdown.
+    case matchedCredits
 }
 
 public struct ProviderCostPresentation: Sendable, Equatable {

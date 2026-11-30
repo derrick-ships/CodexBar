@@ -11,6 +11,12 @@ public enum OpenAIAPIProviderDescriptor {
                 key: "OPENAI_ORGANIZATION_ID",
                 value: { SettingsValue.cleaned($0.pluginSettings?["OPENAI_ORGANIZATION_ID"]) }),
             .init(key: "OPENAI_LIVE_MINUTES", value: { $0.pluginSettings?["OPENAI_LIVE_MINUTES"] }),
+            .init(
+                key: OpenAIAPISettingsReader.monthlyBudgetUSDKey,
+                value: { SettingsValue.cleaned($0.pluginSettings?[OpenAIAPISettingsReader.monthlyBudgetUSDKey]) }),
+            .init(
+                key: OpenAIAPISettingsReader.budgetResetDayKey,
+                value: { SettingsValue.cleaned($0.pluginSettings?[OpenAIAPISettingsReader.budgetResetDayKey]) }),
         ],
         resolve: OpenAIAPISettingsReader.apiKey,
         tokenAccountSupport: TokenAccountSupport(
@@ -64,17 +70,33 @@ public enum OpenAIAPIProviderDescriptor {
                 showsRequestHistory: false,
                 chartCalendar: CostUsageBucketTimeZone.calendar(identifier: "UTC")),
             presentation: ProviderUsagePresentation(
+                rateWindowLabeler: { _, snapshot, _ in
+                    // Matched credits lead with the remaining allowance rather than the raw spend label.
+                    let hasMatchedCredits = (snapshot.providerCost?.limit ?? 0) > 0
+                        || (snapshot.providerCost?.balance ?? 0) > 0
+                    return ProviderRateWindowLabels(
+                        primary: hasMatchedCredits ? "Credits remaining" : "Spend",
+                        secondary: "Requests",
+                        tertiary: "Sonnet",
+                        showsTertiary: false)
+                },
                 costPresenter: { snapshot in
-                    let style: ProviderCostMenuCardStyle = (snapshot.providerCost?.limit ?? 1) <= 0
-                        ? .apiSpend
-                        : .generic
-                    return ProviderCostPresentation(menuCardStyle: style)
+                    let cost = snapshot.providerCost
+                    // A configured monthly budget (limit) or a live credit balance leads with credits remaining.
+                    let hasMatchedCredits = (cost?.limit ?? 0) > 0 || (cost?.balance ?? 0) > 0
+                    return ProviderCostPresentation(menuCardStyle: hasMatchedCredits ? .matchedCredits : .apiSpend)
                 },
                 menuCard: ProviderMenuCardPresentation(
                     usageNotesResolver: { context in
                         context.snapshot?.openAIAPIUsage.map(ProviderUsageNotesResolution.openAIAPI) ?? .unhandled
                     },
-                    costVisibilityResolver: { $0.snapshot?.openAIAPIUsage == nil },
+                    costVisibilityResolver: { context in
+                        // Matched credits are the headline metric even when the usage card is also present.
+                        let cost = context.snapshot?.providerCost
+                        if (cost?.limit ?? 0) > 0 || (cost?.balance ?? 0) > 0 { return true }
+                        return context.snapshot?.openAIAPIUsage == nil
+                    },
+                    showsPrimaryBalanceDescription: true,
                     usesProviderCostHistoryAsPrimaryDashboard: true,
                     primaryCostHistoryResolver: { snapshot, tokenSnapshot in
                         if let projected = snapshot?.openAIAPIUsage?.toCostUsageTokenSnapshot() {
@@ -135,6 +157,11 @@ public enum OpenAIAPIProviderDescriptor {
                     "OPENAI_HISTORY_DAYS": String(context.costUsageHistoryDays),
                     "OPENAI_ALLOW_BALANCE_FALLBACK": credential.allowsLegacyBalanceFallback ? "1" : "0",
                 ]
+                if let budget = OpenAIAPISettingsReader.monthlyBudgetUSD(environment: context.env) {
+                    settings[OpenAIAPISettingsReader.monthlyBudgetUSDKey] = String(budget)
+                    settings[OpenAIAPISettingsReader.budgetResetDayKey] = String(
+                        OpenAIAPISettingsReader.budgetResetDay(environment: context.env))
+                }
                 settings[OpenAIAPISettingsReader.projectIDEnvironmentKey] = credential.projectID
                 settings["OPENAI_ORGANIZATION_ID"] = SettingsValue.first(
                     in: context.env, keys: OpenAIAPISettingsReader.organizationIDEnvironmentKeys)

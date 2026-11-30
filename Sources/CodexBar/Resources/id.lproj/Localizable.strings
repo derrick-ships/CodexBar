@@ -2874,3 +2874,8 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo membatasi frekuensi permintaan. Coba lagi nanti.";
 "MiMo request failed. Try refreshing later." = "Permintaan MiMo gagal. Coba segarkan lagi nanti.";
 "Skip cost refresh" = "Lewati pembaruan biaya";
+"Monthly credits budget (USD)" = "Anggaran kredit bulanan (USD)";
+"Open billing limits" = "Buka batas penagihan";
+"Budget reset day" = "Hari reset anggaran";
+"Matched API credits included with your plan. When set, the card shows credits remaining in dollars and %, plus the reset countdown, instead of raw spend." = "Kredit API yang disamakan termasuk dalam paket Anda. Jika diatur, kartu menampilkan sisa kredit dalam dolar dan % serta hitung mundur reset, bukan pengeluaran mentah.";
+"Day of the month (1–31) matched credits reset. Days past a month's length clamp to its last day. Defaults to the 1st." = "Hari dalam bulan (1–31) saat kredit yang disamakan direset. Hari yang melebihi panjang bulan disesuaikan ke hari terakhir. Default tanggal 1.";

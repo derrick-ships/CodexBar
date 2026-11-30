@@ -2873,3 +2873,8 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo ограничивает частоту запросов. Повторите попытку позже.";
 "MiMo request failed. Try refreshing later." = "Запрос к MiMo не выполнен. Попробуйте обновить позже.";
 "Skip cost refresh" = "Пропустить обновление стоимости";
+"Monthly credits budget (USD)" = "Месячный бюджет кредитов (USD)";
+"Open billing limits" = "Открыть лимиты оплаты";
+"Budget reset day" = "День сброса бюджета";
+"Matched API credits included with your plan. When set, the card shows credits remaining in dollars and %, plus the reset countdown, instead of raw spend." = "Сопоставленные API-кредиты, включённые в тариф. Если задано, карточка показывает остаток кредитов в долларах и процентах и обратный отсчёт до сброса вместо суммы расходов.";
+"Day of the month (1–31) matched credits reset. Days past a month's length clamp to its last day. Defaults to the 1st." = "День месяца (1–31), когда сбрасываются сопоставленные кредиты. Дни сверх длины месяца приводятся к последнему дню. По умолчанию — 1-е число.";

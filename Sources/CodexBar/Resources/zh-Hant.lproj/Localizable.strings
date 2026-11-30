@@ -2850,3 +2850,8 @@
 "MiMo is rate limiting requests. Try again later." = "MiMo 正在限制請求頻率。請稍後再試。";
 "MiMo request failed. Try refreshing later." = "MiMo 請求失敗。請稍後嘗試重新整理。";
 "Skip cost refresh" = "略過費用重新整理";
+"Monthly credits budget (USD)" = "每月額度預算（美元）";
+"Open billing limits" = "開啟帳單限額";
+"Budget reset day" = "預算重設日";
+"Matched API credits included with your plan. When set, the card shows credits remaining in dollars and %, plus the reset countdown, instead of raw spend." = "方案包含的對應 API 額度。設定後，卡片會顯示剩餘額度的金額與百分比，以及重設倒數，而不是原始支出。";
+"Day of the month (1–31) matched credits reset. Days past a month's length clamp to its last day. Defaults to the 1st." = "對應額度重設的日期（1–31）。超出當月天數的日期將調整至最後一天。預設為 1 日。";
