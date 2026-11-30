@@ -78,12 +78,28 @@ function heroValue(snapshot: Snapshot, pct: number | null): string | null {
   return null;
 }
 
-/** The big right-hand metric: "$41.30" for budgets, "38% left" for plan windows. */
+/**
+ * The big right-hand metric. A dollar balance is always the primary number —
+ * a credit card must show "$3.06" even when it also carries a percentage —
+ * while plan windows without a balance read "38% left".
+ */
 function metricValue(snapshot: Snapshot, pct: number | null): string | null {
-  if (pct !== null) return `${percent(pct)} left`;
   if (snapshot.remaining_usd !== null) return money(snapshot.remaining_usd);
+  if (pct !== null) return `${percent(pct)} left`;
   if (snapshot.status === 'error') return null;
   return snapshot.primary_label;
+}
+
+/**
+ * The left-hand label. A named window ("Weekly limit") still wins; otherwise a
+ * credit card with a percent names the share left beside the dollar amount, so
+ * the card shows both figures at once.
+ */
+function metricLabel(snapshot: Snapshot, pct: number | null): string {
+  const windowName = detailString(parsedDetails(snapshot), 'window');
+  if (windowName) return windowName;
+  if (snapshot.remaining_usd !== null && pct !== null) return `${percent(pct)} left`;
+  return limitLabel(snapshot);
 }
 
 function parsedDetails(snapshot: Snapshot): Record<string, unknown> | null {
@@ -134,7 +150,7 @@ export function renderProviderCard(snapshot: Snapshot, index: number, openDetail
   const hero = heroValue(snapshot, pct);
   const metric = metricValue(snapshot, pct);
   const tier = tierLabel(snapshot);
-  const limit = limitLabel(snapshot);
+  const limit = metricLabel(snapshot, pct);
   const showBar = pct !== null;
   const resets = resetLine(snapshot.reset_at);
   const updated = updatedAgo(snapshot.updated_at);

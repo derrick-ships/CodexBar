@@ -68,6 +68,49 @@ describe('refresh runs providers in parallel and isolates failures', () => {
   });
 });
 
+describe('native openai budget template', () => {
+  it('maps a 403 to an actionable Admin-key message instead of "provider failed (403)"', async () => {
+    await seedVault('openai','openai','openai_budget',{adminApiKey:'sk-proj-not-admin',monthlyBudgetUSD:100,resetDayOfMonth:1});
+    vi.stubGlobal('fetch', providerFetch({'/v1/organization/costs':()=>new Response('forbidden',{status:403})}));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('openai');
+    expect(row.status).toBe('error');
+    const error=JSON.parse(row.details_json).error as string;
+    expect(error).toBe('Needs OpenAI Admin key (sk-admin-...)');
+    expect(error).not.toContain('provider failed');
+    vi.unstubAllGlobals();
+  });
+  it('maps a 401 to the same Admin-key message', async () => {
+    await seedVault('openai','openai','openai_budget',{adminApiKey:'sk-proj-not-admin',monthlyBudgetUSD:100,resetDayOfMonth:1});
+    vi.stubGlobal('fetch', providerFetch({'/v1/organization/costs':()=>new Response('unauthorized',{status:401})}));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('openai');
+    expect(row.status).toBe('error');
+    expect(JSON.parse(row.details_json).error).toBe('Needs OpenAI Admin key (sk-admin-...)');
+    vi.unstubAllGlobals();
+  });
+  it('still reports a generic provider error for a 500', async () => {
+    await seedVault('openai','openai','openai_budget',{adminApiKey:'sk-admin-ok',monthlyBudgetUSD:100,resetDayOfMonth:1});
+    vi.stubGlobal('fetch', providerFetch({'/v1/organization/costs':()=>new Response('boom',{status:500})}));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('openai');
+    expect(row.status).toBe('error');
+    expect(JSON.parse(row.details_json).error).toBe('provider failed (500)');
+    vi.unstubAllGlobals();
+  });
+  it('computes remaining from the month spend against the budget', async () => {
+    await seedVault('openai','openai','openai_budget',{adminApiKey:'sk-admin-ok',monthlyBudgetUSD:100,resetDayOfMonth:1});
+    vi.stubGlobal('fetch', providerFetch({'/v1/organization/costs':()=>Response.json({data:[{results:[{amount:{value:42.5}}]}]})}));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('openai');
+    expect(row.status).toBe('ok');
+    expect(row.limit_usd).toBe(100);
+    expect(row.remaining_usd).toBe(57.5);
+    expect(row.remaining_percent).toBe(57.5);
+    vi.unstubAllGlobals();
+  });
+});
+
 describe('native openrouter template', () => {
   it('maps credits to remaining/limit/percent', async () => {
     await seedVault('openrouter','openrouter','api_key',{secret:'r'});

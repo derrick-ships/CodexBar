@@ -320,12 +320,23 @@ export function renderTemplateForm(state: TemplateFormState): Html {
       required: true,
     });
 
+  /* The OpenAI form needs an org Admin key; a project key (sk-proj-…) cannot read org costs. */
+  const adminKeyField = (): Html => html`
+    ${field('secret', 'Admin Key (sk-admin-...)', state.secret, {
+      type: 'password',
+      autocomplete: 'off',
+      placeholder: state.editing ? 'Unchanged' : 'sk-admin-...',
+      required: true,
+    })}
+    <p class="field-hint">Project keys (sk-proj-...) cannot read organization costs.</p>
+  `;
+
   return html`
     <form class="form-grid template-form" data-form="template" novalidate style="--accent:${brand.accent}">
       ${
         state.templateId === 'openai'
           ? html`
-              ${keyField('Admin Key', 'sk-admin-')}
+              ${adminKeyField()}
               <div class="form-row">
                 ${field('budget', '$ per month', state.budget, {
                   type: 'number',
@@ -418,6 +429,14 @@ export interface OAuthState {
   templateId: TemplateId;
   /** The callback URL or code the user pasted back. */
   input: string;
+  /**
+   * Pre-fetched authorize URL. iOS Safari blocks `window.open()` after an
+   * `await`, so the sign-in control is a native `<a href>` bound to this value
+   * once it exists — a real link is never popup-blocked.
+   */
+  authorizeUrl: string | null;
+  /** Why the pre-fetch failed, so the sheet can offer a retry instead of a dead button. */
+  authorizeError: string | null;
   started: boolean;
   busy: boolean;
   submitting: boolean;
@@ -425,7 +444,16 @@ export interface OAuthState {
 }
 
 export function oauthFor(templateId: TemplateId): OAuthState {
-  return { templateId, input: '', started: false, busy: false, submitting: false, error: null };
+  return {
+    templateId,
+    input: '',
+    authorizeUrl: null,
+    authorizeError: null,
+    started: false,
+    busy: false,
+    submitting: false,
+    error: null,
+  };
 }
 
 /** "Sign in with ChatGPT" / "Sign in with Claude" — the real provider name. */
@@ -442,17 +470,60 @@ export function renderOAuth(state: OAuthState): Html {
   const template = templateById(state.templateId);
   if (!template || template.group !== 'plan') return html``;
   const brand = brandFor(template.providerId);
+  const label = signInLabel(state.templateId);
+
+  /*
+   * The sign-in control is a real `<a href>` whenever we hold the URL: iOS
+   * Safari (and a Home-Screen PWA) blocks `window.open()` that runs after an
+   * `await`, but never blocks a native anchor navigation. The button is only
+   * used while the URL is still loading or after a failed pre-fetch.
+   */
+  const signIn = state.authorizeUrl
+    ? html`
+        <a
+          class="btn btn-primary btn-block btn-xl"
+          href="${state.authorizeUrl}"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          ${icons.external()}${label}
+        </a>
+      `
+    : html`
+        <button
+          type="button"
+          class="btn btn-primary btn-block btn-xl"
+          data-action="oauth-start"
+          ${attr(!state.authorizeError && 'disabled aria-busy="true"')}
+        >
+          ${icons.external()}${state.authorizeError ? 'Retry sign-in' : 'Preparing sign-in...'}
+        </button>
+      `;
 
   return html`
     <div class="connect-sheet" style="--accent:${brand.accent}">
-      <button
-        type="button"
-        class="btn btn-primary btn-block btn-xl"
-        data-action="oauth-start"
-        ${attr(state.busy && 'disabled aria-busy="true"')}
-      >
-        ${icons.external()}${state.busy ? 'Opening' : signInLabel(state.templateId)}
-      </button>
+      ${signIn}
+
+      ${
+        state.authorizeError
+          ? html`<p class="form-error" role="alert">${icons.warning()}${state.authorizeError}</p>`
+          : null
+      }
+
+      ${
+        state.authorizeUrl
+          ? html`
+              <button
+                type="button"
+                class="btn btn-secondary btn-block"
+                data-action="copy-oauth-link"
+                data-url="${state.authorizeUrl}"
+              >
+                ${icons.copy()}Copy sign-in link
+              </button>
+            `
+          : null
+      }
 
       <form class="form-grid" data-form="oauth" novalidate>
         <div class="field">

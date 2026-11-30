@@ -272,7 +272,8 @@ describe('provider card', () => {
     );
     expect(out).toContain('class="tier-pill">Pro<');
     expect(out).toContain('class="limit-label">Weekly limit<');
-    expect(out).toContain('class="hero metric">66.4% left<');
+    /* The base snapshot carries a dollar balance, so the $ amount is the bold metric. */
+    expect(out).toContain('class="hero metric">$66.40<');
     expect(out).toContain('role="progressbar"');
     expect(out).toContain('aria-valuenow="66"');
     expect(out).toContain('aria-valuetext="66.4% remaining"');
@@ -327,6 +328,33 @@ describe('provider card', () => {
   it('shows the remaining percentage as the bold right-hand metric', () => {
     const out = str(renderProviderCard(snapshot({ remaining_usd: null, limit_usd: null, remaining_percent: 85 }), 0, false));
     expect(out).toContain('>85% left<');
+  });
+
+  it('shows the dollar amount on a credit card that also carries a percent', () => {
+    /* Refuseless: remaining_usd 3.06 against a 12.75 key limit, 24% left. */
+    const out = str(
+      renderProviderCard(
+        snapshot({ provider_id: 'refuseless', remaining_usd: 3.06, limit_usd: 12.75, remaining_percent: 24 }),
+        0,
+        false,
+      ),
+    );
+    expect(out).toContain('class="limit-label">24% left<');
+    expect(out).toContain('class="hero metric">$3.06<');
+    expect(out).toContain('style="width:24%"');
+    expect(out).toContain('role="progressbar"');
+  });
+
+  it('keeps a plan card showing only the percentage', () => {
+    const out = str(
+      renderProviderCard(
+        snapshot({ provider_id: 'codex', remaining_usd: null, limit_usd: null, remaining_percent: 38 }),
+        0,
+        false,
+      ),
+    );
+    expect(out).toContain('class="hero metric">38% left<');
+    expect(out).not.toContain('$');
   });
 
   it('toggles the numeric breakdown with aria-expanded and hidden', () => {
@@ -529,8 +557,12 @@ describe('provider templates', () => {
     expect(pasteLabel('codex')).toBe('Paste callback URL');
     expect(pasteLabel('claude')).toBe('Paste code');
 
-    const out = str(renderOAuth(oauthFor('codex')));
-    expect(out).toContain('data-action="oauth-start"');
+    /* Before the pre-fetch lands: a disabled, non-navigating placeholder. */
+    const loading = str(renderOAuth(oauthFor('codex')));
+    expect(loading).toContain('Preparing sign-in...');
+    expect(loading).not.toContain('<a ');
+
+    const out = str(renderOAuth({ ...oauthFor('codex'), authorizeUrl: 'https://auth.openai.com/oauth/authorize?x=1' }));
     expect(out).toContain('Sign in with ChatGPT');
     expect(out).toContain('Paste callback URL');
     expect(out).toContain('data-form="oauth"');
@@ -542,11 +574,51 @@ describe('provider templates', () => {
   });
 
   it('opens Claude Plan with a paste-code field', () => {
-    const out = str(renderOAuth(oauthFor('claude')));
+    const out = str(renderOAuth({ ...oauthFor('claude'), authorizeUrl: 'https://claude.ai/oauth/authorize?y=2' }));
     expect(out).toContain('Sign in with Claude');
     expect(out).toContain('Paste code');
     expect(out).toContain('data-action="open-mac-sync"');
     expect(out).not.toContain('Generate Mac Code');
+  });
+
+  it('renders the sign-in control as a real anchor once authorizeUrl is loaded (no window.open trap)', () => {
+    const url = 'https://auth.openai.com/oauth/authorize?response_type=code&client_id=abc&state=xyz';
+    const out = str(renderOAuth({ ...oauthFor('codex'), authorizeUrl: url }));
+
+    /* The regression under test: a native <a target=_blank>, never an async window.open. */
+    expect(out).toContain(`<a`);
+    expect(out).toContain(`href="${url.replace(/&/g, '&amp;')}"`);
+    expect(out).toContain('target="_blank"');
+    expect(out).toContain('rel="noopener noreferrer"');
+    expect(out).toContain('Sign in with ChatGPT');
+    expect(out).not.toContain('data-action="oauth-start"');
+    expect(out).not.toContain('Preparing sign-in...');
+
+    /* The copy-link fallback and the paste/Connect path stay right below. */
+    expect(out).toContain('data-action="copy-oauth-link"');
+    expect(out).toContain('Copy sign-in link');
+    expect(out).toContain('data-form="oauth"');
+    expect(out).toMatch(/>\s*Connect\s*</);
+    expect(out).toContain('data-action="open-mac-sync">Or sync from Mac<');
+  });
+
+  it('shows a disabled placeholder while loading and a retry after a failed pre-fetch', () => {
+    const loading = str(renderOAuth(oauthFor('claude')));
+    expect(loading).toContain('Preparing sign-in...');
+    expect(loading).toContain('data-action="oauth-start"');
+    expect(loading).toMatch(/data-action="oauth-start"\s+disabled aria-busy="true"/);
+    expect(loading).not.toContain('Copy sign-in link');
+
+    const failed = str(renderOAuth({ ...oauthFor('claude'), authorizeError: 'Could not start sign-in.' }));
+    expect(failed).toContain('Retry sign-in');
+    expect(failed).toContain('Could not start sign-in.');
+    expect(failed).not.toMatch(/data-action="oauth-start"\s+disabled/);
+  });
+
+  it('labels the OpenAI key field as an Admin key and warns off project keys', () => {
+    const out = str(renderTemplateForm(templateFormFor('openai')));
+    expect(out).toContain('Admin Key (sk-admin-...)');
+    expect(out).toContain('sk-proj-');
   });
 
   it('gives Grok Plan one token field and the Mac fallback', () => {
@@ -847,6 +919,16 @@ describe('UI source hygiene', () => {
     expect(css).toContain('#255429');
   });
 
+  it('shows the focus ring on :focus-visible only, never on a touch tap', () => {
+    const css = readFileSync('app/src/ui/styles.css', 'utf8');
+    /* The keyboard ring lives on :focus-visible… */
+    expect(css).toMatch(/:focus-visible\s*\{[^}]*outline:\s*3px solid var\(--accent\)/);
+    /* …and a focused-but-not-visible card paints no inner ring on iOS. */
+    expect(css).toMatch(/\.provider-hit:focus:not\(:focus-visible\)\s*\{[^}]*outline:\s*none/);
+    /* No bare `:focus {` rule that iOS would match on every tap. */
+    expect(css).not.toMatch(/(^|\n)\s*:focus\s*\{/);
+  });
+
   it('animates the sheet with the iOS curve and honors reduced motion', () => {
     const css = readFileSync('app/src/ui/styles.css', 'utf8');
     expect(css).toContain('cubic-bezier(0.32, 0.72, 0, 1)');
@@ -921,6 +1003,7 @@ describe('app shell state machine (SM-A)', () => {
     expect(state.screen.template.id).toBe('codex');
     expect(state.screen.signIn.input).toBe('');
     expect(state.screen.signIn.started).toBe(false);
+    expect(state.screen.signIn.authorizeUrl).toBeNull();
 
     const grok = reduceState(dash, { type: 'PICK_TEMPLATE', id: 'grok', workerUrl: 'https://box.example.com/api' });
     expect(grok.screen.kind).toBe('grok-token');
@@ -1388,11 +1471,23 @@ describe('Add account sheet taps (parsed DOM + routing)', () => {
       if (screen.kind !== 'oauth') throw new Error(`expected oauth for ${id}`);
 
       const sheet = str(renderSheetFrame({ title: screen.template.title }, renderOAuth(screen.signIn)));
-      expect(sheet).toContain('data-action="oauth-start"');
-      expect(sheet).toContain(label);
+      expect(sheet).toContain('Preparing sign-in...');
       expect(sheet).toContain('data-form="oauth"');
       expect(sheet).toContain(pasteLabel(screen.template.id));
       expect((sheet.match(/<input/g) ?? []).length).toBe(1);
+
+      /* Once the URL arrives the control is a real anchor, which iOS cannot block. */
+      const ready = str(
+        renderSheetFrame(
+          { title: screen.template.title },
+          renderOAuth({ ...screen.signIn, authorizeUrl: `https://auth.example.com/${id}?a=1` }),
+        ),
+      );
+      expect(ready).toContain('href="https://auth.example.com/' + id + '?a=1"');
+      expect(ready).toContain('target="_blank"');
+      expect(ready).toContain('rel="noopener noreferrer"');
+      expect(ready).toContain(label);
+      expect(ready).not.toContain('data-action="oauth-start"');
     }
   });
 
@@ -1453,6 +1548,147 @@ describe('Add account sheet taps (parsed DOM + routing)', () => {
   });
 });
 
+/* ---------- data-action audit: every rendered action has a live handler ---------- */
+
+describe('data-action audit', () => {
+  /** Every screen the shell can render, with enough payload to arm each control. */
+  const screens = (): Array<[string, string]> => [
+    ['gate', str(renderGate(null))],
+    ['gate error', str(renderGate('Session expired'))],
+    ['templates', str(renderTemplatesScreen())],
+    ['dashboard', str(renderProviderList([snapshot({ provider_id: 'refuseless', details_json: '{"spent":1}' })], new Set(['refuseless'])))],
+    ['topbar', str(renderTopbar({ theme: 'dark', view: 'dashboard', refreshing: false }))],
+    [
+      'settings',
+      str(
+        renderSettings({
+          ...defaultSettingsState(),
+          entries: [entry()],
+          tokens: [
+            { id: 'dev-1', name: 'Mac', last_seen_at: null, created_at: '2025-11-29T12:00:00.000Z' },
+          ],
+        }),
+      ),
+    ],
+    ['secret dialog', str(renderSecretDialog('tok_live', false))],
+    ...TEMPLATES.filter((t) => t.group === 'api').map(
+      (t): [string, string] => [`form:${t.id}`, str(renderTemplateForm(templateFormFor(t.id)))],
+    ),
+    ['grok token', str(renderGrokToken(grokTokenFor('grok')))],
+    [
+      'connect mac',
+      str(renderConnectMac({ ...connectMacFor('codex', 'https://box.example.com/api'), token: 'tok_mac' })),
+    ],
+    [
+      'oauth ready',
+      str(renderOAuth({ ...oauthFor('codex'), authorizeUrl: 'https://auth.openai.com/oauth/authorize?x=1' })),
+    ],
+    ['oauth failed', str(renderOAuth({ ...oauthFor('claude'), authorizeError: 'Could not start sign-in.' }))],
+    [
+      'error screen',
+      str(
+        html`<main class="gate" id="main">
+          <button type="button" data-action="reload">Try again</button>
+        </main>`,
+      ),
+    ],
+  ];
+
+  const actionsIn = (markup: string): string[] =>
+    [...markup.matchAll(/data-action="([^"]+)"/g)].map((match) => match[1]!);
+
+  const formsIn = (markup: string): string[] =>
+    [...markup.matchAll(/data-form="([^"]+)"/g)].map((match) => match[1]!);
+
+  it('renders a control (action or form) on every screen', () => {
+    for (const [name, markup] of screens()) {
+      /* The gate signs in with an anchor (a native link iOS never blocks). */
+      if (name.startsWith('gate')) expect(markup, name).toContain(`href="/api/auth/github"`);
+      else expect(actionsIn(markup).length + formsIn(markup).length, name).toBeGreaterThan(0);
+    }
+  });
+
+  it('binds every rendered form kind to a live submit handler', () => {
+    const main = readFileSync('app/src/main.ts', 'utf8');
+    const kinds = new Set<string>();
+    for (const [, markup] of screens()) for (const kind of formsIn(markup)) kinds.add(kind);
+    expect([...kinds].sort()).toEqual(['grok', 'oauth', 'template']);
+    for (const kind of kinds) {
+      expect(main, kind).toContain(`kind === '${kind}'`);
+    }
+  });
+
+  it('hands every rendered action to a live handler', () => {
+    const seen = new Set<string>();
+    for (const [name, markup] of screens()) {
+      for (const action of actionsIn(markup)) {
+        seen.add(action);
+        const target = parseDom(`<div><button data-action="${action}"></button></div>`).findAll(
+          (element) => element.tag === 'button',
+        )[0]!;
+        /* A handler with the required data is a live route, not a dead attribute. */
+        if (action === 'pick-template') target.attrs.set('data-id', 'codex');
+        if (action === 'toggle-details') target.attrs.set('data-provider', 'refuseless');
+        if (['edit-entry', 'delete-entry', 'revoke-token'].includes(action)) target.attrs.set('data-id', 'x');
+        if (['copy-mac-code', 'copy-endpoint', 'copy-token'].includes(action)) target.attrs.set('data-token', 't');
+        if (action === 'copy-oauth-link') target.attrs.set('data-url', 'https://auth.example.com/x');
+        const events: AppEvent[] = [];
+        expect(handleClick(target, recorder(events)), `${name}: ${action}`).toBe(true);
+      }
+    }
+    /* The audit covers the whole router, not a lucky subset. */
+    expect([...seen].sort()).toEqual(
+      [
+        'add-entry',
+        'close-secret',
+        'close-sheet',
+        'copy-endpoint',
+        'copy-mac-code',
+        'copy-oauth-link',
+        'copy-token',
+        'delete-entry',
+        'edit-entry',
+        'generate-mac-code',
+        'logout',
+        'new-code',
+        'oauth-start',
+        'open-mac-sync',
+        'pick-template',
+        'refresh',
+        'reload',
+        'revoke-token',
+        'toggle-details',
+        'toggle-theme',
+        'toggle-view',
+      ].sort(),
+    );
+  });
+
+  it('routes the sign-in retry button and the copy-link fallback', () => {
+    const failed = parseDom(
+      `<div>${str(renderOAuth({ ...oauthFor('codex'), authorizeError: 'Could not start sign-in.' }))}</div>`,
+    );
+    const retry = failed
+      .findAll((element) => element.attrs.get('data-action') === 'oauth-start')
+      .find((element) => !element.attrs.has('disabled'))!;
+    const retryEvents: AppEvent[] = [];
+    expect(handleClick(retry, recorder(retryEvents))).toBe(true);
+    expect(retryEvents).toEqual([{ type: 'APP_ERROR', message: 'oauth-start' }]);
+
+    const ready = parseDom(
+      `<div>${str(renderOAuth({ ...oauthFor('claude'), authorizeUrl: 'https://claude.ai/oauth/authorize?y=2' }))}</div>`,
+    );
+    const copy = ready
+      .findAll((element) => element.attrs.get('data-action') === 'copy-oauth-link')
+      .find((element) => element.dataset.url === 'https://claude.ai/oauth/authorize?y=2')!;
+    const copyEvents: AppEvent[] = [];
+    expect(handleClick(copy, recorder(copyEvents))).toBe(true);
+    expect(copyEvents).toEqual([
+      { type: 'APP_ERROR', message: 'copy-oauth-link:https://claude.ai/oauth/authorize?y=2' },
+    ]);
+  });
+});
+
 /** Every handler records, so a wrong route shows up as an unexpected event. */
 function recorder(events: AppEvent[]): ClickHandlers {
   const note = (message: string): void => {
@@ -1467,6 +1703,7 @@ function recorder(events: AppEvent[]): ClickHandlers {
     addEntry: () => note('add-entry'),
     pickTemplate: (id) => events.push({ type: 'PICK_TEMPLATE', id, workerUrl: 'https://box.example.com/api' }),
     oauthStart: () => note('oauth-start'),
+    copyOauthLink: (url) => note(`copy-oauth-link:${url}`),
     openMacSync: () => note('open-mac-sync'),
     closeSheet: () => events.push({ type: 'CLOSE_FLOW' }),
     generateMacCode: () => note('generate-mac-code'),

@@ -19,6 +19,7 @@ export interface ClickHandlers {
   addEntry(): void;
   pickTemplate(id: TemplateId): void;
   oauthStart(): void;
+  copyOauthLink(url: string): void;
   openMacSync(): void;
   closeSheet(): void;
   generateMacCode(): void;
@@ -77,6 +78,12 @@ export function handleClick(target: ActionTarget | null, handlers: ClickHandlers
     case 'oauth-start':
       handlers.oauthStart();
       return true;
+    case 'copy-oauth-link': {
+      const url = element.dataset.url;
+      if (!url) return false;
+      handlers.copyOauthLink(url);
+      return true;
+    }
     case 'open-mac-sync':
       handlers.openMacSync();
       return true;

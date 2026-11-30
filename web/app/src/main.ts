@@ -374,6 +374,11 @@ function workerUrl(): string {
 
 function startTemplate(id: TemplateId): void {
   dispatch({ type: 'PICK_TEMPLATE', id, workerUrl: workerUrl() });
+  /* The OAuth sheet must already hold its link before the user taps, see prefetchAuthorize(). */
+  if (state.screen.kind === 'oauth') {
+    void prefetchAuthorize();
+    return;
+  }
   focusFirstField();
 }
 
@@ -526,34 +531,55 @@ async function revokeToken(id: string): Promise<void> {
 
 /* ---------- direct mobile sign-in ---------- */
 
-/** Step 1: get an authorize URL and hand the phone to the provider. */
-async function startOAuth(): Promise<void> {
+/**
+ * Pre-fetch the authorize URL the moment the OAuth sheet opens.
+ *
+ * iOS Safari cancels any `window.open()` issued after an `await`, so the sheet
+ * cannot open the provider at tap time. Fetching up front lets the sheet render
+ * the sign-in control as a native `<a href target="_blank">`, which no popup
+ * blocker touches.
+ */
+async function prefetchAuthorize(): Promise<void> {
   if (state.screen.kind !== 'oauth') return;
   const screen = state.screen;
-  if (screen.signIn.busy) return;
-  dispatch({ type: 'SET_OAUTH', signIn: { ...screen.signIn, busy: true, error: null } });
+  if (screen.signIn.authorizeUrl) return;
+  const providerId = screen.template.providerId;
+  dispatch({
+    type: 'SET_OAUTH',
+    signIn: { ...screen.signIn, busy: true, authorizeError: null, error: null },
+  });
   try {
-    const { authorize_url } = await api.oauth.start(screen.template.providerId);
+    const { authorize_url } = await api.oauth.start(providerId);
+    if (state.screen.kind !== 'oauth' || state.screen.template.providerId !== providerId) return;
     dispatch({
       type: 'SET_OAUTH',
-      signIn: { ...screen.signIn, busy: false, started: true, error: null },
+      signIn: { ...state.screen.signIn, authorizeUrl: authorize_url, busy: false, started: true, authorizeError: null },
     });
-    window.open(authorize_url, '_blank', 'noopener');
-    announce('Sign in, then paste the result here.');
   } catch (error) {
     if (isUnauthorized(error)) {
       dispatch({ type: 'UNAUTH_401' });
       return;
     }
+    if (state.screen.kind !== 'oauth' || state.screen.template.providerId !== providerId) return;
     dispatch({
       type: 'SET_OAUTH',
       signIn: {
-        ...screen.signIn,
+        ...state.screen.signIn,
         busy: false,
-        error: error instanceof ApiError ? error.message : 'Could not start sign-in.',
+        authorizeError: error instanceof ApiError ? error.message : 'Could not start sign-in.',
       },
     });
   }
+}
+
+/** The retry button on a failed pre-fetch: drop the error and fetch again. */
+function retryAuthorize(): void {
+  void prefetchAuthorize();
+}
+
+async function copyAuthorizeLink(url: string): Promise<void> {
+  const copied = await writeClipboard(url);
+  announce(copied ? 'Sign-in link copied.' : 'Select and copy the link manually.');
 }
 
 /** Step 2: exchange the pasted callback URL or code, then show the live card. */
@@ -749,7 +775,8 @@ const clickHandlers: ClickHandlers = {
   toggleDetails: (providerId) => toggleDetails(providerId),
   addEntry: openTemplates,
   pickTemplate: (id) => startTemplate(id),
-  oauthStart: () => void startOAuth(),
+  oauthStart: () => retryAuthorize(),
+  copyOauthLink: (url) => void copyAuthorizeLink(url),
   openMacSync: () => dispatch({ type: 'OPEN_MAC_SYNC', workerUrl: workerUrl() }),
   closeSheet: () => dispatch({ type: 'CLOSE_FLOW' }),
   generateMacCode: () => void generateMacCode(),
