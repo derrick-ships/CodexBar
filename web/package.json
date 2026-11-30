@@ -1,0 +1,22 @@
+{
+  "name": "codexbar-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --config app/vite.config.ts",
+    "build": "npm run icons && vite build --config app/vite.config.ts",
+    "preview": "vite preview --config app/vite.config.ts",
+    "icons": "node app/scripts/generate-icons.mjs",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p app/tsconfig.json",
+    "test": "vitest run",
+    "deploy": "npm run build && wrangler deploy"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261127.1",
+    "miniflare": "^4.20251129.0",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8",
+    "vitest": "^3.2.4",
+    "wrangler": "^4.50.0"
+  }
+}
