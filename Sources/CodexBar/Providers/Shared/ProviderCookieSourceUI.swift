@@ -1,6 +1,38 @@
 import CodexBarCore
 
 enum ProviderCookieSourceUI {
+    /// Action that opens the in-app WKWebView login for a cookie-capable provider.
+    ///
+    /// Available for providers in `WebLoginProviderCatalog`; the resulting session is written
+    /// to the manual cookie slot so it outranks browser scraping.
+    @MainActor
+    static func webLoginAction(
+        provider: UsageProvider,
+        context: ProviderSettingsContext) -> ProviderSettingsActionDescriptor
+    {
+        ProviderSettingsActionDescriptor(
+            id: "\(provider.rawValue)-web-login",
+            title: "Sign in in App",
+            style: .bordered,
+            isVisible: { WebLoginProviderCatalog.resolvedEntry(for: provider) != nil },
+            perform: {
+                WebLoginPresenter.shared.present(
+                    provider: provider,
+                    settings: context.settings,
+                    store: context.store)
+            })
+    }
+
+    /// Trailing action pair for a cookie-source picker: in-app sign-in when supported.
+    @MainActor
+    static func webLoginTrailingActions(
+        provider: UsageProvider,
+        context: ProviderSettingsContext) -> [ProviderSettingsActionDescriptor]
+    {
+        guard WebLoginProviderCatalog.resolvedEntry(for: provider) != nil else { return [] }
+        return [self.webLoginAction(provider: provider, context: context)]
+    }
+
     struct Subtitles {
         let auto: String
         let manual: String

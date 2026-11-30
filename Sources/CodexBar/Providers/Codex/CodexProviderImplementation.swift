@@ -192,7 +192,9 @@ struct CodexProviderImplementation: ProviderImplementation {
                 onChange: nil,
                 trailingText: {
                     ProviderCookieSourceUI.cachedTrailingText(provider: .codex)
-                }),
+                },
+                trailingActions: ProviderCookieSourceUI.webLoginTrailingActions(
+                    provider: .codex, context: context)),
         ]
     }
 

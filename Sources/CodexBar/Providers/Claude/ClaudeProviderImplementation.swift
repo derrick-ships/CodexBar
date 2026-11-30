@@ -295,7 +295,9 @@ struct ClaudeProviderImplementation: ProviderImplementation {
                         return L("Claude desktop app")
                     }
                     return ProviderCookieSourceUI.cachedTrailingText(provider: .claude)
-                }),
+                },
+                trailingActions: ProviderCookieSourceUI.webLoginTrailingActions(
+                    provider: .claude, context: context)),
         ]
     }
 
