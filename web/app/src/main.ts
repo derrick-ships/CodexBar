@@ -9,7 +9,7 @@ import {
   writeDashboardCache,
   writeTheme,
 } from './lib/cache';
-import type { CreatedDeviceToken, DashboardResponse, Theme } from './lib/types';
+import type { CreatedDeviceToken, DashboardResponse, Theme, VaultEntry } from './lib/types';
 import { renderTopbar } from './ui/components/topbar';
 import { renderGate } from './ui/components/gate';
 import { renderProviderList } from './ui/components/provider-card';
@@ -17,18 +17,23 @@ import { renderSummary } from './ui/components/summary';
 import { defaultSettingsState, renderSettings, type SettingsState } from './ui/components/settings';
 import { renderSecretDialog } from './ui/components/secrets-dialog';
 import {
+  connectMacFor,
   parseTemplateForm,
+  renderConnectMac,
+  renderEmptyDashboard,
   renderTemplateForm,
-  renderTemplateGrid,
+  TEMPLATES,
   templateById,
   templateFormFor,
+  templateRoute,
+  type ConnectMacState,
   type TemplateFormState,
   type TemplateId,
 } from './ui/components/templates';
 
 const POLL_INTERVAL_MS = 30_000;
 
-type View = 'dashboard' | 'settings' | 'templates' | 'template-form';
+type View = 'dashboard' | 'settings' | 'template-form' | 'connect-mac';
 type Phase = 'gate' | 'ready' | 'error';
 
 interface AppState {
@@ -42,6 +47,7 @@ interface AppState {
   openDetails: Set<string>;
   settings: SettingsState;
   template: TemplateFormState | null;
+  connect: ConnectMacState | null;
   editingId: string | null;
   secret: { token: string; copied: boolean } | null;
   offline: boolean;
@@ -76,10 +82,12 @@ const state: AppState = {
   openDetails: new Set(),
   settings: defaultSettingsState(),
   template: null,
+  connect: null,
   editingId: null,
   secret: null,
   offline: typeof navigator !== 'undefined' ? !navigator.onLine : false,
 };
+
 
 let pollTimer: number | undefined;
 let settingsLoaded = false;
@@ -91,7 +99,18 @@ document.documentElement.dataset.theme = state.theme;
 function renderDashboard(): Html {
   const data = state.dashboard;
   if (!data) {
-    return html`<main id="main"><div class="card empty"><p>No data yet.</p></div></main>`;
+    return html`<main id="main" class="stack empty-deck">${renderEmptyDashboard()}</main>`;
+  }
+  /* Zero providers: put the live template grid in the thumb zone. */
+  if (data.snapshots.length === 0) {
+    return html`
+      <main id="main" class="stack empty-deck">
+        ${state.dashboardError
+          ? html`<p class="form-error" role="alert">${escapeHtml(state.dashboardError)}</p>`
+          : null}
+        ${renderEmptyDashboard()}
+      </main>
+    `;
   }
   return html`
     <main id="main" class="stack">
@@ -106,13 +125,8 @@ function renderDashboard(): Html {
 
 function renderBody(): Html {
   if (state.view === 'settings') return renderSettings(state.settings);
-  if (state.view === 'templates') {
-    return html`
-      <main class="sheet" id="main">
-        <h2 class="sheet-title">Add Provider</h2>
-        ${renderTemplateGrid()}
-      </main>
-    `;
+  if (state.view === 'connect-mac' && state.connect) {
+    return html`<main class="sheet" id="main">${renderConnectMac(state.connect)}</main>`;
   }
   if (state.view === 'template-form' && state.template) {
     return html`<main class="sheet" id="main">${renderTemplateForm(state.template)}</main>`;
@@ -296,43 +310,72 @@ async function reloadSettings(): Promise<void> {
   await ensureSettingsLoaded();
 }
 
+/** Cancel a flow: back to the start, where the template grid lives. */
+function cancelFlow(): void {
+  state.view = 'dashboard';
+  state.template = null;
+  state.connect = null;
+  state.editingId = null;
+  render();
+}
+
 function openSettings(): void {
   state.view = 'settings';
   state.template = null;
+  state.connect = null;
   render();
   void ensureSettingsLoaded();
 }
 
-function closeToDashboard(): void {
+/**
+ * The top-bar + is a shortcut, not the only door: with no providers the
+ * template grid is already on screen, so this just re-centers it.
+ */
+function openTemplates(): void {
   state.view = 'dashboard';
   state.template = null;
-  render();
-}
-
-function openTemplates(): void {
-  state.view = 'templates';
-  state.template = null;
+  state.connect = null;
   state.editingId = null;
   render();
+  const deck = document.querySelector<HTMLElement>('.thumb-deck .template-card');
+  deck?.focus({ preventScroll: true });
+}
+
+function workerUrl(): string {
+  if (typeof location === 'undefined') return '';
+  return `${location.origin}/api`;
 }
 
 function startTemplate(id: TemplateId): void {
+  const route = templateRoute(id);
   state.editingId = null;
-  state.template = templateFormFor(id, false);
+  state.connect = null;
+  state.template = null;
+  if (route.view === 'connect-mac') {
+    state.connect = connectMacFor(route.templateId, workerUrl());
+    state.view = 'connect-mac';
+    render();
+    focusFirstField();
+    return;
+  }
+  state.template = route.form;
   state.view = 'template-form';
   render();
   focusFirstField();
 }
 
+/** Template id for an existing vault entry, matched by provider first. */
+function templateIdForEntry(entry: VaultEntry): TemplateId {
+  if (entry.kind === 'custom_endpoint') return 'custom';
+  if (entry.kind === 'openai_budget') return 'openai';
+  const match = TEMPLATES.find((template) => template.providerId === entry.provider_id && template.group === 'api');
+  return match ? match.id : 'refuseless';
+}
+
 function startEditEntry(id: string): void {
   const entry = state.settings.entries.find((item) => item.id === id);
   if (!entry) return;
-  const mapping: Record<string, TemplateId> = {
-    openai_budget: 'openai',
-    api_key: entry.provider_id === 'openrouter' ? 'openrouter' : entry.provider_id === 'deepseek' ? 'deepseek' : 'refuseless',
-    custom_endpoint: 'custom',
-  };
-  const form = templateFormFor(mapping[entry.kind] ?? 'custom', true);
+  const form = templateFormFor(templateIdForEntry(entry), true);
   if (entry.kind === 'openai_budget') {
     if (entry.monthlyBudgetUSD !== undefined) form.budget = String(entry.monthlyBudgetUSD);
     if (entry.resetDayOfMonth !== undefined) form.resetDay = String(entry.resetDayOfMonth);
@@ -471,6 +514,51 @@ async function revokeToken(id: string): Promise<void> {
   await reloadSettings();
 }
 
+async function generateMacCode(): Promise<void> {
+  const connect = state.connect;
+  if (!connect || connect.busy) return;
+  state.connect = { ...connect, busy: true, error: null };
+  render();
+  const name = `Mac ${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
+  try {
+    const created = await api.tokens.create(name);
+    state.connect = { ...connect, busy: false, token: created.token, copied: false };
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      showGate(null);
+      return;
+    }
+    state.connect = {
+      ...connect,
+      busy: false,
+      error: error instanceof ApiError ? error.message : 'Could not create code.',
+    };
+  }
+  settingsLoaded = false;
+  render();
+}
+
+async function copyMacCode(token: string): Promise<void> {
+  const copied = await writeClipboard(token);
+  if (state.connect) state.connect = { ...state.connect, copied };
+  render();
+  announce(copied ? 'Copied.' : 'Select and copy the code manually.');
+}
+
+async function copyEndpoint(url: string): Promise<void> {
+  const copied = await writeClipboard(url);
+  announce(copied ? 'Copied.' : 'Select and copy the URL manually.');
+}
+
+async function writeClipboard(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function copyToken(token: string): Promise<void> {
   let copied = false;
   try {
@@ -536,7 +624,7 @@ document.addEventListener('click', (event) => {
       toggleTheme();
       break;
     case 'toggle-view':
-      if (state.view === 'settings') closeToDashboard();
+      if (state.view === 'settings') cancelFlow();
       else openSettings();
       break;
     case 'refresh':
@@ -554,11 +642,17 @@ document.addEventListener('click', (event) => {
     case 'pick-template':
       if (target.dataset.id) startTemplate(target.dataset.id as TemplateId);
       break;
+    case 'generate-mac-code':
+      void generateMacCode();
+      break;
+    case 'copy-mac-code':
+      if (target.dataset.token) void copyMacCode(target.dataset.token);
+      break;
+    case 'copy-endpoint':
+      if (target.dataset.token) void copyEndpoint(target.dataset.token);
+      break;
     case 'close-template':
-      state.template = null;
-      state.editingId = null;
-      state.view = 'templates';
-      render();
+      cancelFlow();
       break;
     case 'edit-entry':
       if (target.dataset.id) startEditEntry(target.dataset.id);

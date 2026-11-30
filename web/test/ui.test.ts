@@ -8,12 +8,19 @@ import { renderGate } from '../app/src/ui/components/gate';
 import { renderSummary } from '../app/src/ui/components/summary';
 import { defaultSettingsState, renderSettings } from '../app/src/ui/components/settings';
 import {
+  API_TEMPLATES,
+  PLAN_TEMPLATES,
   TEMPLATES,
+  connectMacFor,
   parseTemplateForm,
+  renderConnectMac,
+  renderEmptyDashboard,
   renderTemplateForm,
   renderTemplateGrid,
   templateById,
   templateFormFor,
+  templateRoute,
+  type TemplateId,
 } from '../app/src/ui/components/templates';
 import { renderTopbar } from '../app/src/ui/components/topbar';
 import { renderSecretDialog } from '../app/src/ui/components/secrets-dialog';
@@ -121,7 +128,12 @@ describe('provider branding', () => {
     expect(providerKey('openai')).toBe('openai');
     expect(providerKey('ChatGPT')).toBe('openai');
     expect(providerKey('anthropic')).toBe('claude');
-    expect(providerKey('grok')).toBe('xai');
+    expect(providerKey('claudeplatform')).toBe('claudeplatform');
+    expect(providerKey('grok')).toBe('grok');
+    expect(providerKey('xai')).toBe('grok');
+    expect(providerKey('commandcode')).toBe('commandcode');
+    expect(providerKey('opencode')).toBe('opencode');
+    expect(providerKey('opendesign')).toBe('opendesign');
     expect(providerKey('custom_endpoint')).toBe('custom');
     expect(providerKey('who-knows')).toBe('custom');
   });
@@ -129,21 +141,36 @@ describe('provider branding', () => {
   it('assigns each provider its own signature accent', () => {
     expect(brandFor('openai').accent).toBe('#10A37F');
     expect(brandFor('claude').accent).toBe('#D97757');
-    expect(brandFor('refuseless').accent).toBe('#65A30D');
+    expect(brandFor('claudeplatform').accent).toBe('#D97757');
+    expect(brandFor('refuseless').accent).toBe('#DC2626');
     expect(brandFor('openrouter').accent).toBe('#6366F1');
     expect(brandFor('deepseek').accent).toBe('#4D6BFE');
+    expect(brandFor('commandcode').accent).toBe('#0EA5E9');
+    expect(brandFor('opencode').accent).toBe('#8B5CF6');
+    expect(brandFor('opendesign').accent).toBe('#EC4899');
+    expect(brandFor('grok').accent).toBe('#F59E0B');
     expect(brandFor('cursor').accent).toBe('#0EA5E9');
-    expect(brandFor('xai').accent).toBe('#F59E0B');
     expect(brandFor('gemini').accent).toBe('#4285F4');
     expect(brandFor('custom').accent).toBe('#255429');
-    const accents = ['openai', 'claude', 'refuseless', 'openrouter', 'deepseek', 'cursor', 'xai', 'gemini', 'custom'].map(
-      (id) => brandFor(id).accent,
-    );
-    expect(new Set(accents).size).toBe(accents.length);
   });
 
   it('renders an inline svg mark for every brand', () => {
-    for (const key of ['openai', 'codex', 'claude', 'refuseless', 'openrouter', 'deepseek', 'cursor', 'xai', 'gemini', 'custom'] as const) {
+    for (const key of [
+      'openai',
+      'codex',
+      'claude',
+      'claudeplatform',
+      'refuseless',
+      'openrouter',
+      'deepseek',
+      'commandcode',
+      'opencode',
+      'opendesign',
+      'cursor',
+      'grok',
+      'gemini',
+      'custom',
+    ] as const) {
       const out = str(providerMark(key, 20));
       expect(out).toContain('<svg');
       expect(out).toContain('currentColor');
@@ -238,10 +265,11 @@ describe('provider card', () => {
     expect(detailRows(null)).toEqual([]);
   });
 
-  it('shows a single-line empty state with the add affordance', () => {
+  it('renders the interactive template grid as the empty state', () => {
     const out = str(renderProviderList([], new Set()));
-    expect(out).toContain('Tap Add');
-    expect(out).not.toContain('vault');
+    expect(out).toContain('data-action="pick-template"');
+    expect(out).toContain('class="thumb-deck"');
+    expect(out).not.toContain('Tap Add');
   });
 });
 
@@ -291,27 +319,124 @@ describe('summary and gate', () => {
 });
 
 describe('provider templates', () => {
-  it('ships the five pre-made templates with the right kinds', () => {
+  const PLAN_IDS = ['codex', 'claude', 'grok'];
+  const API_IDS = [
+    'openai',
+    'claudeplatform',
+    'refuseless',
+    'openrouter',
+    'deepseek',
+    'commandcode',
+    'opencode',
+    'opendesign',
+    'custom',
+  ];
+
+  it('ships all twelve templates split into plans and APIs', () => {
     const ids = TEMPLATES.map((template) => template.id);
-    expect(ids).toEqual(['openai', 'refuseless', 'openrouter', 'deepseek', 'custom']);
+    expect(ids).toEqual([
+      'codex',
+      'claude',
+      'grok',
+      'openai',
+      'claudeplatform',
+      'refuseless',
+      'openrouter',
+      'deepseek',
+      'commandcode',
+      'opencode',
+      'opendesign',
+      'custom',
+    ]);
+    expect(PLAN_TEMPLATES.map((template) => template.id)).toEqual(PLAN_IDS);
+    expect(API_TEMPLATES.map((template) => template.id)).toEqual(API_IDS);
+    for (const id of PLAN_IDS) expect(templateById(id)).toMatchObject({ kind: 'mac_plan', group: 'plan' });
     expect(templateById('openai')).toMatchObject({ kind: 'openai_budget', providerId: 'openai' });
-    expect(templateById('refuseless')).toMatchObject({ kind: 'api_key', providerId: 'refuseless' });
-    expect(templateById('openrouter')).toMatchObject({ kind: 'api_key', providerId: 'openrouter' });
-    expect(templateById('deepseek')).toMatchObject({ kind: 'api_key', providerId: 'deepseek' });
+    expect(templateById('claudeplatform')).toMatchObject({ kind: 'api_key', providerId: 'claudeplatform' });
     expect(templateById('custom')).toMatchObject({ kind: 'custom_endpoint' });
+  });
+
+  it('gives every template a distinct logo mark and signature accent', () => {
+    for (const template of TEMPLATES) {
+      const mark = str(providerMark(template.key, 22));
+      expect(mark).toContain('<svg class="mark"');
+      expect(mark).toContain('currentColor');
+    }
+    const marks = new Set(TEMPLATES.map((template) => str(providerMark(template.key, 22))));
+    expect(marks.size).toBe(TEMPLATES.length);
+
+    const expected: Record<string, string> = {
+      codex: '#10A37F',
+      claude: '#D97757',
+      grok: '#F59E0B',
+      openai: '#10A37F',
+      claudeplatform: '#D97757',
+      refuseless: '#DC2626',
+      openrouter: '#6366F1',
+      deepseek: '#4D6BFE',
+      commandcode: '#0EA5E9',
+      opencode: '#8B5CF6',
+      opendesign: '#EC4899',
+      custom: '#255429',
+    };
+    for (const template of TEMPLATES) expect(brandFor(template.providerId).accent).toBe(expected[template.id]);
+  });
+
+  it('renders the empty dashboard as the thumb-zone template grid', () => {
+    const out = str(renderEmptyDashboard());
+    expect(out).toContain('class="thumb-deck"');
+    expect(out).toContain('data-action="pick-template"');
+    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(12);
+    expect(out).toContain('Plans');
+    expect(out).toContain('APIs');
+    expect(out).not.toContain('Tap Add');
   });
 
   it('renders the template grid with real logos and accent tints', () => {
     const out = str(renderTemplateGrid());
-    expect(out).toContain('OpenAI Credits');
-    expect(out).toContain('Refuseless');
-    expect(out).toContain('OpenRouter');
-    expect(out).toContain('DeepSeek');
-    expect(out).toContain('Custom');
-    expect(out).toContain('data-action="pick-template"');
-    expect(out).toContain('style="--accent:#10A37F"');
-    expect(out).toContain('style="--accent:#6366F1"');
+    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(12);
+    expect(out).toContain('data-group="plan"');
+    expect(out).toContain('data-group="api"');
+    expect(out).toContain('ChatGPT Plan');
+    expect(out).toContain('OpenAI API');
+    expect(out).toContain('Claude Platform');
+    expect(out).toContain('Command Code');
+    expect(out).toContain('OpenCode');
+    expect(out).toContain('Open Design');
+    expect(out).toContain('style="--accent:#DC2626"');
+    expect(out).toContain('style="--accent:#EC4899"');
     expect(out).toContain('<svg class="mark"');
+  });
+
+  it('routes a plan tap to the one-tap Connect Mac sheet', () => {
+    for (const id of PLAN_IDS as ['codex', 'claude', 'grok']) {
+      const route = templateRoute(id);
+      expect(route.view).toBe('connect-mac');
+      if (route.view === 'connect-mac') expect(route.templateId).toBe(id);
+    }
+    const out = str(renderConnectMac(connectMacFor('codex', 'https://box.example.com/api')));
+    expect(out).toContain('Generate Mac Code');
+    expect(out).toContain('data-action="generate-mac-code"');
+    expect(out).toContain('https://box.example.com/api');
+    expect(out).toContain('data-action="copy-endpoint"');
+    expect((out.match(/<input/g) ?? []).length).toBe(0);
+  });
+
+  it('shows the code and copy control once a Mac code exists', () => {
+    const out = str(renderConnectMac({ ...connectMacFor('claude', 'https://box.example.com/api'), token: 'tok_mac' }));
+    expect(out).toContain('tok_mac');
+    expect(out).toContain('data-action="copy-mac-code"');
+  });
+
+  it('routes an API tap to a one-field key form', () => {
+    for (const id of API_IDS as TemplateId[]) {
+      expect(templateRoute(id).view).toBe('template-form');
+    }
+    for (const id of ['claudeplatform', 'refuseless', 'openrouter', 'deepseek', 'commandcode', 'opencode', 'opendesign'] as const) {
+      const out = str(renderTemplateForm(templateFormFor(id)));
+      expect((out.match(/<input/g) ?? []).length).toBe(1);
+      expect(out).toContain('API Key');
+    }
   });
 
   it('pre-fills the OpenAI template with $100 and day 1', () => {
@@ -323,14 +448,6 @@ describe('provider templates', () => {
     expect(out).toContain('value="100"');
     expect(out).toContain('value="1"');
     expect(out).toContain('aria-required="true"');
-  });
-
-  it('reduces api key templates to a single input', () => {
-    for (const id of ['refuseless', 'openrouter', 'deepseek'] as const) {
-      const out = str(renderTemplateForm(templateFormFor(id)));
-      expect((out.match(/<input/g) ?? []).length).toBe(1);
-      expect(out).toContain('API Key');
-    }
   });
 
   it('keeps custom endpoint fields under Advanced', () => {

@@ -156,6 +156,208 @@ describe('native deepseek template', () => {
   });
 });
 
+describe('native claudeplatform template', () => {
+  it('reads prepaid credits in minor units and the optional month spend', async () => {
+    await seedVault('claudeplatform','claudeplatform','api_key',{secret:'sessionKey=abc'});
+    const spy=providerFetch({
+      '/current_spend':()=>Response.json({amount:1250}),
+      '/prepaid/credits':()=>Response.json({amount:7665,currency:'USD',balance:{credits:{exponent:2}}}),
+      '/api/organizations':()=>Response.json([{uuid:'org-1',name:'Acme',capabilities:['api']}]),
+    });
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('claudeplatform');
+    expect(row.status).toBe('ok');
+    expect(row.remaining_usd).toBe(76.65);
+    expect(row.primary_label).toBe('Prepaid credits');
+    expect(JSON.parse(row.details_json)).toMatchObject({currency:'USD',spent:12.5,organization:'Acme'});
+    const headers=(spy.mock.calls.find(c=>String(c[0]).includes('/api/organizations'))?.[1] as RequestInit).headers as Record<string,string>;
+    expect(headers.Cookie).toBe('sessionKey=abc');
+    vi.unstubAllGlobals();
+  });
+  it('converts spend against a configured monthly budget', async () => {
+    await seedVault('claudeplatform','claudeplatform','api_key',{secret:'sessionKey=abc',monthlyBudgetUSD:200,resetDayOfMonth:15});
+    vi.stubGlobal('fetch', providerFetch({
+      '/current_spend':()=>Response.json({amount:5000}),
+      '/prepaid/credits':()=>Response.json({amount:0,currency:'USD'}),
+      '/api/organizations':()=>Response.json([{uuid:'org-1',capabilities:['api']}]),
+    }));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('claudeplatform');
+    expect(row.status).toBe('ok');
+    expect(row.limit_usd).toBe(200);
+    expect(row.remaining_usd).toBe(150);
+    expect(row.remaining_percent).toBe(75);
+    expect(row.reset_at).toBe('2025-03-15T00:00:00.000Z');
+    vi.unstubAllGlobals();
+  });
+  it('errors when no organization carries Console API billing', async () => {
+    await seedVault('claudeplatform','claudeplatform','api_key',{secret:'sessionKey=abc'});
+    vi.stubGlobal('fetch', providerFetch({'/api/organizations':()=>Response.json([{uuid:'chat-1',capabilities:['chat']}])}));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('claudeplatform');
+    expect(row.status).toBe('error');
+    expect(JSON.parse(row.details_json).error).toMatch(/Claude/);
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('native commandcode template', () => {
+  it('maps the monthly grant and rolling windows from an API key', async () => {
+    await seedVault('commandcode','commandcode','api_key',{secret:'cc-key'});
+    const spy=providerFetch({
+      '/billing/credits':()=>Response.json({credits:{monthlyCredits:8.5,purchasedCredits:2,monthlyCreditsGranted:20},windowLimits:{fiveHour:{cap:3,used:0.75,resetAt:1780000000000},weekly:{cap:15,used:1.5,resetAt:1780100000000}}}),
+      '/billing/subscriptions':()=>Response.json({success:true,data:{planId:'individual-go',status:'active',currentPeriodEnd:'2025-04-01T00:00:00Z'}}),
+    });
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('commandcode');
+    expect(row.status).toBe('ok');
+    expect(row.remaining_usd).toBe(8.5);
+    expect(row.limit_usd).toBe(20);
+    expect(row.remaining_percent).toBe(42.5);
+    expect(row.reset_at).toBe('2025-04-01T00:00:00.000Z');
+    expect(row.primary_label).toBe('Go');
+    const details=JSON.parse(row.details_json);
+    expect(details.five_hour).toMatchObject({cap:3,used:0.75,remaining:2.25});
+    expect(details.weekly.reset_at).toBe(new Date(1780100000000).toISOString());
+    const headers=(spy.mock.calls[0][1] as RequestInit).headers as Record<string,string>;
+    expect(headers.Authorization).toBe('Bearer cc-key');
+    expect(String(spy.mock.calls[0][0])).toContain('/alpha/billing/credits');
+    vi.unstubAllGlobals();
+  });
+  it('uses the web /internal routes and keeps a good reading when subscriptions fail', async () => {
+    await seedVault('commandcode','commandcode','api_key',{secret:'__Secure-commandcode_prod_.session_token=xyz'});
+    const calls:string[]=[];
+    vi.stubGlobal('fetch', vi.fn(async(input:any)=>{
+      const url=String(input); calls.push(url);
+      if(url.includes('/billing/credits')) return Response.json({credits:{monthlyCredits:4},windowLimits:{}});
+      if(url.includes('/billing/subscriptions')) return new Response('nope',{status:500});
+      return new Response('unexpected',{status:404});
+    }));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('commandcode');
+    expect(row.status).toBe('ok');
+    expect(row.remaining_usd).toBe(4);
+    expect(row.limit_usd).toBeNull();
+    expect(calls.every(u=>u.includes('/internal/'))).toBe(true);
+    vi.unstubAllGlobals();
+  });
+  it('marks error and keeps the last good credits when monthlyCredits is missing', async () => {
+    await db.prepare("INSERT INTO snapshots (provider_id,display_name,source,status,remaining_usd,limit_usd,updated_at) VALUES ('commandcode','Command Code','cloud','ok',11,30,'2025-02-01T00:00:00.000Z')").run();
+    await seedVault('commandcode','commandcode','api_key',{secret:'cc-key'});
+    vi.stubGlobal('fetch', providerFetch({'/billing/credits':()=>Response.json({credits:{purchasedCredits:0}})}));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('commandcode');
+    expect(row.status).toBe('error');
+    expect(row.remaining_usd).toBe(11);
+    expect(row.limit_usd).toBe(30);
+    expect(JSON.parse(row.details_json).error).toMatch(/monthlyCredits/);
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('native opencode template', () => {
+  it('turns Console micro-cent meters into a monthly budget', async () => {
+    await seedVault('opencode','opencode','api_key',{secret:'__Host-console_session=c'});
+    const spy=providerFetch({
+      '/console/api/orgs':()=>Response.json([{id:'wrk_ABC'}]),
+      '/console/api/go/status':()=>Response.json({access:{endsAt:'2025-04-01T00:00:00Z',meters:{fiveHour:{usedMicroCents:'250000000',limitMicroCents:'1000000000'},month:{usedMicroCents:'2500000000',limitMicroCents:'10000000000',resetsAt:'2025-04-01T00:00:00Z'}}}}),
+    });
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('opencode');
+    expect(row.status).toBe('ok');
+    expect(row.remaining_usd).toBe(75);
+    expect(row.limit_usd).toBe(100);
+    expect(row.remaining_percent).toBe(75);
+    expect(row.reset_at).toBe('2025-04-01T00:00:00.000Z');
+    const scoped=(spy.mock.calls.find(c=>String(c[0]).includes('/go/status'))?.[1] as RequestInit).headers as Record<string,string>;
+    expect(scoped['x-org-id']).toBe('wrk_ABC');
+    vi.unstubAllGlobals();
+  });
+  it('reports the prepaid balance for a pay-as-you-go workspace with no Go quota', async () => {
+    await seedVault('opencode','opencode','api_key',{secret:'__Host-console_session=c'});
+    vi.stubGlobal('fetch', providerFetch({
+      '/console/api/orgs':()=>Response.json([{id:'wrk_ABC'}]),
+      '/console/api/go/status':()=>Response.json(null),
+      '/console/api/billing/status':()=>Response.json({billingMode:'prepaid',mode:'pay-as-you-go',balanceMicroCents:'1234567890',availableMicroCents:'9876543210'}),
+      '/console/api/usage/summary':()=>Response.json({totalCostMicroCents:'500000000'}),
+    }));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('opencode');
+    expect(row.status).toBe('ok');
+    expect(row.remaining_usd).toBeCloseTo(12.3456789,8);
+    expect(row.primary_label).toBe('Prepaid balance');
+    expect(JSON.parse(row.details_json)).toMatchObject({billing_mode:'prepaid',spent_30d_usd:5});
+    vi.unstubAllGlobals();
+  });
+  it('errors when the console session is rejected, and keeps the last good balance', async () => {
+    await db.prepare("INSERT INTO snapshots (provider_id,display_name,source,status,remaining_usd,updated_at) VALUES ('opencode','OpenCode','cloud','ok',9.5,'2025-02-01T00:00:00.000Z')").run();
+    await seedVault('opencode','opencode','api_key',{secret:'__Host-console_session=expired'});
+    vi.stubGlobal('fetch', providerFetch({'/console/api/orgs':()=>new Response('private-body',{status:401})}));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('opencode');
+    expect(row.status).toBe('error');
+    expect(row.remaining_usd).toBe(9.5);
+    expect(row.details_json).not.toContain('private-body');
+    expect(JSON.parse(row.details_json).error).toMatch(/OpenCode/);
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('native opendesign template', () => {
+  it('maps the 5-hour credit window to a percentage', async () => {
+    await seedVault('opendesign','opendesign','api_key',{secret:'vela=1'});
+    const spy=providerFetch({
+      '/workspaces/current':()=>Response.json({workspaceId:'ws_1',workspaceName:'Ship',personalMembershipTier:'pro'}),
+      '/coding-plan-usage':()=>Response.json({workspaceId:'ws_1',eligible:true,tier:'pro',windows:[{durationSeconds:18000,usedCredits:30,limitCredits:120,resetsAt:'2025-03-01T17:00:00Z'},{durationSeconds:604800,usedCredits:10,limitCredits:100,resetsAt:'2025-03-05T00:00:00Z'}]}),
+    });
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('opendesign');
+    expect(row.status).toBe('ok');
+    expect(row.remaining_percent).toBe(75);
+    expect(row.reset_at).toBe('2025-03-01T17:00:00.000Z');
+    expect(JSON.parse(row.details_json)).toMatchObject({workspace_id:'ws_1',unit:'credits',tier:'pro'});
+    const scoped=(spy.mock.calls.find(c=>String(c[0]).includes('/coding-plan-usage'))?.[1] as RequestInit).headers as Record<string,string>;
+    expect(scoped['X-Vela-Workspace-Id']).toBe('ws_1');
+    vi.unstubAllGlobals();
+  });
+  it('accepts string credit counters', async () => {
+    await seedVault('opendesign','opendesign','api_key',{secret:'vela=1'});
+    vi.stubGlobal('fetch', providerFetch({
+      '/workspaces/current':()=>Response.json({workspaceId:'ws_1'}),
+      '/coding-plan-usage':()=>Response.json({workspaceId:'ws_1',eligible:true,windows:[{durationSeconds:604800,usedCredits:'25',limitCredits:'100'}]}),
+    }));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('opendesign');
+    expect(row.status).toBe('ok');
+    expect(row.remaining_percent).toBe(75);
+    expect(row.primary_label).toBe('Weekly');
+    vi.unstubAllGlobals();
+  });
+  it('errors on a malformed payload and on an ineligible workspace', async () => {
+    await seedVault('opendesign','opendesign','api_key',{secret:'vela=1'});
+    vi.stubGlobal('fetch', providerFetch({
+      '/workspaces/current':()=>Response.json({workspaceId:'ws_1'}),
+      '/coding-plan-usage':()=>Response.json({workspaceId:'ws_1',eligible:true,windows:[{durationSeconds:18000,usedCredits:5,limitCredits:0}]}),
+    }));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const bad=await snapshot('opendesign');
+    expect(bad.status).toBe('error');
+    expect(JSON.parse(bad.details_json).error).toMatch(/OpenDesign/);
+    await seedVault('opendesign2','opendesign','api_key',{secret:'vela=1'});
+    vi.stubGlobal('fetch', providerFetch({
+      '/workspaces/current':()=>Response.json({workspaceId:'ws_1'}),
+      '/coding-plan-usage':()=>Response.json({workspaceId:'ws_1',eligible:false,windows:[]}),
+    }));
+    await refresh(env, new Date('2025-03-01T12:05:00Z'));
+    expect((await snapshot('opendesign')).status).toBe('error');
+    vi.unstubAllGlobals();
+  });
+});
+
 describe('PUT /api/vault/:id?refresh=1', () => {
   it('refreshes the single entry on save and returns its snapshot', async () => {
     await seedVault('other','openrouter','api_key',{secret:'r'});

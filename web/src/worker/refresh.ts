@@ -10,6 +10,8 @@ const PRIVATE_SUFFIXES = ['.localhost','.local','.internal','.home.arpa','.lan',
 export const REQUEST_TIMEOUT_MS = 8000;
 // Native providers served by the cloud refresh runner (no custom endpoint config needed).
 export const NATIVE_API_KEY_PROVIDERS = ['refuseless','openrouter','deepseek'] as const;
+// Console providers authenticated by a session Cookie header (vault kind stays `api_key`).
+export const NATIVE_SESSION_PROVIDERS = ['claudeplatform','commandcode','opencode','opendesign'] as const;
 
 // Validates an outbound custom-endpoint URL. Blocks SSRF targets: credentials,
 // IP literals (v4/v6), localhost, private and link-local hostnames.
@@ -75,12 +77,201 @@ async function deepseekSnapshot(config:Record<string,unknown>, s:Snapshot) {
   s.details_json = JSON.stringify({is_available:available,currency:info?.currency ?? null,total_balance:balance,balance_infos:infos});
 }
 
+// --- Shared helpers for the console/session providers -----------------------
+const object = (value:unknown):Record<string,unknown>|null => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string,unknown> : null;
+const clampPercent = (used:number, limit:number) => Math.min(100, Math.max(0, 100 - (100 * used / limit)));
+// Timestamps arrive as ISO strings, epoch seconds, or epoch milliseconds.
+function isoDate(value:unknown):string|null {
+  if(typeof value === 'string') { const parsed = Date.parse(value); return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null; }
+  return epochDate(value);
+}
+function epochDate(value:unknown):string|null {
+  const n = numeric(value);
+  if(n === null || n <= 0) return null;
+  const date = new Date(n > 10_000_000_000 ? n : n * 1000);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}
+// Bounded JSON GET. Error text carries only the label and status — never the body.
+async function fetchJson(url:string, headers:Record<string,string>, label:string):Promise<unknown> {
+  const response = await fetch(url, bounded({headers}));
+  if(!response.ok) throw new Error(`${label}: ${response.status === 429 ? 'rate limited' : (response.status === 401 || response.status === 403) ? 'credentials expired or rejected' : `request failed (${response.status})`}`);
+  return response.json() as Promise<unknown>;
+}
+// Credit/usage counters may arrive as numbers or decimal strings.
+function credit(value:unknown):number|null { if(typeof value === 'string' && !/^\d+(?:\.\d+)?$/.test(value.trim())) return null; const n = numeric(typeof value === 'string' ? value.trim() : value); return n !== null && n >= 0 ? n : null; }
+const microUSD = (value:unknown):number|null => { const n = credit(value); return n === null ? null : n / 100_000_000; };
+
+// Claude Platform (platform.claude.com) Console session.
+// GET /api/organizations -> [{uuid,capabilities}] ; prepaid/credits {amount(minor),currency,balance.credits.exponent} ;
+// optional current_spend {amount(minor)}. Mirrors CodexBar's `claudeplatform` plugin.
+const CLAUDE_PLATFORM = 'https://platform.claude.com';
+async function claudePlatformSnapshot(config:Record<string,unknown>, s:Snapshot, now:Date) {
+  const headers = {Cookie:String(config.secret),Accept:'application/json'};
+  const listed = await fetchJson(`${CLAUDE_PLATFORM}/api/organizations`,headers,'Claude Platform organizations');
+  if(!Array.isArray(listed)) throw new Error('Claude Platform organizations were not a list');
+  const organizations = listed.map(object).filter((o):o is Record<string,unknown> => !!o);
+  const candidates = organizations.filter(o => Array.isArray(o.capabilities) && (o.capabilities as unknown[]).includes('api')).map(o => String(o.uuid ?? '')).filter(id => /^[A-Za-z0-9-]{1,64}$/.test(id));
+  if(candidates.length === 0) throw new Error('This Claude account has no Claude Console API organization');
+  let credits:Record<string,unknown>|null = null; let selected = '';
+  for(const candidate of candidates) {
+    const response = await fetch(`${CLAUDE_PLATFORM}/api/organizations/${candidate}/prepaid/credits`,bounded({headers}));
+    if(response.status === 403) continue; // member cannot read this org's billing; try the next
+    if(!response.ok) throw failed(response);
+    credits = object(await response.json()); selected = candidate; break;
+  }
+  if(!credits) throw new Error('Claude Console billing access was denied');
+  const currency = typeof credits.currency === 'string' && /^[A-Za-z]{3}$/.test(credits.currency) ? credits.currency.toUpperCase() : 'USD';
+  const reported = object(object(credits.balance)?.credits)?.exponent;
+  const exponent = reported === undefined || reported === null ? 2 : (typeof reported === 'number' && Number.isInteger(reported) && reported >= 0 && reported <= 4 ? reported : null);
+  if(exponent === null) throw new Error('Claude Console reported an invalid currency exponent');
+  const amount = numeric(credits.amount);
+  if(amount === null || !Number.isInteger(amount) || amount < 0) throw new Error('Claude Console prepaid credits had no numeric amount');
+  const balance = amount / 10 ** exponent;
+  // Spend is optional: a broken report must not discard an authenticated balance.
+  let spent:number|null = null;
+  try { const spend = object(await fetchJson(`${CLAUDE_PLATFORM}/api/organizations/${selected}/current_spend`,headers,'Claude Console spend')); const minor = numeric(spend?.amount); if(minor !== null && Number.isInteger(minor) && minor >= 0) spent = minor / 10 ** exponent; } catch { /* spend unavailable */ }
+  const organization = typeof organizations.find(o => String(o.uuid) === selected)?.name === 'string' ? String(organizations.find(o => String(o.uuid) === selected)?.name) : null;
+  const budget = numeric(config.monthlyBudgetUSD), resetDay = numeric(config.resetDayOfMonth);
+  if(budget !== null && budget > 0 && spent !== null) {
+    const day = Number.isInteger(resetDay) && resetDay! >= 1 && resetDay! <= 31 ? resetDay! : 1;
+    const cycle = billingCycle(day,now);
+    s.limit_usd = budget; s.remaining_usd = Math.max(0,budget - spent); s.reset_at = cycle.next.toISOString(); s.primary_label = 'Monthly budget';
+    s.details_json = JSON.stringify({organization,currency,spent,balance,exponent});
+  } else {
+    s.remaining_usd = balance; s.primary_label = 'Prepaid credits';
+    s.details_json = JSON.stringify({organization,currency,balance,spent,exponent});
+  }
+}
+
+// Command Code billing. API keys use the CLI's /alpha routes with a Bearer token; session
+// cookies use the web app's /internal routes. Mirrors CommandCodeUsageFetcher.
+const COMMAND_CODE = 'https://api.commandcode.ai';
+const COMMAND_CODE_PLANS:Record<string,{name:string;usd:number|null}> = {
+  'individual-go':{name:'Go',usd:10}, 'individual-go-v1':{name:'Go',usd:10},
+  'individual-goat':{name:'GOAT',usd:70}, 'individual-pro':{name:'Pro',usd:30},
+  'individual-pro-v1':{name:'Pro',usd:80}, 'individual-max':{name:'Max',usd:150},
+  'individual-ultra':{name:'Ultra',usd:300},
+};
+async function commandCodeSnapshot(config:Record<string,unknown>, s:Snapshot) {
+  const secret = String(config.secret);
+  const session = secret.includes('=') || secret.includes(';');
+  const prefix = session ? '/internal' : '/alpha';
+  const headers:Record<string,string> = session ? {Cookie:secret,Accept:'application/json'} : {Authorization:`Bearer ${secret}`,Accept:'application/json'};
+  const root = object(await fetchJson(`${COMMAND_CODE}${prefix}/billing/credits`,headers,'Command Code credits'));
+  const credits = object(root?.credits);
+  if(!credits) throw new Error('Command Code credits response was missing the credits object');
+  const remaining = numeric(credits.monthlyCredits);
+  if(remaining === null) throw new Error('Command Code credits response was missing monthlyCredits');
+  // Subscription is enrichment only: a slow or failing lookup must not fail the refresh.
+  let plan:{name:string;usd:number|null}|null = null; let planID:string|null = null; let periodEnd:string|null = null; let status:string|null = null;
+  try {
+    const subscription = object(await fetchJson(`${COMMAND_CODE}${prefix}/billing/subscriptions`,headers,'Command Code subscriptions'));
+    if(subscription?.success === true) {
+      const data = object(subscription.data);
+      if(data && typeof data.planId === 'string' && data.planId) { planID = data.planId; plan = COMMAND_CODE_PLANS[data.planId.toLowerCase()] ?? {name:data.planId,usd:null}; }
+      periodEnd = isoDate(data?.currentPeriodEnd); status = typeof data?.status === 'string' ? data.status : null;
+    }
+  } catch { /* enrichment unavailable */ }
+  const granted = numeric(credits.monthlyCreditsGranted) ?? plan?.usd ?? null;
+  const purchased = numeric(credits.purchasedCredits) ?? 0;
+  const limits = object(root?.windowLimits) ?? object(credits.windowLimits);
+  const window = (key:string) => {
+    const raw = object(limits?.[key]); if(!raw) return null;
+    const cap = numeric(raw.cap), used = numeric(raw.used) ?? 0;
+    if(cap === null || cap <= 0) return null;
+    return {cap,used,remaining:Math.max(0,cap-used),percent:clampPercent(Math.min(used,cap),cap),reset_at:epochDate(raw.resetAt)};
+  };
+  const fiveHour = window('fiveHour'), weekly = window('weekly');
+  s.remaining_usd = remaining;
+  s.limit_usd = granted !== null && granted > 0 ? granted : null;
+  s.reset_at = periodEnd ?? fiveHour?.reset_at ?? null;
+  if(plan) s.primary_label = plan.name;
+  s.details_json = JSON.stringify({plan:planID,status,monthly_credits_remaining:remaining,monthly_credits_granted:granted,purchased_credits:purchased,premium_monthly_credits:numeric(credits.premiumMonthlyCredits),opensource_monthly_credits:numeric(credits.opensourceMonthlyCredits),five_hour:fiveHour,weekly});
+}
+
+// OpenCode Console session: /console/api/orgs -> /console/api/go/status (subscription meters or null),
+// then /console/api/billing/status + /console/api/usage/summary for pay-as-you-go workspaces.
+const OPENCODE = 'https://opencode.ai';
+async function openCodeSnapshot(config:Record<string,unknown>, s:Snapshot) {
+  const headers = {Cookie:String(config.secret),Accept:'application/json'};
+  const listed = await fetchJson(`${OPENCODE}/console/api/orgs`,headers,'OpenCode console organizations');
+  const workspace = Array.isArray(listed) ? listed.map(object).map(o => String(o?.id ?? '')).find(id => /^(?:wrk_|org_)[A-Za-z0-9_-]+$/.test(id)) : undefined;
+  if(!workspace) throw new Error('OpenCode console workspace was not available');
+  const scoped = {...headers,'x-org-id':workspace};
+  const status = await fetchJson(`${OPENCODE}/console/api/go/status`,scoped,'OpenCode usage');
+  const access = object(object(status)?.access);
+  const meters = object(access?.meters);
+  if(meters) {
+    // Console meters are micro-cents (1e-8 USD); a meter with no cap is reported as null upstream.
+    const meter = (value:unknown) => {
+      const m = object(value); if(!m) return null;
+      const limit = microUSD(m.limitMicroCents), used = microUSD(m.usedMicroCents);
+      if(limit === null || limit <= 0) return null;
+      return {limit_usd:limit,used_usd:used,percent_remaining:used === null ? null : clampPercent(used,limit),reset_at:isoDate(m.resetsAt)};
+    };
+    const fiveHour = meter(meters.fiveHour), weekly = meter(meters.week);
+    // The month meter carries no reset timestamp, so the subscription end stands in for it.
+    const month = meter(meters.month);
+    s.reset_at = month?.reset_at ?? isoDate(access?.endsAt);
+    if(month && month.used_usd !== null) { s.remaining_usd = Math.max(0,month.limit_usd - month.used_usd); s.limit_usd = month.limit_usd; }
+    else if(fiveHour?.percent_remaining != null) s.remaining_percent = fiveHour.percent_remaining;
+    s.primary_label = '5-hour';
+    s.details_json = JSON.stringify({workspace_id:workspace,ends_at:isoDate(access?.endsAt),five_hour:fiveHour,weekly,month});
+    return;
+  }
+  // A null Go status means no subscription: confirm the workspace bills pay-as-you-go.
+  const billing = object(await fetchJson(`${OPENCODE}/console/api/billing/status`,scoped,'OpenCode billing'));
+  if(!billing) throw new Error('OpenCode billing status was not an object');
+  const billingMode = String(billing.billingMode ?? ''), mode = String(billing.mode ?? '');
+  if(!['prepaid','legacy','seat','credit'].includes(billingMode) || !['pay-as-you-go','invoiceable'].includes(mode)) throw new Error('OpenCode billing status was not recognized');
+  const balance = billingMode === 'prepaid' && mode === 'pay-as-you-go' ? microUSD(billing.balanceMicroCents) : null;
+  let spent:number|null = null;
+  try { const summary = object(await fetchJson(`${OPENCODE}/console/api/usage/summary?range=30d`,scoped,'OpenCode usage summary')); spent = microUSD(summary?.totalCostMicroCents); } catch { /* spend unavailable */ }
+  if(balance === null && spent === null) throw new Error('OpenCode prepaid balance was unavailable');
+  s.remaining_usd = balance; s.primary_label = 'Prepaid balance';
+  s.details_json = JSON.stringify({workspace_id:workspace,billing_mode:billingMode,mode,balance_usd:balance,spent_30d_usd:spent,available_usd:microUSD(billing.availableMicroCents)});
+}
+
+// OpenDesign workspace session (amr-api.open-design.ai), mirrored from the `opendesign` plugin.
+// Windows are 5-hour (18000s) and weekly (604800s) credit pools, so the snapshot is percentage-based.
+const OPEN_DESIGN = 'https://amr-api.open-design.ai';
+async function openDesignSnapshot(config:Record<string,unknown>, s:Snapshot) {
+  const headers = {Cookie:String(config.secret),Accept:'application/json'};
+  const workspace = object(await fetchJson(`${OPEN_DESIGN}/api/v1/workspaces/current`,headers,'OpenDesign workspace'));
+  const id = typeof workspace?.workspaceId === 'string' ? workspace.workspaceId : '';
+  if(!/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new Error('OpenDesign workspace id was missing');
+  const usage = object(await fetchJson(`${OPEN_DESIGN}/api/v1/workspaces/${id}/billing/coding-plan-usage`,{...headers,'X-Vela-Workspace-Id':id},'OpenDesign usage'));
+  if(!usage) throw new Error('OpenDesign usage response was not an object');
+  if(usage.workspaceId !== id || typeof usage.eligible !== 'boolean' || !Array.isArray(usage.windows)) throw new Error('OpenDesign usage response format changed');
+  if(!usage.eligible) throw new Error('OpenDesign subscription usage is unavailable for this workspace');
+  const windows = (usage.windows as unknown[]).map(object).filter((w):w is Record<string,unknown> => !!w);
+  const pick = (seconds:number) => {
+    const matches = windows.filter(w => w.durationSeconds === seconds);
+    if(matches.length === 0) return null;
+    if(matches.length !== 1) throw new Error(`OpenDesign reported duplicate ${seconds}s usage windows`);
+    const used = credit(matches[0].usedCredits), limit = credit(matches[0].limitCredits);
+    if(used === null || limit === null || limit <= 0) throw new Error(`OpenDesign ${seconds}s usage window had no numeric credits`);
+    return {used,limit,percent:clampPercent(used,limit),reset_at:isoDate(matches[0].resetsAt)};
+  };
+  const primary = pick(18000), secondary = pick(604800);
+  const lane = primary ?? secondary;
+  if(!lane) throw new Error('OpenDesign subscription usage is unavailable for this workspace');
+  s.remaining_percent = lane.percent;
+  s.reset_at = lane.reset_at;
+  s.primary_label = primary ? '5-hour' : 'Weekly';
+  s.details_json = JSON.stringify({workspace_id:id,workspace_name:typeof workspace?.workspaceName === 'string' ? workspace.workspaceName : null,tier:typeof usage.tier === 'string' ? usage.tier : (typeof workspace?.personalMembershipTier === 'string' ? workspace.personalMembershipTier : null),unit:'credits',five_hour:primary,weekly:secondary});
+}
+
 async function cloudSnapshot(env:Env, e:Entry, existing:Snapshot|null, now:Date):Promise<Snapshot> {
   const s:Snapshot={provider_id:e.provider_id,display_name:e.label,source:'cloud',status:'ok',updated_at:now.toISOString()};
   try { const config=await decrypt(env.VAULT_MASTER_KEY,e.encrypted_payload,e.iv); let response:Response;
    if(e.provider_id==='refuseless' && e.kind==='api_key') { response=await fetch('https://api.refuseless.com/v1/credits',bounded({headers:{Authorization:`Bearer ${config.secret}`}})); if(!response.ok) throw failed(response); const data=await response.json() as Record<string,unknown>; s.details_json=JSON.stringify({balance:data.balance,reserved:data.reserved,key_spent:data.key_spent}); const available=numeric(data.available); if(available===null) { s.status='error'; s.details_json=mergeError(s.details_json,`Refuseless "available" was missing or non-numeric (${JSON.stringify(data.available ?? null)})`); } else { s.remaining_usd=available; s.limit_usd=numeric(data.key_limit); } }
    else if(e.provider_id==='openrouter' && e.kind==='api_key') await openrouterSnapshot(config,s);
    else if(e.provider_id==='deepseek' && e.kind==='api_key') await deepseekSnapshot(config,s);
+   else if(e.provider_id==='claudeplatform' && e.kind==='api_key') await claudePlatformSnapshot(config,s,now);
+   else if(e.provider_id==='commandcode' && e.kind==='api_key') await commandCodeSnapshot(config,s);
+   else if(e.provider_id==='opencode' && e.kind==='api_key') await openCodeSnapshot(config,s);
+   else if(e.provider_id==='opendesign' && e.kind==='api_key') await openDesignSnapshot(config,s);
    else if(e.provider_id==='openai' && e.kind==='openai_budget') { const cycle=billingCycle(Number(config.resetDayOfMonth),now); const start=Math.floor(cycle.start.getTime()/1000); const auth={Authorization:`Bearer ${config.adminApiKey}`}; response=await fetch(`https://api.openai.com/v1/organization/costs?start_time=${start}`,bounded({headers:auth})); if(!response.ok) throw failed(response); const data=await response.json() as {data?:{results?:{amount?:{value?:number}}[]}[];has_more?:boolean;next_page?:string}; let spent=0; let page=data; for(;;) { for(const bucket of page.data ?? []) for(const result of bucket.results ?? []) spent+=Number(result.amount?.value ?? 0); if(!page.has_more) break; if(!page.next_page) throw new Error('missing page'); const next=await fetch(`https://api.openai.com/v1/organization/costs?start_time=${start}&page=${encodeURIComponent(page.next_page)}`,bounded({headers:auth})); if(!next.ok) throw failed(next); page=await next.json() as typeof data; } s.limit_usd=Number(config.monthlyBudgetUSD); s.remaining_usd=Math.max(0,s.limit_usd-spent); s.reset_at=cycle.next.toISOString(); s.details_json=JSON.stringify({spent}); }
    else { const url=validateEndpointUrl(config.url); const header=validateAuthHeader(config.authHeader); const headers=new Headers(); if(header && config.secret) headers.set(header,`${config.authPrefix || ''}${config.authPrefix ? ' ' : ''}${config.secret}`); response=await fetch(url.toString(),bounded({headers,redirect:'error'})); if(!response.ok) throw failed(response); const data=await response.json(); const remaining=numeric(path(data,config.remainingPath)); if(remaining===null) { s.status='error'; s.details_json=mergeError(s.details_json,`custom_endpoint remainingPath "${String(config.remainingPath)}" did not resolve to a number`); } else { s.remaining_usd=remaining; s.limit_usd=numeric(path(data,config.limitPath)); const reset=path(data,config.resetAtPath); if(typeof reset==='string') s.reset_at=reset; } }
    if(s.status==='ok' && s.remaining_usd!=null && s.limit_usd!=null && s.limit_usd>0) s.remaining_percent=100*s.remaining_usd/s.limit_usd;
@@ -89,7 +280,7 @@ async function cloudSnapshot(env:Env, e:Entry, existing:Snapshot|null, now:Date)
   return s;
 }
 
-const handles = (e:Entry) => (e.kind==='api_key' && (NATIVE_API_KEY_PROVIDERS as readonly string[]).includes(e.provider_id)) || (e.provider_id==='openai' && e.kind==='openai_budget') || e.kind==='custom_endpoint';
+const handles = (e:Entry) => (e.kind==='api_key' && (NATIVE_API_KEY_PROVIDERS as readonly string[]).includes(e.provider_id)) || (e.kind==='api_key' && (NATIVE_SESSION_PROVIDERS as readonly string[]).includes(e.provider_id)) || (e.provider_id==='openai' && e.kind==='openai_budget') || e.kind==='custom_endpoint';
 
 // Refreshes one vault entry: compute the new snapshot and persist it. Never throws
 // for a provider failure — errors land in the snapshot so one failing provider

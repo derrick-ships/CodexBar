@@ -3,6 +3,7 @@ import { icons } from '../../lib/icons';
 import { money, percent, providerName, resetPill } from '../../lib/format';
 import { brandFor, providerKey, providerMark, type ProviderBrand } from '../../lib/providers';
 import type { Snapshot } from '../../lib/types';
+import { renderEmptyDashboard } from './templates';
 
 export interface DetailRow {
   key: string;
@@ -164,12 +165,8 @@ export function renderProviderCard(snapshot: Snapshot, index: number, openDetail
 
 export function renderProviderList(snapshots: Snapshot[], open: Set<string>): Html {
   if (snapshots.length === 0) {
-    return html`
-      <div class="card empty">
-        ${icons.plus()}
-        <p>Tap Add to connect your first provider.</p>
-      </div>
-    `;
+    /* No dead empty card: the live template grid is the empty state. */
+    return renderEmptyDashboard();
   }
   return html`<div class="grid" role="list">${snapshots.map(
     (snapshot, index) =>
