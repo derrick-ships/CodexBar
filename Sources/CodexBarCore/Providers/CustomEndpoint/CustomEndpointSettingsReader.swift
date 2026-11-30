@@ -4,6 +4,7 @@ public enum CustomEndpointSettingsError: LocalizedError, Equatable, Sendable {
     case missingURL
     case invalidURL
     case invalidAuthHeader
+    case invalidHeaderValue
     case missingRemainingPath
     case invalidPath
 
@@ -16,6 +17,8 @@ public enum CustomEndpointSettingsError: LocalizedError, Equatable, Sendable {
                 ".local, or .internal hosts."
         case .invalidAuthHeader:
             "Custom Endpoint auth header must use only letters, digits, or hyphens and may not be a reserved header."
+        case .invalidHeaderValue:
+            "Custom Endpoint auth values may not contain line breaks."
         case .missingRemainingPath:
             "Custom Endpoint needs a remaining-balance path such as available or data.credits.remaining."
         case .invalidPath:
@@ -40,7 +43,7 @@ public enum CustomEndpointSettingsReader {
     public static let defaultAuthPrefix = "Bearer "
 
     private static let reservedHeaders: Set<String> = [
-        "host", "cookie", "content-length", "connection", "transfer-encoding",
+        "host", "cookie", "content-length", "connection", "transfer-encoding", "upgrade",
     ]
     private static let blockedPathKeys: Set<String> = ["__proto__", "constructor", "prototype"]
 
@@ -49,7 +52,8 @@ public enum CustomEndpointSettingsReader {
     }
 
     public static func apiKey(environment: [String: String]) -> String? {
-        SettingsValue.cleaned(environment[self.apiKeyEnvironmentKey])
+        guard let key = SettingsValue.cleaned(environment[self.apiKeyEnvironmentKey]) else { return nil }
+        return self.containsLineBreak(key) ? nil : key
     }
 
     /// A public HTTPS URL with a DNS hostname, no credentials, and no fragment.
@@ -88,11 +92,22 @@ public enum CustomEndpointSettingsReader {
     }
 
     /// Unset defaults to `Bearer ` on `Authorization` and to a bare token on any custom header.
-    public static func authPrefix(environment: [String: String], header: String) -> String {
-        if let explicit = environment[self.authPrefixEnvironmentKey] {
-            return explicit
+    /// Line breaks are rejected so a caller can never split the auth value into extra headers.
+    public static func authPrefix(environment: [String: String], header: String) throws -> String {
+        let prefix = if let explicit = environment[self.authPrefixEnvironmentKey] {
+            explicit
+        } else {
+            header.caseInsensitiveCompare(self.defaultAuthHeader) == .orderedSame ? self.defaultAuthPrefix : ""
         }
-        return header.caseInsensitiveCompare(self.defaultAuthHeader) == .orderedSame ? self.defaultAuthPrefix : ""
+        guard !self.containsLineBreak(prefix) else {
+            throw CustomEndpointSettingsError.invalidHeaderValue
+        }
+        return prefix
+    }
+
+    /// Rejects CR/LF before any user-supplied value is composed into a header.
+    public static func containsLineBreak(_ value: String) -> Bool {
+        value.unicodeScalars.contains { $0 == "\r" || $0 == "\n" }
     }
 
     public static func segmentedPath(environment: [String: String], key: String, required: Bool) throws -> [String]? {
@@ -125,15 +140,20 @@ public enum CustomEndpointSettingsReader {
 
     private static func isPublicDNSHost(_ host: String) -> Bool {
         let normalized = host.hasSuffix(".") ? String(host.dropLast()) : host
-        guard !normalized.isEmpty, normalized.contains(".") else { return false }
+        guard !normalized.isEmpty else { return false }
+        // A single numeric label is a bare IPv4 integer (`2130706433`), which resolves like any dotted literal.
+        if Self.isNumericLabel(normalized) { return false }
+        guard normalized.contains(".") else { return false }
         if normalized == "localhost" || normalized.hasSuffix(".localhost") ||
             normalized.hasSuffix(".local") || normalized.hasSuffix(".internal")
         {
             return false
         }
         let labels = normalized.split(separator: ".", omittingEmptySubsequences: false)
-        // Every label numeric means an IPv4 literal (or IPv4-like trick); reject it rather than resolve it.
-        if labels.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) }) {
+        // Numeric hosts may be shorthand IPv4 (`127.1`), octal (`0177.0.0.1`), hex (`0x7f.0.0.1`), or a bare
+        // integer (`2130706433`). Every one of those resolves to an address, so reject any host whose labels are
+        // all numeric rather than trying to enumerate the forms.
+        if labels.allSatisfy({ !$0.isEmpty && Self.isNumericLabel(String($0)) }) {
             return false
         }
         return labels.allSatisfy { label in
@@ -142,5 +162,18 @@ public enum CustomEndpointSettingsReader {
                     (48...57).contains(byte) || (97...122).contains(byte) || byte == 45
                 }
         }
+    }
+
+    /// True for a decimal, octal (`0…`), or hex (`0x…`) label, matching the numeric forms resolvers accept.
+    private static func isNumericLabel(_ label: String) -> Bool {
+        if label.hasPrefix("0x") || label.hasPrefix("0X") {
+            let digits = label.dropFirst(2)
+            return !digits.isEmpty && digits.utf8.allSatisfy(Self.isHexDigit)
+        }
+        return !label.isEmpty && label.utf8.allSatisfy { (48...57).contains($0) }
+    }
+
+    private static func isHexDigit(_ byte: UInt8) -> Bool {
+        (48...57).contains(byte) || (65...70).contains(byte) || (97...102).contains(byte)
     }
 }

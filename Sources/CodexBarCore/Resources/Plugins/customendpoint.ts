@@ -37,7 +37,14 @@ defineProvider({
       const trimmed = value === null ? "" : value.trim();
       return trimmed === "" ? undefined : trimmed;
     };
-    const reservedHeaders = new Set(["host", "cookie", "content-length", "connection", "transfer-encoding"]);
+    const reservedHeaders = new Set([
+      "host",
+      "cookie",
+      "content-length",
+      "connection",
+      "transfer-encoding",
+      "upgrade",
+    ]);
 
     const rawURL = plain("CUSTOM_ENDPOINT_URL");
     if (rawURL === undefined) {
@@ -59,7 +66,13 @@ defineProvider({
     }
     const host = (hostPort[1] ?? "").toLowerCase().replace(/\.$/u, "");
     const port = hostPort[2] === undefined ? undefined : Number(hostPort[2]);
-    const ipv4 = /^\d{1,3}(?:\.\d{1,3}){3}$/u.test(host);
+    // Numeric hosts may be shorthand IPv4 (`127.1`), octal (`0177.0.0.1`), hex (`0x7f.0.0.1`), or a bare integer
+    // (`2130706433`). Every one of those resolves to an address, so reject any host whose labels are all numeric
+    // rather than trying to enumerate the forms.
+    const numericLabel = /^(?:\d+|0[xX][0-9a-fA-F]+)$/u;
+    const numericOnly = (value: string): boolean =>
+      value.split(".").every((label) => label !== "" && numericLabel.test(label));
+    const ipLiteral = numericOnly(host) || numericLabel.test(host);
     if (
       host === "" ||
       !host.includes(".") ||
@@ -67,7 +80,7 @@ defineProvider({
       host.endsWith(".localhost") ||
       host.endsWith(".local") ||
       host.endsWith(".internal") ||
-      ipv4 ||
+      ipLiteral ||
       (port !== undefined && !(port >= 1 && port <= 65535)) ||
       rawURL.includes("#")
     ) {
@@ -87,10 +100,18 @@ defineProvider({
     // `X-API-Key: sk-…` style endpoints expect the secret delivered.
     const authPrefix = plain("CUSTOM_ENDPOINT_AUTH_PREFIX");
     const prefix = authPrefix ?? (authHeader.toLowerCase() === "authorization" ? "Bearer " : "");
+    // A line break in either half of the auth value would let the request carry a second header.
+    const hasLineBreak = (value: string): boolean => /[\r\n]/u.test(value);
+    if (hasLineBreak(prefix)) {
+      missing("Custom Endpoint auth prefix may not contain line breaks.");
+    }
 
     const apiKey = ctx.settings.getSecret("CUSTOM_ENDPOINT_API_KEY");
     if (apiKey === null || apiKey.trim() === "") {
       missing("Custom Endpoint needs an API token in Settings.");
+    }
+    if (hasLineBreak(apiKey)) {
+      missing("Custom Endpoint API token may not contain line breaks.");
     }
 
     const remainingPath = plain("CUSTOM_ENDPOINT_REMAINING_PATH");

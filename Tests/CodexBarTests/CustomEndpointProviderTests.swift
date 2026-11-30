@@ -71,6 +71,8 @@ struct CustomEndpointProviderTests {
             "https://api.example.com/v1/credits",
             "https://billing.example.com:8443/credits?window=month",
             "https://credits.example.co.uk",
+            "https://api2.example.com/credits",
+            "https://0xzz.example.com/credits",
         ] {
             #expect(reader.url(environment: [reader.urlEnvironmentKey: url]) != nil, "\(url) should be allowed")
         }
@@ -80,6 +82,13 @@ struct CustomEndpointProviderTests {
             "https://127.0.0.1/credits",
             "https://10.0.0.1/credits",
             "https://192.168.1.10/credits",
+            // Shorthand, octal, hex, and bare-integer IPv4 forms all resolve to the same address.
+            "https://127.1/credits",
+            "https://127.0.1/credits",
+            "https://0177.0.0.1/credits",
+            "https://0x7f.0.0.1/credits",
+            "https://0X7F.0.0.1/credits",
+            "https://2130706433/credits",
             "https://billing.internal/credits",
             "https://printer.local/credits",
             "https://user:password@api.example.com/credits",
@@ -97,7 +106,10 @@ struct CustomEndpointProviderTests {
         for header in ["Authorization", "X-Api-Token", "X-Goog-Api-Key"] {
             #expect((try? reader.authHeader(environment: [reader.authHeaderEnvironmentKey: header])) == header)
         }
-        for header in ["Host", "cookie", "Content-Length", "Bad Header", "X_Header", "a/b", "Proxy-Authorization"] {
+        for header in [
+            "Host", "cookie", "Content-Length", "Upgrade", "UPGRADE", "Connection", "Transfer-Encoding",
+            "Bad Header", "X_Header", "a/b", "Proxy-Authorization",
+        ] {
             #expect(throws: CustomEndpointSettingsError.invalidAuthHeader) {
                 try reader.authHeader(environment: [reader.authHeaderEnvironmentKey: header])
             }
@@ -105,14 +117,33 @@ struct CustomEndpointProviderTests {
     }
 
     @Test
-    func `auth prefix defaults depend on the chosen header`() {
+    func `auth values with line breaks are rejected before headers are built`() throws {
         let reader = CustomEndpointSettingsReader.self
-        #expect(reader.authPrefix(environment: [:], header: "Authorization") == "Bearer ")
-        #expect(reader.authPrefix(environment: [:], header: "X-Api-Token") == "")
-        #expect(reader.authPrefix(
+        for key in ["fixture\r\ntoken", "fixture\ntoken", "fixture\rX-Evil: 1"] {
+            #expect(reader.apiKey(environment: [reader.apiKeyEnvironmentKey: key]) == nil, "\(key) should be rejected")
+        }
+        #expect(reader.apiKey(environment: [reader.apiKeyEnvironmentKey: "fixture-token"]) == "fixture-token")
+        for prefix in ["Bearer\r\nX-Evil: 1", "Bearer\nX-Evil: 1", "\r\n"] {
+            #expect(throws: CustomEndpointSettingsError.invalidHeaderValue) {
+                try reader.authPrefix(
+                    environment: [reader.authPrefixEnvironmentKey: prefix],
+                    header: "Authorization")
+            }
+        }
+        #expect(try reader.authPrefix(
             environment: [reader.authPrefixEnvironmentKey: "Token "],
             header: "Authorization") == "Token ")
-        #expect(reader.authPrefix(environment: [reader.authPrefixEnvironmentKey: ""], header: "Clear") == "")
+    }
+
+    @Test
+    func `auth prefix defaults depend on the chosen header`() throws {
+        let reader = CustomEndpointSettingsReader.self
+        #expect(try reader.authPrefix(environment: [:], header: "Authorization") == "Bearer ")
+        #expect(try reader.authPrefix(environment: [:], header: "X-Api-Token") == "")
+        #expect(try reader.authPrefix(
+            environment: [reader.authPrefixEnvironmentKey: "Token "],
+            header: "Authorization") == "Token ")
+        #expect(try reader.authPrefix(environment: [reader.authPrefixEnvironmentKey: ""], header: "Clear") == "")
     }
 
     @Test
@@ -331,6 +362,24 @@ struct CustomEndpointProviderTests {
                     engine,
                     settings: ["CUSTOM_ENDPOINT_REMAINING_PATH": path],
                     body: #"{"available":1}"#)
+            } throws: { error in
+                (error as? ProviderFetchClassifiedError)?.kind == .missingCredential
+            }
+        }
+    }
+
+    @Test(arguments: BundledPluginTestSupport.engines)
+    func `IP literal URLs and reserved auth headers fail closed`(engine: ProviderPluginEngineKind) async {
+        let cases: [(String, String)] = [
+            ("CUSTOM_ENDPOINT_URL", "https://127.1/"),
+            ("CUSTOM_ENDPOINT_URL", "https://0177.0.0.1/"),
+            ("CUSTOM_ENDPOINT_URL", "https://0x7f.0.0.1/"),
+            ("CUSTOM_ENDPOINT_AUTH_HEADER", "Upgrade"),
+            ("CUSTOM_ENDPOINT_AUTH_PREFIX", "Bearer\r\nX-Evil: 1"),
+        ]
+        for (key, value) in cases {
+            await #expect {
+                try await Self.fetch(engine, settings: [key: value], body: #"{"available":1}"#)
             } throws: { error in
                 (error as? ProviderFetchClassifiedError)?.kind == .missingCredential
             }
