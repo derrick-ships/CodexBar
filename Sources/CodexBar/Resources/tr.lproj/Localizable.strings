@@ -2911,3 +2911,32 @@
 "Budget reset day" = "Bütçe sıfırlama günü";
 "Matched API credits included with your plan. When set, the card shows credits remaining in dollars and %, plus the reset countdown, instead of raw spend." = "Planınıza dahil eşleşen API kredileri. Ayarlandığında kart, ham harcama yerine kalan kredileri dolar ve % olarak ve sıfırlama geri sayımını gösterir.";
 "Day of the month (1–31) matched credits reset. Days past a month's length clamp to its last day. Defaults to the 1st." = "Eşleşen kredilerin sıfırlandığı ayın günü (1–31). Ayın uzunluğunu aşan günler son güne sabitlenir. Varsayılan 1'dir.";
+/* Cloudflare PWA Sync */
+"pwa_sync_section" = "Cloudflare PWA";
+"pwa_sync_enable" = "Kullanımı bir Cloudflare panosuna gönder";
+"pwa_sync_worker_url" = "Worker URL’si";
+"pwa_sync_device_token" = "Cihaz eşitleme belirteci";
+"pwa_sync_now" = "Şimdi eşitle";
+"pwa_sync_footer" = "Anlık görüntüler macOS Anahtar Zinciri’nde saklanan bir cihaz belirteciyle gönderilir.";
+"pwa_sync_status_never" = "Henüz eşitlenmedi";
+"pwa_sync_status_last" = "Son eşitleme %@";
+"pwa_sync_invalid_worker_url" = "https:// ile başlayan bir Worker URL’si girin (localhost için http’ye izin verilir).";
+"pwa_sync_error_not_configured" = "Eşitlemek için bir Worker URL’si ve cihaz eşitleme belirteci ekleyin.";
+"pwa_sync_error_unauthorized" = "Cihaz eşitleme belirteci reddedildi (401). Panoda yeni bir belirteç oluşturun.";
+"pwa_sync_error_server" = "Worker hatası %d.";
+"pwa_sync_error_server_detail" = "Worker hatası %d: %@";
+"pwa_sync_error_transport" = "Ağ hatası: %@";
+"pwa_sync_error_invalid_response" = "Worker beklenmeyen bir yanıt döndürdü.";
+
+"%@ Sign-In" = "%@ Sign-In";
+"Sign in in App" = "Sign in in App";
+"Sign in to %@, then save the session." = "Sign in to %@, then save the session.";
+"Save Session" = "Save Session";
+"Saving session…" = "Saving session…";
+"Sign Out / Clear Session" = "Sign Out / Clear Session";
+"Session saved (%@ cookies)." = "Session saved (%@ cookies).";
+"Session cleared." = "Session cleared.";
+"This saved session is active and takes priority over browser cookie imports." = "This saved session is active and takes priority over browser cookie imports.";
+"Your API key takes priority. This saved session is used only when the API key is unavailable." = "Your API key takes priority. This saved session is used only when the API key is unavailable.";
+"No saved session yet. Browser cookie imports are used until you save one here." = "No saved session yet. Browser cookie imports are used until you save one here.";
+"No %@ cookies found. Finish signing in first." = "No %@ cookies found. Finish signing in first.";

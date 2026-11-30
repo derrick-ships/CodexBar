@@ -2876,3 +2876,32 @@
 "Budget reset day" = "예산 초기화 일";
 "Matched API credits included with your plan. When set, the card shows credits remaining in dollars and %, plus the reset countdown, instead of raw spend." = "플랜에 포함된 매칭 API 크레딧입니다. 설정하면 카드가 원시 지출 대신 남은 크레딧을 달러와 %로, 초기화 카운트다운과 함께 표시합니다.";
 "Day of the month (1–31) matched credits reset. Days past a month's length clamp to its last day. Defaults to the 1st." = "매칭 크레딧이 초기화되는 날짜(1–31)입니다. 해당 월의 일수를 넘는 날짜는 말일로 조정됩니다. 기본값은 1일입니다.";
+/* Cloudflare PWA Sync */
+"pwa_sync_section" = "Cloudflare PWA";
+"pwa_sync_enable" = "사용량을 Cloudflare 대시보드로 전송";
+"pwa_sync_worker_url" = "Worker URL";
+"pwa_sync_device_token" = "기기 동기화 토큰";
+"pwa_sync_now" = "지금 동기화";
+"pwa_sync_footer" = "스냅샷은 macOS 키체인에 저장된 기기 토큰으로 전송됩니다.";
+"pwa_sync_status_never" = "아직 동기화되지 않음";
+"pwa_sync_status_last" = "마지막 동기화 %@";
+"pwa_sync_invalid_worker_url" = "https:// Worker URL을 입력하세요(localhost에는 http가 허용됨).";
+"pwa_sync_error_not_configured" = "동기화하려면 Worker URL과 기기 동기화 토큰을 추가하세요.";
+"pwa_sync_error_unauthorized" = "기기 동기화 토큰이 거부되었습니다(401). 대시보드에서 새 토큰을 만드세요.";
+"pwa_sync_error_server" = "Worker 오류 %d.";
+"pwa_sync_error_server_detail" = "Worker 오류 %d: %@";
+"pwa_sync_error_transport" = "네트워크 오류: %@";
+"pwa_sync_error_invalid_response" = "Worker가 예기치 않은 응답을 반환했습니다.";
+
+"%@ Sign-In" = "%@ Sign-In";
+"Sign in in App" = "Sign in in App";
+"Sign in to %@, then save the session." = "Sign in to %@, then save the session.";
+"Save Session" = "Save Session";
+"Saving session…" = "Saving session…";
+"Sign Out / Clear Session" = "Sign Out / Clear Session";
+"Session saved (%@ cookies)." = "Session saved (%@ cookies).";
+"Session cleared." = "Session cleared.";
+"This saved session is active and takes priority over browser cookie imports." = "This saved session is active and takes priority over browser cookie imports.";
+"Your API key takes priority. This saved session is used only when the API key is unavailable." = "Your API key takes priority. This saved session is used only when the API key is unavailable.";
+"No saved session yet. Browser cookie imports are used until you save one here." = "No saved session yet. Browser cookie imports are used until you save one here.";
+"No %@ cookies found. Finish signing in first." = "No %@ cookies found. Finish signing in first.";

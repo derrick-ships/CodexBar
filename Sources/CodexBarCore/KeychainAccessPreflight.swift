@@ -23,6 +23,7 @@ public struct KeychainPromptContext: Sendable {
         case minimaxToken
         case augmentCookie
         case ampCookie
+        case pwaSyncToken
     }
 
     public let kind: Kind

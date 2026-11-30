@@ -2886,3 +2886,32 @@
 "Budget reset day" = "預算重設日";
 "Matched API credits included with your plan. When set, the card shows credits remaining in dollars and %, plus the reset countdown, instead of raw spend." = "方案包含的對應 API 額度。設定後，卡片會顯示剩餘額度的金額與百分比，以及重設倒數，而不是原始支出。";
 "Day of the month (1–31) matched credits reset. Days past a month's length clamp to its last day. Defaults to the 1st." = "對應額度重設的日期（1–31）。超出當月天數的日期將調整至最後一天。預設為 1 日。";
+/* Cloudflare PWA Sync */
+"pwa_sync_section" = "Cloudflare PWA";
+"pwa_sync_enable" = "將使用情況推送到 Cloudflare 面板";
+"pwa_sync_worker_url" = "Worker 網址";
+"pwa_sync_device_token" = "裝置同步權杖";
+"pwa_sync_now" = "立即同步";
+"pwa_sync_footer" = "快照會使用儲存在 macOS 鑰匙圈中的裝置權杖傳送。";
+"pwa_sync_status_never" = "尚未同步";
+"pwa_sync_status_last" = "上次同步 %@";
+"pwa_sync_invalid_worker_url" = "請輸入以 https:// 開頭的 Worker 網址（localhost 允許使用 http）。";
+"pwa_sync_error_not_configured" = "新增 Worker 網址和裝置同步權杖以進行同步。";
+"pwa_sync_error_unauthorized" = "裝置同步權杖遭拒（401）。請在面板中建立新權杖。";
+"pwa_sync_error_server" = "Worker 錯誤 %d。";
+"pwa_sync_error_server_detail" = "Worker 錯誤 %d：%@";
+"pwa_sync_error_transport" = "網路錯誤：%@";
+"pwa_sync_error_invalid_response" = "Worker 傳回了非預期的回應。";
+
+"%@ Sign-In" = "%@ Sign-In";
+"Sign in in App" = "Sign in in App";
+"Sign in to %@, then save the session." = "Sign in to %@, then save the session.";
+"Save Session" = "Save Session";
+"Saving session…" = "Saving session…";
+"Sign Out / Clear Session" = "Sign Out / Clear Session";
+"Session saved (%@ cookies)." = "Session saved (%@ cookies).";
+"Session cleared." = "Session cleared.";
+"This saved session is active and takes priority over browser cookie imports." = "This saved session is active and takes priority over browser cookie imports.";
+"Your API key takes priority. This saved session is used only when the API key is unavailable." = "Your API key takes priority. This saved session is used only when the API key is unavailable.";
+"No saved session yet. Browser cookie imports are used until you save one here." = "No saved session yet. Browser cookie imports are used until you save one here.";
+"No %@ cookies found. Finish signing in first." = "No %@ cookies found. Finish signing in first.";

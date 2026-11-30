@@ -2909,3 +2909,32 @@
 "Budget reset day" = "День скидання бюджету";
 "Matched API credits included with your plan. When set, the card shows credits remaining in dollars and %, plus the reset countdown, instead of raw spend." = "Зіставлені API-кредити, включені до тарифу. Якщо задано, картка показує залишок кредитів у доларах і відсотках та зворотний відлік до скидання замість суми витрат.";
 "Day of the month (1–31) matched credits reset. Days past a month's length clamp to its last day. Defaults to the 1st." = "День місяця (1–31), коли скидаються зіставлені кредити. Дні, що перевищують довжину місяця, приводяться до останнього дня. Типово — 1-ше число.";
+/* Cloudflare PWA Sync */
+"pwa_sync_section" = "Cloudflare PWA";
+"pwa_sync_enable" = "Надсилати використання до панелі Cloudflare";
+"pwa_sync_worker_url" = "URL воркера";
+"pwa_sync_device_token" = "Токен синхронізації пристрою";
+"pwa_sync_now" = "Синхронізувати зараз";
+"pwa_sync_footer" = "Знімки надсилаються з токеном пристрою, що зберігається у зв’язці ключів macOS.";
+"pwa_sync_status_never" = "Ще не синхронізовано";
+"pwa_sync_status_last" = "Остання синхронізація %@";
+"pwa_sync_invalid_worker_url" = "Введіть URL воркера з https:// (для localhost дозволено http).";
+"pwa_sync_error_not_configured" = "Додайте URL воркера й токен синхронізації пристрою, щоб синхронізувати.";
+"pwa_sync_error_unauthorized" = "Токен синхронізації відхилено (401). Створіть новий токен у панелі.";
+"pwa_sync_error_server" = "Помилка воркера %d.";
+"pwa_sync_error_server_detail" = "Помилка воркера %d: %@";
+"pwa_sync_error_transport" = "Помилка мережі: %@";
+"pwa_sync_error_invalid_response" = "Воркер повернув неочікувану відповідь.";
+
+"%@ Sign-In" = "%@ Sign-In";
+"Sign in in App" = "Sign in in App";
+"Sign in to %@, then save the session." = "Sign in to %@, then save the session.";
+"Save Session" = "Save Session";
+"Saving session…" = "Saving session…";
+"Sign Out / Clear Session" = "Sign Out / Clear Session";
+"Session saved (%@ cookies)." = "Session saved (%@ cookies).";
+"Session cleared." = "Session cleared.";
+"This saved session is active and takes priority over browser cookie imports." = "This saved session is active and takes priority over browser cookie imports.";
+"Your API key takes priority. This saved session is used only when the API key is unavailable." = "Your API key takes priority. This saved session is used only when the API key is unavailable.";
+"No saved session yet. Browser cookie imports are used until you save one here." = "No saved session yet. Browser cookie imports are used until you save one here.";
+"No %@ cookies found. Finish signing in first." = "No %@ cookies found. Finish signing in first.";

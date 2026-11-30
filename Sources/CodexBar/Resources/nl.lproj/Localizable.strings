@@ -2905,3 +2905,32 @@
 "Budget reset day" = "Dag voor budgetreset";
 "Matched API credits included with your plan. When set, the card shows credits remaining in dollars and %, plus the reset countdown, instead of raw spend." = "Bij je abonnement inbegrepen gematchte API-credits. Indien ingesteld toont de kaart resterende credits in dollars en % plus de aftelling tot reset in plaats van ruwe uitgaven.";
 "Day of the month (1–31) matched credits reset. Days past a month's length clamp to its last day. Defaults to the 1st." = "Dag van de maand (1–31) waarop gematchte credits worden gereset. Dagen voorbij de maandlengte worden naar de laatste dag gezet. Standaard de 1e.";
+/* Cloudflare PWA Sync */
+"pwa_sync_section" = "Cloudflare PWA";
+"pwa_sync_enable" = "Gebruik naar een Cloudflare-dashboard sturen";
+"pwa_sync_worker_url" = "Worker-URL";
+"pwa_sync_device_token" = "Apparaatsynchronisatietoken";
+"pwa_sync_now" = "Nu synchroniseren";
+"pwa_sync_footer" = "Snapshots worden verzonden met een apparaattoken dat in de macOS-sleutelhanger wordt bewaard.";
+"pwa_sync_status_never" = "Nog niet gesynchroniseerd";
+"pwa_sync_status_last" = "Laatst gesynchroniseerd %@";
+"pwa_sync_invalid_worker_url" = "Voer een https://-worker-URL in (http is toegestaan voor localhost).";
+"pwa_sync_error_not_configured" = "Voeg een worker-URL en apparaatsynchronisatietoken toe om te synchroniseren.";
+"pwa_sync_error_unauthorized" = "Het apparaatsynchronisatietoken is geweigerd (401). Maak een nieuw token in het dashboard.";
+"pwa_sync_error_server" = "Worker-fout %d.";
+"pwa_sync_error_server_detail" = "Worker-fout %d: %@";
+"pwa_sync_error_transport" = "Netwerkfout: %@";
+"pwa_sync_error_invalid_response" = "De worker gaf een onverwacht antwoord.";
+
+"%@ Sign-In" = "%@ Sign-In";
+"Sign in in App" = "Sign in in App";
+"Sign in to %@, then save the session." = "Sign in to %@, then save the session.";
+"Save Session" = "Save Session";
+"Saving session…" = "Saving session…";
+"Sign Out / Clear Session" = "Sign Out / Clear Session";
+"Session saved (%@ cookies)." = "Session saved (%@ cookies).";
+"Session cleared." = "Session cleared.";
+"This saved session is active and takes priority over browser cookie imports." = "This saved session is active and takes priority over browser cookie imports.";
+"Your API key takes priority. This saved session is used only when the API key is unavailable." = "Your API key takes priority. This saved session is used only when the API key is unavailable.";
+"No saved session yet. Browser cookie imports are used until you save one here." = "No saved session yet. Browser cookie imports are used until you save one here.";
+"No %@ cookies found. Finish signing in first." = "No %@ cookies found. Finish signing in first.";

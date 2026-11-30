@@ -2908,3 +2908,32 @@
 "Budget reset day" = "予算リセット日";
 "Matched API credits included with your plan. When set, the card shows credits remaining in dollars and %, plus the reset countdown, instead of raw spend." = "プランに含まれる API クレジットの同額枠です。設定すると、カードは支出額の代わりに残りクレジットをドルと %、およびリセットまでのカウントダウンで表示します。";
 "Day of the month (1–31) matched credits reset. Days past a month's length clamp to its last day. Defaults to the 1st." = "一致するクレジットがリセットされる日付（1〜31）。月の日数を超える日は末日に調整されます。既定は 1 日です。";
+/* Cloudflare PWA Sync */
+"pwa_sync_section" = "Cloudflare PWA";
+"pwa_sync_enable" = "使用状況を Cloudflare ダッシュボードに送信";
+"pwa_sync_worker_url" = "Worker URL";
+"pwa_sync_device_token" = "デバイス同期トークン";
+"pwa_sync_now" = "今すぐ同期";
+"pwa_sync_footer" = "スナップショットは macOS キーチェーンに保存されたデバイストークンで送信されます。";
+"pwa_sync_status_never" = "まだ同期されていません";
+"pwa_sync_status_last" = "最終同期 %@";
+"pwa_sync_invalid_worker_url" = "https:// で始まる Worker URL を入力してください（localhost では http も使用できます）。";
+"pwa_sync_error_not_configured" = "同期するには Worker URL とデバイス同期トークンを追加してください。";
+"pwa_sync_error_unauthorized" = "デバイス同期トークンが拒否されました（401）。ダッシュボードで新しいトークンを作成してください。";
+"pwa_sync_error_server" = "Worker エラー %d。";
+"pwa_sync_error_server_detail" = "Worker エラー %d: %@";
+"pwa_sync_error_transport" = "ネットワークエラー: %@";
+"pwa_sync_error_invalid_response" = "Worker が予期しない応答を返しました。";
+
+"%@ Sign-In" = "%@ Sign-In";
+"Sign in in App" = "Sign in in App";
+"Sign in to %@, then save the session." = "Sign in to %@, then save the session.";
+"Save Session" = "Save Session";
+"Saving session…" = "Saving session…";
+"Sign Out / Clear Session" = "Sign Out / Clear Session";
+"Session saved (%@ cookies)." = "Session saved (%@ cookies).";
+"Session cleared." = "Session cleared.";
+"This saved session is active and takes priority over browser cookie imports." = "This saved session is active and takes priority over browser cookie imports.";
+"Your API key takes priority. This saved session is used only when the API key is unavailable." = "Your API key takes priority. This saved session is used only when the API key is unavailable.";
+"No saved session yet. Browser cookie imports are used until you save one here." = "No saved session yet. Browser cookie imports are used until you save one here.";
+"No %@ cookies found. Finish signing in first." = "No %@ cookies found. Finish signing in first.";

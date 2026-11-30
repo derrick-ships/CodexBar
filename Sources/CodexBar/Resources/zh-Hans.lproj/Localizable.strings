@@ -2900,3 +2900,32 @@
 "Budget reset day" = "预算重置日";
 "Matched API credits included with your plan. When set, the card shows credits remaining in dollars and %, plus the reset countdown, instead of raw spend." = "套餐包含的匹配 API 额度。设置后，卡片将显示剩余额度的金额和百分比，以及重置倒计时，而不再显示原始支出。";
 "Day of the month (1–31) matched credits reset. Days past a month's length clamp to its last day. Defaults to the 1st." = "匹配额度重置的日期（1–31）。超出当月天数的日期将调整至最后一天。默认为 1 日。";
+/* Cloudflare PWA Sync */
+"pwa_sync_section" = "Cloudflare PWA";
+"pwa_sync_enable" = "将使用情况推送到 Cloudflare 面板";
+"pwa_sync_worker_url" = "Worker 网址";
+"pwa_sync_device_token" = "设备同步令牌";
+"pwa_sync_now" = "立即同步";
+"pwa_sync_footer" = "快照会使用保存在 macOS 钥匙串中的设备令牌发送。";
+"pwa_sync_status_never" = "尚未同步";
+"pwa_sync_status_last" = "上次同步 %@";
+"pwa_sync_invalid_worker_url" = "请输入以 https:// 开头的 Worker 网址（localhost 允许使用 http）。";
+"pwa_sync_error_not_configured" = "添加 Worker 网址和设备同步令牌以进行同步。";
+"pwa_sync_error_unauthorized" = "设备同步令牌被拒绝（401）。请在面板中创建新令牌。";
+"pwa_sync_error_server" = "Worker 错误 %d。";
+"pwa_sync_error_server_detail" = "Worker 错误 %d：%@";
+"pwa_sync_error_transport" = "网络错误：%@";
+"pwa_sync_error_invalid_response" = "Worker 返回了意外响应。";
+
+"%@ Sign-In" = "%@ Sign-In";
+"Sign in in App" = "Sign in in App";
+"Sign in to %@, then save the session." = "Sign in to %@, then save the session.";
+"Save Session" = "Save Session";
+"Saving session…" = "Saving session…";
+"Sign Out / Clear Session" = "Sign Out / Clear Session";
+"Session saved (%@ cookies)." = "Session saved (%@ cookies).";
+"Session cleared." = "Session cleared.";
+"This saved session is active and takes priority over browser cookie imports." = "This saved session is active and takes priority over browser cookie imports.";
+"Your API key takes priority. This saved session is used only when the API key is unavailable." = "Your API key takes priority. This saved session is used only when the API key is unavailable.";
+"No saved session yet. Browser cookie imports are used until you save one here." = "No saved session yet. Browser cookie imports are used until you save one here.";
+"No %@ cookies found. Finish signing in first." = "No %@ cookies found. Finish signing in first.";

@@ -2910,3 +2910,32 @@
 "Budget reset day" = "วันรีเซ็ตงบประมาณ";
 "Matched API credits included with your plan. When set, the card shows credits remaining in dollars and %, plus the reset countdown, instead of raw spend." = "เครดิต API ที่จับคู่ซึ่งรวมอยู่ในแพ็กเกจของคุณ เมื่อตั้งค่าแล้ว การ์ดจะแสดงเครดิตคงเหลือเป็นดอลลาร์และ % พร้อมการนับถอยหลังรีเซ็ต แทนการใช้จ่ายดิบ";
 "Day of the month (1–31) matched credits reset. Days past a month's length clamp to its last day. Defaults to the 1st." = "วันที่ของเดือน (1–31) ที่เครดิตที่จับคู่จะรีเซ็ต วันที่เกินความยาวของเดือนจะถูกปรับเป็นวันสุดท้าย ค่าเริ่มต้นคือวันที่ 1";
+/* Cloudflare PWA Sync */
+"pwa_sync_section" = "Cloudflare PWA";
+"pwa_sync_enable" = "ส่งข้อมูลการใช้งานไปยังแดชบอร์ด Cloudflare";
+"pwa_sync_worker_url" = "URL ของ Worker";
+"pwa_sync_device_token" = "โทเค็นซิงค์อุปกรณ์";
+"pwa_sync_now" = "ซิงค์ตอนนี้";
+"pwa_sync_footer" = "สแนปช็อตถูกส่งพร้อมโทเค็นอุปกรณ์ที่เก็บไว้ใน Keychain ของ macOS";
+"pwa_sync_status_never" = "ยังไม่ได้ซิงค์";
+"pwa_sync_status_last" = "ซิงค์ล่าสุด %@";
+"pwa_sync_invalid_worker_url" = "ป้อน URL ของ Worker ที่ขึ้นต้นด้วย https:// (อนุญาต http สำหรับ localhost)";
+"pwa_sync_error_not_configured" = "เพิ่ม URL ของ Worker และโทเค็นซิงค์อุปกรณ์เพื่อซิงค์";
+"pwa_sync_error_unauthorized" = "โทเค็นซิงค์อุปกรณ์ถูกปฏิเสธ (401) สร้างโทเค็นใหม่ในแดชบอร์ด";
+"pwa_sync_error_server" = "ข้อผิดพลาดของ Worker %d";
+"pwa_sync_error_server_detail" = "ข้อผิดพลาดของ Worker %d: %@";
+"pwa_sync_error_transport" = "ข้อผิดพลาดเครือข่าย: %@";
+"pwa_sync_error_invalid_response" = "Worker ส่งการตอบกลับที่ไม่คาดคิด";
+
+"%@ Sign-In" = "%@ Sign-In";
+"Sign in in App" = "Sign in in App";
+"Sign in to %@, then save the session." = "Sign in to %@, then save the session.";
+"Save Session" = "Save Session";
+"Saving session…" = "Saving session…";
+"Sign Out / Clear Session" = "Sign Out / Clear Session";
+"Session saved (%@ cookies)." = "Session saved (%@ cookies).";
+"Session cleared." = "Session cleared.";
+"This saved session is active and takes priority over browser cookie imports." = "This saved session is active and takes priority over browser cookie imports.";
+"Your API key takes priority. This saved session is used only when the API key is unavailable." = "Your API key takes priority. This saved session is used only when the API key is unavailable.";
+"No saved session yet. Browser cookie imports are used until you save one here." = "No saved session yet. Browser cookie imports are used until you save one here.";
+"No %@ cookies found. Finish signing in first." = "No %@ cookies found. Finish signing in first.";
