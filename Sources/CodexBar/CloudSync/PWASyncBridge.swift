@@ -91,9 +91,10 @@ final class PWASyncBridge {
         self.transport = transport
         self.sleep = sleep
         // Only users who enabled the feature need their token loaded; everyone else never touches
-        // the Keychain at launch. The settings section loads it on demand when the toggle is on.
+        // the Keychain at launch. `loadDeviceToken` reads the Keychain off the main actor, and the
+        // settings section rechecks the token when it appears with sync already on.
         if config.isEnabled {
-            config.loadDeviceToken()
+            Task { await config.loadDeviceToken() }
         }
     }
 
@@ -139,6 +140,9 @@ final class PWASyncBridge {
     /// the current snapshot set.
     func push(_ snapshots: [AccountSnapshotSyncPayload]) async {
         guard self.config.isEnabled else { return }
+        // The launch-time Keychain read is detached, so a push can race it. Await the load once
+        // here rather than reporting `notConfigured` for a token that exists.
+        await self.config.loadDeviceTokenIfNeeded()
         guard let baseURL = self.config.workerURL, !self.config.deviceToken.isEmpty else {
             self.lastError = PWASyncError.notConfigured.localizedDescription
             return
@@ -197,10 +201,15 @@ final class PWASyncBridge {
                 return
             } catch let error as PWASyncError where error.isRetryable && attempt < Self.maximumRetries {
                 attempt += 1
-                let backoff = Self.baseBackoff * Int(pow(2, Double(attempt - 1)))
-                try? await self.sleep(backoff)
+                // A cancelled backoff (debounce superseded, bridge stopped) must abort the push, not
+                // sleep zero and hammer the worker with the remaining retries.
+                try await self.sleep(Self.backoffDelay(afterAttempt: attempt))
             }
         }
+    }
+
+    private static func backoffDelay(afterAttempt attempt: Int) -> Duration {
+        self.baseBackoff * Int(pow(2, Double(attempt - 1)))
     }
 
     private func sendOnce(body: Data, baseURL: URL) async throws {
@@ -216,6 +225,10 @@ final class PWASyncBridge {
         do {
             (data, response) = try await self.transport.send(request)
         } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            // `URLSession` reports a cancelled task as `URLError.cancelled`, not `CancellationError`.
+            // Treat it as a cancellation so it neither retries nor sets `lastError`.
             throw CancellationError()
         } catch {
             // Network failures are transient; surface them as retryable transport errors.

@@ -113,6 +113,86 @@ struct CloudSyncBridgeTests {
     }
 
     @Test
+    func `truncates by UTF-16 code units to match the worker's String length`() throws {
+        // Each emoji is one `Character` but two UTF-16 code units. Capping by `Character` count
+        // (1024 emoji) would emit 2048 code units only by luck; 1500 emoji must land at or below
+        // 2048 code units, which means at most 1024 emoji survive.
+        let payload = Self.samplePayload(
+            primary: RateWindow(
+                usedPercent: 10,
+                windowMinutes: 60,
+                resetsAt: nil,
+                resetDescription: nil,
+                title: String(repeating: "😀", count: 1500)))
+        let row = try #require(PWASyncPayloadMapper.makePayload(from: [payload], now: Self.fixedNow).first)
+
+        let label = try #require(row.primaryLabel)
+        #expect(label.utf16.count <= PWASyncSnapshot.maximumStringLength)
+        #expect(label.utf16.count == PWASyncSnapshot.maximumStringLength)
+        // The cut lands on a grapheme boundary, so no replacement characters or split surrogates.
+        #expect(label.count == 1024)
+        #expect(label.allSatisfy { $0 == "😀" })
+
+        // A pure-ASCII value still fills the cap exactly.
+        let ascii = try #require(PWASyncPayloadMapper.truncated(String(repeating: "x", count: 3000), limit: 2048))
+        #expect(ascii.utf16.count == 2048)
+        #expect(ascii.count == 2048)
+    }
+
+    @Test
+    func `details json length is measured in UTF-16 code units`() throws {
+        let section = try ProviderDetailSection(
+            title: "Details",
+            rows: [ProviderDetailSection.Row(label: String(repeating: "😀", count: 120), value: "v")])
+        let payload = Self.samplePayload(details: Array(repeating: section, count: 8))
+        let row = try #require(PWASyncPayloadMapper.makePayload(from: [payload], now: Self.fixedNow).first)
+
+        guard let details = row.detailsJSON else { return }
+        // The worker counts `.length` in UTF-16 code units; a `Character` count would let this past.
+        #expect(details.utf16.count <= PWASyncSnapshot.maximumStringLength)
+        #expect(try JSONSerialization.jsonObject(with: Data(details.utf8)) is [[String: Any]])
+    }
+
+    @Test
+    func `infinite cost limit is dropped instead of throwing at encode time`() throws {
+        let payload = Self.samplePayload(
+            primary: nil,
+            cost: ProviderCostSnapshot(
+                used: 0,
+                limit: .infinity,
+                currencyCode: "USD",
+                updatedAt: Self.fixedNow))
+        let rows = PWASyncPayloadMapper.makePayload(from: [payload], now: Self.fixedNow)
+        let row = try #require(rows.first)
+
+        #expect(row.limitUSD == nil)
+        #expect(row.remainingUSD == nil)
+        #expect(row.remainingPercent == nil)
+        // The regression this guards: `+inf` reaching `JSONEncoder` throws `invalidValue`.
+        _ = try PWASyncPayloadMapper.encode(rows)
+
+        let nan = Self.samplePayload(
+            primary: nil,
+            cost: ProviderCostSnapshot(
+                used: .nan,
+                limit: 100,
+                currencyCode: "USD",
+                updatedAt: Self.fixedNow))
+        let nanRows = PWASyncPayloadMapper.makePayload(from: [nan], now: Self.fixedNow)
+        #expect(nanRows.first?.remainingUSD == nil)
+        _ = try PWASyncPayloadMapper.encode(nanRows)
+
+        let infinitePercent = Self.samplePayload(
+            primary: RateWindow(
+                usedPercent: .infinity,
+                windowMinutes: 60,
+                resetsAt: nil,
+                resetDescription: nil))
+        let percentRows = PWASyncPayloadMapper.makePayload(from: [infinitePercent], now: Self.fixedNow)
+        _ = try PWASyncPayloadMapper.encode(percentRows)
+    }
+
+    @Test
     func `oversized details stay valid JSON within the 2048 cap`() throws {
         let section = try ProviderDetailSection(
             title: "Details",
@@ -185,6 +265,26 @@ struct CloudSyncBridgeTests {
         #expect(PWAWorkerURLValidator.normalizedURL(from: "http://localhost:8787") != nil)
         #expect(PWAWorkerURLValidator.normalizedURL(from: "http://127.0.0.1:8787") != nil)
         #expect(PWAWorkerURLValidator.normalizedURL(from: "http://example.com") == nil)
+    }
+
+    @Test
+    func `bare loopback host port defaults to http`() {
+        // `wrangler dev` serves plain HTTP on loopback; assuming HTTPS there would fail to connect.
+        #expect(PWAWorkerURLValidator.normalizedURL(from: "localhost:8787")?.absoluteString ==
+            "http://localhost:8787")
+        #expect(PWAWorkerURLValidator.normalizedURL(from: "127.0.0.1:8787")?.absoluteString ==
+            "http://127.0.0.1:8787")
+        // Bare loopback without a port still normalizes, with a path preserved.
+        #expect(PWAWorkerURLValidator.normalizedURL(from: "localhost")?.absoluteString ==
+            "http://localhost")
+        // An explicit scheme is still honoured and its loopback HTTP is allowed.
+        #expect(PWAWorkerURLValidator.normalizedURL(from: "http://localhost:8787/")?.absoluteString ==
+            "http://localhost:8787")
+        // A remote bare host keeps the HTTPS default.
+        #expect(PWAWorkerURLValidator.normalizedURL(from: "worker.example.com:8787")?.absoluteString ==
+            "https://worker.example.com:8787")
+        #expect(PWAWorkerURLValidator.normalizedURL(from: "worker.example.com")?.absoluteString ==
+            "https://worker.example.com")
     }
 
     @Test
@@ -265,6 +365,43 @@ struct CloudSyncBridgeTests {
         #expect(transport.requests.count == 4)
         #expect(recorder.delays.count == 3)
         #expect(bridge.lastError?.contains("500") == true)
+    }
+
+    @Test
+    func `URLError cancelled is treated as cancellation, not retried or surfaced`() async {
+        let (config, _, _) = Self.makeConfig()
+        let transport = RecordingPWATransport(responses: [
+            .failure(URLError(.cancelled)),
+            .success(status: 200),
+        ])
+        let recorder = BackoffRecorder()
+        let bridge = PWASyncBridge(config: config, transport: transport, sleep: { recorder.record($0) })
+
+        await bridge.push([Self.samplePayload()])
+
+        // `URLSession` reports a cancelled task as `URLError.cancelled`: no retry, no error text.
+        #expect(transport.requests.count == 1)
+        #expect(recorder.delays.isEmpty)
+        #expect(bridge.lastError == nil)
+        #expect(bridge.lastSyncDate == nil)
+    }
+
+    @Test
+    func `cancelled backoff aborts the push instead of retrying`() async {
+        let (config, _, _) = Self.makeConfig()
+        let transport = RecordingPWATransport(responses: Array(repeating: .success(status: 503), count: 10))
+        let recorder = BackoffRecorder()
+        let bridge = PWASyncBridge(config: config, transport: transport, sleep: { duration in
+            recorder.record(duration)
+            throw CancellationError()
+        })
+
+        await bridge.push([Self.samplePayload()])
+
+        // One attempt, then the cancelled backoff stops the retry loop and sets no error.
+        #expect(transport.requests.count == 1)
+        #expect(recorder.delays.count == 1)
+        #expect(bridge.lastError == nil)
     }
 
     @Test

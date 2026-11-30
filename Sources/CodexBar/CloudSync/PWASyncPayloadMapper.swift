@@ -111,20 +111,29 @@ enum PWASyncPayloadMapper {
         if let window {
             gauge.primaryLabel = self.windowLabel(window)
             // `remainingPercent` is remaining, not used: the worker renders a "left" bar.
-            gauge.remainingPercent = (100 - UsagePercent(raw: window.usedPercent).displayClamped).rounded(toPlaces: 1)
+            gauge.remainingPercent = Self.finite(
+                (100 - UsagePercent(raw: window.usedPercent).displayClamped).rounded(toPlaces: 1))
             gauge.resetAt = window.resetsAt
         }
-        if let cost = usage.providerCost, cost.isMonetary, cost.limit > 0, cost.used.isFinite {
+        // `JSONEncoder` throws on `NaN`/`+inf`, and `limit > 0` is true for `+inf`, so both cost
+        // values must be finite before they can reach a row.
+        if let cost = usage.providerCost,
+           cost.isMonetary,
+           cost.limit.isFinite,
+           cost.used.isFinite,
+           cost.limit > 0
+        {
             let used = max(0, cost.used)
             let remaining = max(0, cost.limit - used)
-            let converted = self.usdAmount(remaining, from: cost.currencyCode)
+            let converted = Self.finite(self.usdAmount(remaining, from: cost.currencyCode))
             gauge.remainingUSD = converted
-            gauge.limitUSD = self.usdAmount(cost.limit, from: cost.currencyCode)
+            gauge.limitUSD = Self.finite(self.usdAmount(cost.limit, from: cost.currencyCode))
             if gauge.remainingPercent == nil {
-                gauge.remainingPercent = UsagePercent(used: used, limit: cost.limit)
-                    .displayClamped
-                    .remaining
-                    .rounded(toPlaces: 1)
+                gauge.remainingPercent = Self.finite(
+                    UsagePercent(used: used, limit: cost.limit)
+                        .displayClamped
+                        .remaining
+                        .rounded(toPlaces: 1))
             }
             gauge.resetAt = gauge.resetAt ?? cost.resetsAt
             if gauge.primaryLabel == nil {
@@ -205,14 +214,14 @@ enum PWASyncPayloadMapper {
         else {
             return nil
         }
-        guard json.count > PWASyncSnapshot.maximumStringLength else { return json }
+        guard json.utf16.count > PWASyncSnapshot.maximumStringLength else { return json }
         // Too large for the worker's 2048-char cap: keep the prefix of sections that still fits whole.
         var fitting: [ProviderDetailSection] = []
         var candidate: String?
         for section in usage.details {
             fitting.append(section)
             let encoded = Self.encodeSections(fitting)
-            guard let encoded, encoded.count <= PWASyncSnapshot.maximumStringLength else { break }
+            guard let encoded, encoded.utf16.count <= PWASyncSnapshot.maximumStringLength else { break }
             candidate = encoded
         }
         return candidate
@@ -235,11 +244,30 @@ enum PWASyncPayloadMapper {
 
     // MARK: - Helpers
 
-    /// Truncates on a character boundary so a 2048-cap never splits a grapheme cluster.
+    /// Truncates to the worker's `String.length` cap, measured in UTF-16 code units.
+    ///
+    /// The worker runs JavaScript, where `.length` counts UTF-16 code units, so `Character` count
+    /// (grapheme clusters) would under-count astral-plane text and let an oversized label through.
+    /// The cut lands on a `Character` boundary at or below the cap, so a grapheme cluster is never
+    /// split and the result is always `<= limit` code units.
     static func truncated(_ value: String, limit: Int) -> String? {
         guard limit > 0 else { return nil }
-        guard value.count > limit else { return value.isEmpty ? nil : value }
-        return String(value.prefix(limit))
+        guard value.utf16.count > limit else { return value.isEmpty ? nil : value }
+        var used = 0
+        var end = value.startIndex
+        for index in value.indices {
+            let width = value[index].utf16.count
+            guard used + width <= limit else { break }
+            used += width
+            end = value.index(after: index)
+        }
+        guard end > value.startIndex else { return nil }
+        return String(value[value.startIndex..<end])
+    }
+
+    /// Drops a value the JSON encoder cannot represent (`NaN`, `±inf`) instead of throwing.
+    private static func finite(_ value: Double?) -> Double? {
+        value.flatMap { $0.isFinite ? $0 : nil }
     }
 
     private static func iso8601String(_ date: Date) -> String {

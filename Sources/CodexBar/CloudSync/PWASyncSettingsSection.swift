@@ -43,9 +43,14 @@ struct PWASyncSettingsSection: View {
                 SettingsSectionFooter(L("pwa_sync_footer"))
             }
         }
-        .onAppear { self.loadTokenIfNeeded() }
-        .onChange(of: self.config.isEnabled) { _, isEnabled in
-            if isEnabled { self.loadTokenIfNeeded() }
+        .task(id: self.config.isEnabled) {
+            // A `Task` (not `onAppear`) so the Keychain read runs off the main actor and is cancelled
+            // if the pane disappears or the toggle flips before the read returns.
+            guard self.config.isEnabled else { return }
+            if self.config.deviceToken.isEmpty {
+                await self.config.loadDeviceToken()
+            }
+            self.tokenDraft = self.config.deviceToken
         }
         .onChange(of: self.tokenDraft) { _, _ in self.commitToken() }
     }
@@ -66,15 +71,5 @@ struct PWASyncSettingsSection: View {
         let trimmed = self.tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed != self.config.deviceToken else { return }
         self.config.saveDeviceToken(trimmed)
-    }
-
-    /// The bridge only reads the Keychain for users who enabled sync, so the section loads the token
-    /// on demand when it appears with sync on.
-    private func loadTokenIfNeeded() {
-        guard self.config.isEnabled else { return }
-        if self.config.deviceToken.isEmpty {
-            self.config.loadDeviceToken()
-        }
-        self.tokenDraft = self.config.deviceToken
     }
 }
