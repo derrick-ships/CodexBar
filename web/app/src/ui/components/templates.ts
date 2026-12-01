@@ -512,9 +512,12 @@ export function signInLabel(templateId: TemplateId): string {
   return templateId === 'claude' ? 'Sign in with Claude' : 'Sign in with ChatGPT';
 }
 
-/** The paste field label: a full callback URL for ChatGPT, a bare code for Claude. */
+/**
+ * The paste field label: a full callback URL for ChatGPT, a bare code — or a
+ * 1-year `claude setup-token` (`sk-ant-oat...`) — for Claude.
+ */
 export function pasteLabel(templateId: TemplateId): string {
-  return templateId === 'claude' ? 'Paste code' : 'Paste callback URL';
+  return templateId === 'claude' ? 'Paste code or setup token' : 'Paste callback URL';
 }
 
 export function renderOAuth(state: OAuthState): Html {
@@ -590,8 +593,13 @@ export function renderOAuth(state: OAuthState): Html {
             autocapitalize="off"
             autocorrect="off"
             spellcheck="false"
-            inputmode="url"
+            inputmode="${state.templateId === 'claude' ? 'text' : 'url'}"
           />
+          ${
+            state.templateId === 'claude'
+              ? html`<p class="field-hint">After signing in, paste the code. Or paste a 1-year token from <code>claude setup-token</code> — it skips the exchange.</p>`
+              : null
+          }
         </div>
 
         ${state.error ? html`<p class="form-error" role="alert">${icons.warning()}${state.error}</p>` : null}

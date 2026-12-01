@@ -80,3 +80,59 @@ describe('DELETE removes the dashboard card, not just the vault row',()=>{
   expect((await logged('/api/snapshots/missing','DELETE')).status).toBe(204);
  });
 });
+describe('Sliding 90-day sessions',()=>{
+ const DAY=86_400_000;
+ const sessionRow=async()=>db.prepare("SELECT expires_at FROM sessions WHERE id = ?").bind(await hash('test-session')).first() as Promise<any>;
+ const setExpiry=async(ms:number)=>db.prepare('UPDATE sessions SET expires_at = ? WHERE id = ?').bind(new Date(Date.now()+ms).toISOString(),await hash('test-session')).run();
+
+ it('issues a 90-day session on GitHub sign-in', async () => {
+   await db.prepare('DELETE FROM sessions').run();
+   vi.stubGlobal('fetch',vi.fn().mockResolvedValueOnce(Response.json({access_token:'fake'})).mockResolvedValueOnce(Response.json({login:'derrick-ships'})));
+   const before = Date.now();
+   const res = await request('/api/auth/github/callback?code=123&state=abc','GET',undefined,{Cookie:'oauth_state=abc'});
+   expect(res.status).toBe(302);
+   expect(res.headers.get('set-cookie')).toContain('Max-Age=7776000');
+   const row:any = await db.prepare('SELECT expires_at AS expiry FROM sessions').first();
+   expect(Date.parse(row.expiry) - before).toBeGreaterThanOrEqual(89.99 * DAY);
+   expect(Date.parse(row.expiry) - before).toBeLessThanOrEqual(90 * DAY + 5000);
+   vi.unstubAllGlobals();
+ });
+
+ it('leaves a session with more than 60 days left untouched', async () => {
+   await setExpiry(75 * DAY);
+   const original = (await sessionRow()).expires_at;
+   const res = await logged('/api/dashboard');
+   expect(res.status).toBe(200);
+   expect(res.headers.get('set-cookie')).toBeNull();
+   expect((await sessionRow()).expires_at).toBe(original);
+ });
+
+ it('slides a session with under 60 days left to a full 90 days and refreshes the cookie', async () => {
+   await setExpiry(30 * DAY);
+   const before = Date.now();
+   const res = await logged('/api/dashboard');
+   expect(res.status).toBe(200);
+   const cookie = res.headers.get('set-cookie') ?? '';
+   expect(cookie).toContain('session=test-session');
+   expect(cookie).toContain('HttpOnly');
+   expect(cookie).toContain('SameSite=Lax');
+   expect(cookie).toContain('Max-Age=7776000');
+   const expiry = Date.parse((await sessionRow()).expires_at);
+   expect(expiry - before).toBeGreaterThanOrEqual(89.99 * DAY);
+   expect(expiry - before).toBeLessThanOrEqual(90 * DAY + 5000);
+ });
+
+ it('rejects and does not slide an already-expired session', async () => {
+   await setExpiry(-DAY);
+   const res = await logged('/api/dashboard');
+   expect(res.status).toBe(401);
+   expect(res.headers.get('set-cookie')).toBeNull();
+ });
+
+ it('slides the session on any authenticated request, not just GET', async () => {
+   await setExpiry(10 * DAY);
+   const cookie = await (await logged('/api/oauth/start','POST',{provider:'codex'})).headers.get('set-cookie') ?? '';
+   expect(cookie).toContain('session=test-session');
+   expect(cookie).toContain('Max-Age=7776000');
+ });
+});

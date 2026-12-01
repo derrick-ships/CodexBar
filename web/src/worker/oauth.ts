@@ -69,19 +69,30 @@ async function readPkce(r:Request, env:Env, provider:OAuthProvider):Promise<{cod
   return {code_verifier:verifier, state};
 }
 
+// `claude setup-token` mints a 1-year `sk-ant-oat01-...` access token. It is saved
+// straight as the vault credential: no PKCE exchange, no refresh token, no expiry
+// bookkeeping (the token itself carries its lifetime).
+export const CLAUDE_SETUP_TOKEN_PREFIX = 'sk-ant-oat';
+
 export async function complete(r:Request, env:Env, now=new Date()):Promise<Response> {
   const body:unknown = await r.json().catch(() => null);
   if(!isObject(body) || !isProvider(body.provider) || typeof body.input !== 'string') return bad('Invalid provider or input');
   const provider = body.provider;
   const clear = {'Set-Cookie': `${PKCE_COOKIE}=; ${COOKIE_FLAGS}; Max-Age=0`};
-  let pkce:{code_verifier:string; state:string};
-  let parsed:Parsed;
-  try { pkce = await readPkce(r, env, provider); } catch(error) { return bad(error instanceof Error ? error.message : 'Sign-in session expired'); }
-  try { parsed = parseCallback(provider, body.input); } catch(error) { return bad(error instanceof Error ? error.message : 'Invalid input'); }
-  // A state travelled back with the code, so it must match the one we issued.
-  if(parsed.state !== null && !timingSafeEqual(parsed.state, pkce.state)) return bad('OAuth state did not match', 400);
+  const pasted = body.input.trim();
+  // A pasted setup token needs no PKCE session: it is not an authorization code.
+  const setupToken = provider === 'claude' && pasted.startsWith(CLAUDE_SETUP_TOKEN_PREFIX);
   let tokens:TokenSet;
-  try { tokens = await exchangeCode(provider, parsed.code, pkce.code_verifier, provider === 'claude' ? pkce.state : null); } catch(error) { return Response.json({error:error instanceof Error ? error.message : 'Token exchange failed'},{status:502,headers:clear}); }
+  if(setupToken) tokens = {access_token:pasted};
+  else {
+    let pkce:{code_verifier:string; state:string};
+    let parsed:Parsed;
+    try { pkce = await readPkce(r, env, provider); } catch(error) { return bad(error instanceof Error ? error.message : 'Sign-in session expired'); }
+    try { parsed = parseCallback(provider, body.input); } catch(error) { return bad(error instanceof Error ? error.message : 'Invalid input'); }
+    // A state travelled back with the code, so it must match the one we issued.
+    if(parsed.state !== null && !timingSafeEqual(parsed.state, pkce.state)) return bad('OAuth state did not match', 400);
+    try { tokens = await exchangeCode(provider, parsed.code, pkce.code_verifier, provider === 'claude' ? pkce.state : null); } catch(error) { return Response.json({error:error instanceof Error ? error.message : 'Token exchange failed'},{status:502,headers:clear}); }
+  }
 
   const expiresAt = tokens.expires_in ? new Date(now.getTime() + tokens.expires_in * 1000).toISOString() : null;
   const config = {oauth:true,access_token:tokens.access_token,refresh_token:tokens.refresh_token ?? null,expires_at:expiresAt,account_id:tokens.account_id ?? null};

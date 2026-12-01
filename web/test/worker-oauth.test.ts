@@ -126,6 +126,83 @@ describe('PKCE complete', () => {
   });
 });
 
+describe('Claude setup-token sign-in', () => {
+  it('accepts a pasted sk-ant-oat01 token without a PKCE session and uses it directly', async () => {
+    const calls:string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async(input:any, init:any={})=>{
+      const url = String(input);
+      calls.push(url);
+      if(url.endsWith('/v1/oauth/token')) throw new Error('setup token must not be exchanged');
+      if(url.includes('/api/oauth/usage')) {
+        expect((init.headers as any).Authorization).toBe('Bearer sk-ant-oat01-pasted');
+        expect((init.headers as any)['anthropic-beta']).toBe('oauth-2025-04-20');
+        return Response.json({five_hour:{utilization:10,resets_at:'2026-01-01T00:00:00.000Z'},seven_day:{utilization:20,resets_at:'2026-01-02T00:00:00.000Z'}});
+      }
+      return new Response('unexpected',{status:404});
+    }));
+    // No ub_pkce cookie: a setup token is not an authorization code.
+    const res = await logged('/api/oauth/complete','POST',{provider:'claude',input:'  sk-ant-oat01-pasted  '});
+    expect(res.status).toBe(200);
+    const body = await res.json() as any;
+    expect(body.ok).toBe(true);
+    expect(calls.some(url => url.endsWith('/v1/oauth/token'))).toBe(false);
+    const row:any = await db.prepare("SELECT * FROM vault_entries WHERE id = 'claude'").first();
+    expect(row).toMatchObject({provider_id:'claude',label:'Claude Plan',kind:'api_key'});
+    const stored = await decrypt(masterKey,row.encrypted_payload,row.iv);
+    expect(stored).toMatchObject({oauth:true,access_token:'sk-ant-oat01-pasted',refresh_token:null,expires_at:null});
+    expect(JSON.stringify(body)).not.toContain('sk-ant-oat01-pasted');
+    expect(body.snapshot).toMatchObject({provider_id:'claude',status:'ok',remaining_percent:80,primary_label:'80% left'});
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('Codex 403 classification', () => {
+  it('reports a Cloudflare block, not expired credentials, and leaves the token intact', async () => {
+    await seedVault('codex','api_key',{oauth:true,access_token:'good',refresh_token:'refresh-1',expires_at:'2099-01-01T00:00:00.000Z',account_id:'acct_1'},'ChatGPT Plan');
+    const tokens:string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async(input:any, init:any={})=>{
+      const url = String(input);
+      if(url.endsWith('/oauth/token')) return Response.json({access_token:'fresh',refresh_token:'refresh-2',expires_in:3600});
+      tokens.push((init.headers as any).Authorization);
+      return new Response('<html>Just a moment...</html>',{status:403,headers:{'Content-Type':'text/html'}});
+    }));
+    await refresh(env, new Date(), 'codex');
+    // No refresh attempt: a 403 is bot mitigation, not a dead bearer.
+    expect(tokens).toEqual(['Bearer good']);
+    const snap = await snapshot('codex');
+    expect(snap.status).toBe('error');
+    expect(JSON.parse(snap.details_json).error).toContain('Cloudflare');
+    expect(JSON.parse(snap.details_json).error).not.toContain('expired');
+    expect(await entryConfig('codex')).toMatchObject({access_token:'good',refresh_token:'refresh-1'});
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('Cloud error never clobbers a fresh Mac snapshot', () => {
+  const seedMac=(updatedAt:string)=>db.prepare("INSERT INTO snapshots (provider_id,display_name,source,status,remaining_usd,updated_at) VALUES ('openrouter','OpenRouter','mac','ok',42,?)").bind(updatedAt).run();
+  const failFetch=()=>vi.stubGlobal('fetch', vi.fn(async()=>new Response('boom',{status:500})));
+
+  it('keeps a healthy mac snapshot updated within 24h', async () => {
+    await seedVault('openrouter','api_key',{secret:'fake'},'OpenRouter');
+    await seedMac(new Date(Date.now() - 60 * 60_000).toISOString());
+    failFetch();
+    await refresh(env, new Date());
+    const snap = await snapshot('openrouter');
+    expect(snap).toMatchObject({source:'mac',status:'ok',remaining_usd:42});
+    vi.unstubAllGlobals();
+  });
+  it('replaces a mac snapshot once it is older than 24h', async () => {
+    await seedVault('openrouter','api_key',{secret:'fake'},'OpenRouter');
+    await seedMac(new Date(Date.now() - 25 * 60 * 60_000).toISOString());
+    failFetch();
+    await refresh(env, new Date());
+    const snap = await snapshot('openrouter');
+    expect(snap.source).toBe('cloud');
+    expect(snap.status).toBe('error');
+    vi.unstubAllGlobals();
+  });
+});
+
 describe('OAuth token auto-refresh', () => {
   it('renews an expired ChatGPT token, persists it and retries with the new bearer', async () => {
     await seedVault('codex','api_key',{oauth:true,access_token:'stale',refresh_token:'refresh-1',expires_at:'2000-01-01T00:00:00.000Z',account_id:'acct_1'},'ChatGPT Plan');
@@ -164,6 +241,21 @@ describe('OAuth token auto-refresh', () => {
     const snap = await snapshot('claude');
     expect(snap).toMatchObject({status:'ok',remaining_percent:95,primary_label:'95% left'});
     expect(JSON.parse(snap.details_json)).toMatchObject({window:'5h limit',plan:'Claude',five_hour_left:95,seven_day_left:null});
+    vi.unstubAllGlobals();
+  });
+  it('renews proactively when the access token expires within 15 minutes', async () => {
+    await seedVault('claude','api_key',{oauth:true,access_token:'almost-gone',refresh_token:'claude-refresh',expires_at:new Date(Date.now() + 5 * 60_000).toISOString()},'Claude Plan');
+    let refreshed = false;
+    vi.stubGlobal('fetch', vi.fn(async(input:any, init:any={})=>{
+      const url = String(input);
+      if(url.endsWith('/v1/oauth/token')) { refreshed = true; return Response.json({access_token:'early-fresh',expires_in:3600}); }
+      expect((init.headers as any).Authorization).toBe('Bearer early-fresh');
+      return Response.json({five_hour:{utilization:5,resets_at:'2026-01-01T00:00:00.000Z'}});
+    }));
+    await refresh(env, new Date(), 'claude');
+    // Renewed before the first usage call — no 401 round trip.
+    expect(refreshed).toBe(true);
+    expect((await snapshot('claude')).status).toBe('ok');
     vi.unstubAllGlobals();
   });
   it('records an error without a refresh token when the ChatGPT token has expired', async () => {
@@ -210,14 +302,14 @@ describe('OAuth refresh-token race guards', () => {
     expect(spy).toHaveBeenCalled();
     vi.unstubAllGlobals();
   });
-  it('refreshes and retries wham/usage on a 403 when a refresh token is present', async () => {
+  it('refreshes and retries wham/usage on a 401 when a refresh token is present', async () => {
     await seedVault('codex','api_key',{oauth:true,access_token:'expired',refresh_token:'refresh-1',expires_at:'2099-01-01T00:00:00.000Z'},'ChatGPT Plan');
     const tokens:string[] = [];
     vi.stubGlobal('fetch', vi.fn(async(input:any, init:any={})=>{
       const url = String(input);
       if(url.endsWith('/oauth/token')) return Response.json({access_token:'fresh',refresh_token:'refresh-2',expires_in:3600});
       tokens.push((init.headers as any).Authorization);
-      if((init.headers as any).Authorization !== 'Bearer fresh') return new Response('forbidden',{status:403});
+      if((init.headers as any).Authorization !== 'Bearer fresh') return new Response('unauthorized',{status:401});
       return Response.json({rate_limit:{primary_window:{used_percent:30}}});
     }));
     await refresh(env, new Date(), 'codex');

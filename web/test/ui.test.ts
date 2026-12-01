@@ -685,7 +685,7 @@ describe('provider templates', () => {
     expect(signInLabel('codex')).toBe('Sign in with ChatGPT');
     expect(signInLabel('claude')).toBe('Sign in with Claude');
     expect(pasteLabel('codex')).toBe('Paste callback URL');
-    expect(pasteLabel('claude')).toBe('Paste code');
+    expect(pasteLabel('claude')).toBe('Paste code or setup token');
 
     /* Before the pre-fetch lands: a disabled, non-navigating placeholder. */
     const loading = str(renderOAuth(oauthFor('codex')));
@@ -706,7 +706,7 @@ describe('provider templates', () => {
   it('opens Claude Plan with a paste-code field', () => {
     const out = str(renderOAuth({ ...oauthFor('claude'), authorizeUrl: 'https://claude.ai/oauth/authorize?y=2' }));
     expect(out).toContain('Sign in with Claude');
-    expect(out).toContain('Paste code');
+    expect(out).toContain('Paste code or setup token');
     expect(out).toContain('data-action="open-mac-sync"');
     expect(out).not.toContain('Generate Mac Code');
   });

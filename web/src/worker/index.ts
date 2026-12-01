@@ -8,7 +8,11 @@ const string=(v:unknown):v is string=>typeof v==='string' && v.length>0 && v.len
 const isObject=(v:unknown):v is Record<string,unknown>=>!!v && typeof v==='object' && !Array.isArray(v);
 // Bounded optional string: null/undefined pass, otherwise must be a string within `max` chars.
 const optionalString=(v:unknown,max=2048):boolean=>v==null || (typeof v==='string' && v.length<=max);
-async function handler(r:Request, env:Env):Promise<Response> { const url=new URL(r.url), p=url.pathname, method=r.method;
+// `sink.sessionCookie` carries a slid session's refreshed Set-Cookie from the auth
+// check back up to `fetch`, which appends it to whatever response the route produced
+// (so headers a route already set, like the PKCE cookie clear, are preserved).
+type Sink = {sessionCookie:string|null};
+async function handler(r:Request, env:Env, sink:Sink):Promise<Response> { const url=new URL(r.url), p=url.pathname, method=r.method;
  if(!p.startsWith('/api/')) return env.ASSETS.fetch(r);
  if(p.startsWith('/api/auth/')) { if(method==='POST' && r.headers.has('Origin') && r.headers.get('Origin')!==url.origin) return bad('Forbidden',403); return auth(r,env); }
  if(p==='/api/sync' && method==='POST') { const token=r.headers.get('Authorization')?.match(/^Bearer ([A-Za-z0-9_-]+)$/)?.[1]; if(!token) return bad('Unauthorized',401); const device=await env.DB.prepare('SELECT id FROM device_tokens WHERE token_hash = ?').bind(await hash(token)).first<{id:string}>(); if(!device) return bad('Unauthorized',401); const body:unknown=await r.json(); if(!Array.isArray(body) || body.length>500) return bad('Expected snapshots array'); const now=new Date().toISOString(); const snapshots:Snapshot[]=[]; for(const x of body) {
@@ -18,7 +22,10 @@ async function handler(r:Request, env:Env):Promise<Response> { const url=new URL
   if(!optionalString(x.details_json)) return bad('Invalid details_json');
   if(typeof x.details_json==='string') { try { JSON.parse(x.details_json); } catch { return bad('Invalid details_json'); } }
   snapshots.push({provider_id:x.provider_id,display_name:x.display_name,source:'mac',status:x.status as Snapshot['status'],primary_label:x.primary_label as string|null,remaining_usd:x.remaining_usd as number|null,limit_usd:x.limit_usd as number|null,remaining_percent:x.remaining_percent as number|null,reset_at:x.reset_at as string|null,details_json:x.details_json==null?null:typeof x.details_json==='string'?x.details_json:JSON.stringify(x.details_json),updated_at:now}); } for(const s of snapshots) await saveSnapshot(env.DB,s); await env.DB.prepare('UPDATE device_tokens SET last_seen_at = ? WHERE id = ?').bind(now,device.id).run(); await env.DB.prepare("INSERT INTO sync_metadata (source,updated_at) VALUES ('mac',?) ON CONFLICT(source) DO UPDATE SET updated_at=excluded.updated_at").bind(now).run(); return Response.json({updated:snapshots.length}); }
- const user=await session(r,env); if(!user) return bad('Unauthorized',401);
+ const authed=await session(r,env); if(!authed) return bad('Unauthorized',401); const user=authed.user;
+ // A session inside its sliding window was just extended; hand the refreshed
+ // cookie to the outer fetch so it rides on whatever response this route returns.
+ if(authed.refreshCookie) sink.sessionCookie=authed.refreshCookie;
  if(!['GET','HEAD'].includes(method) && r.headers.has('Origin') && r.headers.get('Origin')!==url.origin) return bad('Forbidden',403);
  if(p==='/api/oauth/start' && method==='POST') return oauthStart(r,env);
  if(p==='/api/oauth/complete' && method==='POST') return oauthComplete(r,env);
@@ -34,4 +41,4 @@ async function handler(r:Request, env:Env):Promise<Response> { const url=new URL
  if(p==='/api/dashboard' && method==='GET') { const [snapshotRows,metadataRows]=await env.DB.batch<Snapshot|{source:string;updated_at:string}>([env.DB.prepare('SELECT * FROM snapshots ORDER BY display_name COLLATE NOCASE, provider_id'),env.DB.prepare('SELECT source,updated_at FROM sync_metadata')]); const snapshots=snapshotRows.results as Snapshot[]; const metadata=metadataRows.results as {source:string;updated_at:string}[]; const last=(source:string)=>metadata.find(m=>m.source===source)?.updated_at ?? null; return Response.json({user:user.github_login,snapshots,summary:{total_remaining_usd:snapshots.reduce((sum,s)=>sum+(s.remaining_usd ?? 0),0),active_providers:snapshots.filter(s=>s.status==='ok').length,last_mac_sync_at:last('mac'),last_cloud_refresh_at:last('cloud')}}); }
  return bad('Not found',404);
 }
-export default {async fetch(r:Request,env:Env):Promise<Response> { try {const response=await handler(r,env); if(new URL(r.url).pathname.startsWith('/api/')) { const headers=new Headers(response.headers); headers.set('Cache-Control','no-store'); return new Response(response.body,{status:response.status,statusText:response.statusText,headers}); } return response;} catch(e) { if(e instanceof SyntaxError) return bad('Invalid JSON'); return bad('Internal server error',500); } }, async scheduled(_event:ScheduledController,env:Env,ctx:ExecutionContext) {ctx.waitUntil(refresh(env));}};
+export default {async fetch(r:Request,env:Env):Promise<Response> { const sink:Sink={sessionCookie:null}; try {const response=await handler(r,env,sink); if(new URL(r.url).pathname.startsWith('/api/')) { const headers=new Headers(response.headers); headers.set('Cache-Control','no-store'); if(sink.sessionCookie) headers.append('Set-Cookie',sink.sessionCookie); return new Response(response.body,{status:response.status,statusText:response.statusText,headers}); } return response;} catch(e) { if(e instanceof SyntaxError) return bad('Invalid JSON'); return bad('Internal server error',500); } }, async scheduled(_event:ScheduledController,env:Env,ctx:ExecutionContext) {ctx.waitUntil(refresh(env));}};

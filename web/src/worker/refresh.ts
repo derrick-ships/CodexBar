@@ -445,7 +445,16 @@ export const isOAuthConfig = (config:Record<string,unknown>) => config.oauth ===
 
 const percentLeft = (used:unknown):number|null => { const n = numeric(used); return n === null ? null : Math.min(100, Math.max(0, 100 - n)); };
 const leftLabel = (percent:number|null) => percent === null ? null : `${Math.round(percent)}% left`;
-const tokenExpired = (value:unknown):boolean => { const t = typeof value === 'string' ? Date.parse(value) : NaN; return !Number.isFinite(t) || t <= Date.now() + 60_000; };
+// Renew proactively instead of waiting for a 401: a token that expires mid-flight
+// costs an extra round trip, and a rotating refresh token is a scarce resource.
+const TOKEN_REFRESH_WINDOW_MS = 15 * 60_000;
+const tokenExpired = (value:unknown, now=Date.now()):boolean => { const t = typeof value === 'string' ? Date.parse(value) : NaN; return !Number.isFinite(t) || t <= now + TOKEN_REFRESH_WINDOW_MS; };
+// 1-year `claude setup-token` access tokens can call the usage API directly —
+// no refresh_token, no PKCE exchange.
+const CLAUDE_SETUP_TOKEN_PREFIX = 'sk-ant-oat';
+// A datacenter IP can be challenged by Cloudflare bot mitigation before the request
+// ever reaches ChatGPT; that is not an expired token, so say so.
+const CODEX_CLOUDFLARE_BLOCKED = 'Blocked by Cloudflare — Mac sync keeps this live';
 
 // Re-reads and decrypts a vault entry's config by id. Returns null when the entry
 // was deleted (or is undecryptable), so callers never trust a stale local copy.
@@ -477,16 +486,20 @@ async function renewTokens(env:Env, e:Entry, config:Record<string,unknown>, prov
   return next;
 }
 
-// Runs one authenticated GET, renewing the access token on expiry or 401/403.
-// A 401/403 with a refresh_token present ALWAYS triggers a refresh + re-encrypt +
-// retry before the provider is marked as errored. If that renewal lost the CAS race,
-// a re-read of the winning entry may still be 401 (it rotated again mid-flight), so
-// at most two renewals are attempted before giving up.
-async function oauthGet(env:Env, e:Entry, config:Record<string,unknown>, provider:OAuthProvider, url:string, headers:(token:string)=>Record<string,string>, label:string):Promise<{body:unknown;config:Record<string,unknown>}> {
+// Runs one authenticated GET, renewing the access token shortly before expiry or on
+// 401/403. A 401/403 with a refresh_token present ALWAYS triggers a refresh +
+// re-encrypt + retry before the provider is marked as errored. If that renewal lost
+// the CAS race, a re-read of the winning entry may still be 401 (it rotated again
+// mid-flight), so at most two renewals are attempted before giving up.
+// `blocked` lets a caller classify a status before the generic credential error
+// (Codex 403 is Cloudflare, not a dead token) — returning true stops the retry loop.
+async function oauthGet(env:Env, e:Entry, config:Record<string,unknown>, provider:OAuthProvider, url:string, headers:(token:string)=>Record<string,string>, label:string, blocked?:(response:Response)=>Error|null):Promise<{body:unknown;config:Record<string,unknown>}> {
   let current = tokenExpired(config.expires_at) ? await renewTokens(env, e, config, provider) : config;
   for(let renewals = 0; ; renewals++) {
     const response = await fetchWithRetry(url, {headers: headers(String(current.access_token))});
     if(response.status === 401 || response.status === 403) {
+      const blockedError = blocked?.(response) ?? null;
+      if(blockedError) throw blockedError;
       const hasRefresh = typeof current.refresh_token === 'string' && !!current.refresh_token;
       if(!hasRefresh || renewals >= 2) throw new Error(`${label}: credentials expired or rejected`);
       await response.body?.cancel().catch(() => {});
@@ -502,7 +515,7 @@ async function oauthGet(env:Env, e:Entry, config:Record<string,unknown>, provide
 // primary_window (5h). Windows report used_percent against a rolling reset.
 async function codexSnapshot(env:Env, e:Entry, config:Record<string,unknown>, s:Snapshot) {
   const account = typeof config.account_id === 'string' && config.account_id ? config.account_id : null;
-  const {body} = await oauthGet(env, e, config, 'codex', 'https://chatgpt.com/backend-api/wham/usage', token => ({Authorization:`Bearer ${token}`,...(account ? {'ChatGPT-Account-Id':account} : {}),'User-Agent':'UsageBox',Accept:'application/json'}), 'ChatGPT usage');
+  const {body} = await oauthGet(env, e, config, 'codex', 'https://chatgpt.com/backend-api/wham/usage', token => ({Authorization:`Bearer ${token}`,...(account ? {'ChatGPT-Account-Id':account} : {}),'User-Agent':'UsageBox',Accept:'application/json'}), 'ChatGPT usage', response => response.status === 403 ? new Error(CODEX_CLOUDFLARE_BLOCKED) : null);
   const root = object(body) ?? {};
   const limits = object(root.rate_limit);
   const primary = object(limits?.primary_window), secondary = object(limits?.secondary_window);
@@ -518,8 +531,20 @@ async function codexSnapshot(env:Env, e:Entry, config:Record<string,unknown>, s:
 
 // Claude Plan usage: seven_day (weekly) preferred over five_hour, both reported
 // as `utilization` (0-100) with a `resets_at` timestamp.
+// A `sk-ant-oat...` token from `claude setup-token` is a 1-year access token, so it
+// is used directly against the usage API with no refresh round trip.
+const claudeHeaders = (token:string) => ({Authorization:`Bearer ${token}`,'anthropic-beta':'oauth-2025-04-20','User-Agent':'claude-cli/1.0 (external, cli)',Accept:'application/json'});
+const isClaudeSetupToken = (config:Record<string,unknown>) => config.oauth === true && typeof config.access_token === 'string' && config.access_token.trim().startsWith(CLAUDE_SETUP_TOKEN_PREFIX);
 async function claudePlanSnapshot(env:Env, e:Entry, config:Record<string,unknown>, s:Snapshot) {
-  const {body} = await oauthGet(env, e, config, 'claude', 'https://api.anthropic.com/api/oauth/usage', token => ({Authorization:`Bearer ${token}`,'anthropic-beta':'oauth-2025-04-20','User-Agent':'claude-cli/1.0 (external, cli)',Accept:'application/json'}), 'Claude usage');
+  const url = 'https://api.anthropic.com/api/oauth/usage';
+  let body:unknown;
+  if(isClaudeSetupToken(config)) {
+    const response = await fetchWithRetry(url, {headers: claudeHeaders(String(config.access_token).trim())});
+    if(!response.ok) throw new Error(`Claude usage: ${response.status === 401 || response.status === 403 ? 'setup-token rejected or expired' : response.status === 429 ? 'rate limited' : `request failed (${response.status})`}`);
+    body = await response.json();
+  } else {
+    ({body} = await oauthGet(env, e, config, 'claude', url, claudeHeaders, 'Claude usage'));
+  }
   const root = object(body) ?? {};
   const fiveHour = object(root.five_hour), sevenDay = object(root.seven_day);
   const window = sevenDay ?? fiveHour;
