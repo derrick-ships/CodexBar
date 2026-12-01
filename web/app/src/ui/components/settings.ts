@@ -1,7 +1,7 @@
 import { attr, html, type Html } from '../../lib/html';
 import { icons } from '../../lib/icons';
 import { relativeTime } from '../../lib/format';
-import { brandFor, providerMark } from '../../lib/providers';
+import { baseProviderId, brandFor, providerMark } from '../../lib/providers';
 import type { DeviceToken, VaultEntry } from '../../lib/types';
 
 export interface SettingsState {
@@ -41,18 +41,29 @@ function entrySummary(entry: VaultEntry): string {
       return entry.label;
     }
   }
-  return 'API Key';
+  switch (baseProviderId(entry.provider_id)) {
+    case 'codex':
+    case 'claude':
+      return 'Plan sign-in';
+    case 'grok':
+      return 'Plan token';
+    default:
+      return 'API key';
+  }
 }
 
-function renderEntry(entry: VaultEntry): Html {
+function renderEntry(entry: VaultEntry, grouped: boolean): Html {
   const brand = brandFor(entry.provider_id);
+  const separator = entry.label.indexOf(' · ');
+  const name = grouped && separator >= 0 ? entry.label.slice(separator + 3) : entry.label;
   const needsKey = entry.decrypt_error === true || entry.configured === false;
+  const recovery = ['codex', 'claude', 'grok'].includes(baseProviderId(entry.provider_id)) ? 'Reconnect account' : 'Re-enter key';
   return html`
     <li class="card entry" style="--accent:${brand.accent}">
       <div class="entry-head">
         <span class="provider-badge" data-brand="${brand.key}">${providerMark(brand.key, 20)}</span>
         <div class="entry-text">
-          <p class="entry-title">${entry.label}</p>
+          <p class="entry-title">${name}</p>
           <p class="entry-sub">${entrySummary(entry)}</p>
         </div>
         <div class="entry-actions">
@@ -78,11 +89,27 @@ function renderEntry(entry: VaultEntry): Html {
       </div>
       ${
         needsKey
-          ? html`<p class="reenter" role="alert">${icons.warning()}Re-enter key</p>`
+          ? html`<p class="reenter" role="alert">${icons.warning()}${recovery}</p>`
           : null
       }
     </li>
   `;
+}
+
+function renderAccounts(entries: VaultEntry[]): Html {
+  const accounts = new Map<string, VaultEntry[]>();
+  for (const entry of entries) {
+    const provider = baseProviderId(entry.provider_id);
+    const group = accounts.get(provider) ?? [];
+    group.push(entry);
+    accounts.set(provider, group);
+  }
+  return html`<div class="account-groups">
+    ${Array.from(accounts, ([provider, group]) => html`<div class="account-group">
+      ${group.length > 1 ? html`<h3 class="account-group-title">${brandFor(provider).name}</h3>` : null}
+      <ul class="stack" aria-label="${brandFor(provider).name} accounts">${group.map(entry => renderEntry(entry, group.length > 1))}</ul>
+    </div>`)}
+  </div>`;
 }
 
 function renderToken(token: DeviceToken): Html {
@@ -115,7 +142,7 @@ export function renderSettings(state: SettingsState): Html {
           ? html`<p class="hint" aria-live="polite">Loading…</p>`
           : state.entries.length === 0
             ? html`<div class="card empty">${icons.plus()}<p>Tap Add to connect a provider.</p></div>`
-            : html`<ul class="stack">${state.entries.map(renderEntry)}</ul>`}
+            : renderAccounts(state.entries)}
         <button type="button" class="section-action" data-action="add-entry">
           ${icons.plus()}Add another account
         </button>

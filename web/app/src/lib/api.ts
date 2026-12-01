@@ -1,3 +1,5 @@
+import type { RefreshOutcome, WriteMode } from './types';
+
 const BASE = '/api';
 
 export class ApiError extends Error {
@@ -29,13 +31,13 @@ function messageFor(data: unknown, fallback: string): string {
   return fallback;
 }
 
-async function send(method: string, path: string, body?: unknown): Promise<unknown> {
+async function send(method: string, path: string, body?: unknown, headers: Record<string,string> = {}): Promise<unknown> {
   let response: Response;
   try {
     response = await fetch(BASE + path, {
       method,
       credentials: 'same-origin',
-      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+      headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
@@ -55,21 +57,22 @@ export const api = {
     return (data ?? {}) as { github_login?: string };
   },
   dashboard: () => send('GET', '/dashboard') as Promise<import('./types').DashboardResponse>,
-  refresh: () => send('POST', '/refresh') as Promise<{ ok: boolean }>,
+  refresh: () => send('POST', '/refresh') as Promise<RefreshOutcome>,
   logout: () => send('POST', '/auth/logout') as Promise<null>,
   oauth: {
     start: (provider: string) =>
       send('POST', '/oauth/start', { provider }) as Promise<{ authorize_url: string }>,
-    complete: (provider: string, input: string) =>
-      send('POST', '/oauth/complete', { provider, input }) as Promise<{ ok: boolean }>,
+    complete: (provider: string, input: string, account: { mode: WriteMode; id: string; slug?: string; label: string }) =>
+      send('POST', '/oauth/complete', { provider, input, ...account }) as Promise<{ ok: boolean }>,
   },
   vault: {
     list: () => send('GET', '/vault') as Promise<import('./types').VaultEntry[]>,
-    save: (id: string, entry: import('./types').VaultWrite, refreshNow = false) =>
+    save: (id: string, entry: import('./types').VaultWrite, mode: WriteMode) =>
       send(
         'PUT',
-        `/vault/${encodeURIComponent(id)}${refreshNow ? '?refresh=1' : ''}`,
+        `/vault/${encodeURIComponent(id)}?refresh=1`,
         entry,
+        mode === 'create' ? { 'If-None-Match': '*' } : { 'If-Match': '*' },
       ) as Promise<{ id: string }>,
     remove: (id: string) => send('DELETE', `/vault/${encodeURIComponent(id)}`) as Promise<null>,
   },

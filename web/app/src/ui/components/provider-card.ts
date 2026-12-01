@@ -92,7 +92,15 @@ function heroValue(snapshot: Snapshot, pct: number | null): string | null {
  * while plan windows without a balance read "38% left".
  */
 function metricValue(snapshot: Snapshot, pct: number | null): string | null {
+  if (snapshot.measurement_kind === 'configured' && snapshot.limit_usd !== null) return money(snapshot.limit_usd);
   if (snapshot.remaining_usd !== null) return money(snapshot.remaining_usd);
+  const details = parsedDetails(snapshot);
+  if (snapshot.measurement_kind === 'balance' && snapshot.currency && snapshot.currency !== 'USD' && typeof details?.balance === 'number') {
+    return `${details.balance.toLocaleString('en-US')} ${snapshot.currency}`;
+  }
+  if (snapshot.measurement_kind === 'credits' && typeof details?.remaining_credits === 'number') {
+    return `${details.remaining_credits.toLocaleString('en-US')} credits`;
+  }
   if (pct !== null) return `${percent(pct)} left`;
   if (snapshot.status === 'error') return null;
   return snapshot.primary_label;
@@ -105,6 +113,9 @@ function metricValue(snapshot: Snapshot, pct: number | null): string | null {
  */
 function metricLabel(snapshot: Snapshot, pct: number | null): string {
   const windowName = detailString(parsedDetails(snapshot), 'window');
+  if (snapshot.measurement_kind === 'configured') return snapshot.limit_usd !== null ? 'Configured budget' : 'Configuration';
+  if (snapshot.measurement_kind === 'budget_headroom') return snapshot.remaining_usd !== null ? 'Budget remaining' : 'Spending';
+  if (snapshot.measurement_kind === 'balance') return 'Balance';
   if (windowName) return windowName;
   if (snapshot.remaining_usd !== null && pct !== null) return `${percent(pct)} left`;
   return limitLabel(snapshot);
@@ -238,7 +249,8 @@ export function renderProviderCard(snapshot: Snapshot, index: number, openDetail
   const limit = metricLabel(snapshot, pct);
   const showBar = pct !== null;
   const resets = resetLine(snapshot.reset_at);
-  const updated = updatedAgo(snapshot.updated_at);
+  const observedAt = snapshot.last_success_at === undefined ? snapshot.updated_at : snapshot.last_success_at;
+  const updated = observedAt ? updatedAgo(observedAt) : 'No successful reading';
   const error = cardError(snapshot);
 
   return html`
@@ -317,7 +329,7 @@ export function renderProviderCard(snapshot: Snapshot, index: number, openDetail
       </button>
       ${snapshot.status === 'error' ? html`<div class="card-actions error-actions">${renderCardActions(snapshot.provider_id)}</div>` : null}
       <div class="details" id="${panelId}" ${attr(!openDetails && 'hidden')}>
-                <dl>
+         ${openDetails ? html`<dl>
                   ${
                     snapshot.status === 'error'
                       ? html`<dt>Status</dt><dd>${icons.warning()}Error</dd>`
@@ -337,10 +349,21 @@ export function renderProviderCard(snapshot: Snapshot, index: number, openDetail
                       : null
                   }
                 </dl>
-                ${snapshot.status === 'error' ? null : renderCardActions(snapshot.provider_id)}
+                ${snapshot.status === 'error' ? null : renderCardActions(snapshot.provider_id)}` : null}
       </div>
     </article>
   `;
+}
+
+export function orderedSnapshots(snapshots: Snapshot[]): Snapshot[] {
+  const groups = new Map<string, Snapshot[]>();
+  for (const snapshot of snapshots) {
+    const provider = baseProviderId(snapshot.provider_id);
+    const siblings = groups.get(provider);
+    if (siblings) siblings.push(snapshot);
+    else groups.set(provider, [snapshot]);
+  }
+  return Array.from(groups.values()).flat();
 }
 
 export function renderProviderList(snapshots: Snapshot[], open: Set<string>): Html {
@@ -348,8 +371,8 @@ export function renderProviderList(snapshots: Snapshot[], open: Set<string>): Ht
     /* No dead empty card: the live template grid is the empty state. */
     return renderEmptyDashboard();
   }
-  return html`<div class="grid" role="list">${snapshots.map(
+  return html`<div class="grid" role="list">${orderedSnapshots(snapshots).map(
     (snapshot, index) =>
-      html`<div role="listitem">${renderProviderCard(snapshot, index, open.has(snapshot.provider_id))}</div>`,
+      html`<div role="listitem" data-account="${snapshot.provider_id}">${renderProviderCard(snapshot, index, open.has(snapshot.provider_id))}</div>`,
   )}</div>`;
 }

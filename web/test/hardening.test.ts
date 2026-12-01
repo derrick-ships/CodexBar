@@ -1,6 +1,6 @@
+import {applyMigrations} from './migrations';
 import {beforeAll, afterAll, beforeEach, describe, it, expect, vi} from 'vitest';
 import {Miniflare} from 'miniflare';
-import {readFileSync} from 'node:fs';
 import worker from '../src/worker/index';
 import {hash, encrypt} from '../src/worker/crypto';
 import {refresh, validateEndpointUrl, validateAuthHeader} from '../src/worker/refresh';
@@ -12,7 +12,7 @@ const ctx:any={waitUntil(){}};
 const request=async(path:string,method='GET',body?:unknown,headers:Record<string,string>={})=>worker.fetch(new Request('https://example.com'+path,{method,headers:{...(body===undefined?{}:{'Content-Type':'application/json'}),...headers},body:body===undefined?undefined:JSON.stringify(body)}),env,ctx);
 const logged=(path:string,method='GET',body?:unknown)=>request(path,method,body,{Cookie:'session=test-session'});
 
-beforeAll(async()=>{db=await mf.getD1Database('DB'); env.DB=db; for(const sql of readFileSync('migrations/0001_init.sql','utf8').split(';').filter(x=>x.trim())) await db.prepare(sql).run();});
+beforeAll(async()=>{db=await mf.getD1Database('DB'); env.DB=db; await applyMigrations(db);});
 beforeEach(async()=>{vi.restoreAllMocks(); for(const table of ['sessions','vault_entries','device_tokens','snapshots','sync_metadata']) await db.prepare(`DELETE FROM ${table}`).run(); await db.prepare('INSERT INTO sessions VALUES (?,?,?,?)').bind(await hash('test-session'),'derrick-ships','2099-01-01','2025-01-01').run();});
 afterAll(async()=>{await mf.dispose();});
 

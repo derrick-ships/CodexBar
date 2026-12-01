@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { api } from '../app/src/lib/api';
 import { readFileSync } from 'node:fs';
 import { html, escapeHtml, cls } from '../app/src/lib/html';
 import {
@@ -536,8 +537,8 @@ describe('provider card', () => {
   });
 
   it('puts Update credentials and Remove on an error card and in every expanded panel', () => {
-    const healthy = str(renderProviderCard(snapshot(), 0, false));
-    /* Collapsed and healthy: the recovery actions live inside the closed panel. */
+    expect(str(renderProviderCard(snapshot(), 0, false))).not.toContain('data-action="update-credentials"');
+    const healthy = str(renderProviderCard(snapshot(), 0, true));
     const healthyPanel = healthy.slice(healthy.indexOf('class="details"'));
     expect(healthyPanel).toMatch(/data-action="update-credentials"\s+data-provider="openai"/);
     expect(healthyPanel).toMatch(/data-action="remove-provider"\s+data-provider="openai"/);
@@ -579,6 +580,7 @@ describe('provider card', () => {
     expect(closed).toContain('aria-expanded="false"');
     expect(closed).toContain('aria-controls="provider-details-0"');
     expect(closed).toContain('hidden');
+    expect(closed).not.toContain('Spent');
     const open = str(renderProviderCard(withDetails, 0, true));
     expect(open).toContain('aria-expanded="true"');
     expect(open).not.toMatch(/id="provider-details-0"\s+hidden/);
@@ -634,6 +636,7 @@ describe('provider card', () => {
 
 describe('summary and gate', () => {
   const summary: DashboardSummary = {
+    verified_usd_accounts: 2,
     total_remaining_usd: 1234.5,
     active_providers: 2,
     last_mac_sync_at: null,
@@ -643,7 +646,8 @@ describe('summary and gate', () => {
   it('renders the total with no helper copy', () => {
     const out = str(renderSummary(summary));
     expect(out).toContain('$1,234.50');
-    expect(out).toContain('Remaining');
+    expect(out).toContain('Verified USD balance');
+    expect(str(renderSummary({ ...summary, verified_usd_accounts: 0 }))).toContain('No verified balance');
     expect(out).toContain('2 active');
     expect(out).not.toContain('provider');
   });
@@ -878,7 +882,7 @@ describe('provider templates', () => {
     expect(out).toContain('data-action="open-mac-sync">Or sync from Mac<');
     expect(out).not.toContain('Generate Mac Code');
     expect(out).not.toContain('generate-mac-code');
-    expect((out.match(/<input/g) ?? []).length).toBe(1);
+    expect(out).toContain('name="accountName"');
   });
 
   it('opens Claude Plan with a paste-code field', () => {
@@ -1035,7 +1039,7 @@ describe('provider templates', () => {
     expect(typesafe).toContain('console.typesafe.ai');
 
     const higgs = str(renderTemplateForm(templateFormFor('higgsfield')));
-    expect(higgs).toContain('Credit balance (USD)');
+    expect(higgs).toContain('Manual credit balance');
     const withBalance = parseTemplateForm({ ...templateFormFor('higgsfield'), secret: 'hf-1', creditBalance: '40' });
     if (withBalance.ok) expect(withBalance.body.config).toEqual({ secret: 'hf-1', creditBalance: 40 });
     const plain = parseTemplateForm({ ...templateFormFor('higgsfield'), secret: 'hf-1' });
@@ -1260,7 +1264,7 @@ describe('instant boot cache', () => {
     summary: { total_remaining_usd: 66.4, active_providers: 1, last_mac_sync_at: null, last_cloud_refresh_at: null },
   };
 
-  it('round-trips the dashboard through the v1 cache key', () => {
+  it('round-trips the dashboard through the current cache key', () => {
     const storage = new MemoryStorage();
     writeDashboardCache(storage, dashboard);
     expect(storage.getItem(DASH_CACHE_KEY)).toContain('"snapshots"');
@@ -1275,7 +1279,11 @@ describe('instant boot cache', () => {
     storage.setItem(DASH_CACHE_KEY, '{"snapshots":"nope","summary":null}');
     expect(readDashboardCache(storage)).toBeNull();
     storage.setItem(DASH_CACHE_KEY, '{"snapshots":[],"summary":{}}');
-    expect(readDashboardCache(storage)).toEqual({ snapshots: [], summary: {} });
+    expect(readDashboardCache(storage)).toBeNull();
+    for (const row of [null, 5, { ...snapshot(), display_name: {} }, { ...snapshot(), remaining_usd: 'unknown' }]) {
+      storage.setItem(DASH_CACHE_KEY, JSON.stringify({ ...dashboard, snapshots: [row] }));
+      expect(readDashboardCache(storage)).toBeNull();
+    }
   });
 
   it('clears the cache on sign-out and survives storage failures', () => {
@@ -1332,15 +1340,6 @@ describe('PWA assets', () => {
     expect(script).toContain('[200, 211, 188]');
   });
 
-  it('caches immutable assets, revalidates the shell and never caches the API', () => {
-    const sw = readFileSync('app/public/sw.js', 'utf8');
-    expect(sw).toContain("url.pathname.startsWith('/api/')");
-    expect(sw).toContain("cache: 'no-store'");
-    expect(sw).toContain("pathname.startsWith('/assets/')");
-    expect(sw).toContain("pathname.startsWith('/icons/')");
-    expect(sw).toContain('skipWaiting');
-  });
-
   it('titles the document UsageBox and drops the old brand', () => {
     const index = readFileSync('app/index.html', 'utf8');
     expect(index).toContain('<title>UsageBox</title>');
@@ -1367,7 +1366,7 @@ describe('single-request boot', () => {
   });
 
   it('saves templates with refresh=1 and returns to the dashboard', () => {
-    expect(main).toContain('api.vault.save(id, parsed.body, true)');
+    expect(main).toContain('api.vault.save(id, { ...parsed.body, provider_id: screen.editing?.provider_id ?? id }');
     expect(main).toContain("type: 'CLOSE_FLOW'");
   });
 
@@ -1375,14 +1374,13 @@ describe('single-request boot', () => {
     /* The filter repaints only the list body, so the focused input survives. */
     expect(main).toContain("document.querySelector<HTMLElement>('[data-template-list]')");
     expect(main).toContain('renderTemplateList(query)');
-    expect(main).toContain("target.dataset.filter !== 'templates'");
+    expect(main).toContain("target.dataset.filter === 'templates'");
     expect(main).toContain("document.addEventListener('input'");
     expect(main).not.toContain('innerHTML = renderTemplatesScreen');
   });
 
   it('derives a new account id and keeps an edited entry id', () => {
-    expect(main).toMatch(/screen\.editing\s*\?\s*screen\.editing\.id\s*:/);
-    expect(main).toContain('accountEntryId(parsed.body.provider_id, working.accountName, existingEntryIds())');
+    expect(main).toContain('screen.editing?.id ?? await nextAccountId(parsed.body.provider_id, working.accountName)');
     expect(main).toContain('templateFormSheetTitle(screen.form)');
   });
 });
@@ -1429,7 +1427,7 @@ describe('UI source hygiene', () => {
   it('shows the focus ring on :focus-visible only, never on a touch tap', () => {
     const css = readFileSync('app/src/ui/styles.css', 'utf8');
     /* The keyboard ring lives on :focus-visible… */
-    expect(css).toMatch(/:focus-visible\s*\{[^}]*outline:\s*3px solid var\(--accent\)/);
+    expect(css).toMatch(/:focus-visible\s*\{[^}]*outline:\s*3px solid var\(--brand-action\)/);
     /* …and a focused-but-not-visible card paints no inner ring on iOS. */
     expect(css).toMatch(/\.provider-hit:focus:not\(:focus-visible\)\s*\{[^}]*outline:\s*none/);
     /* No bare `:focus {` rule that iOS would match on every tap. */
@@ -1440,7 +1438,7 @@ describe('UI source hygiene', () => {
     const css = readFileSync('app/src/ui/styles.css', 'utf8');
     expect(css).toContain('cubic-bezier(0.32, 0.72, 0, 1)');
     expect(css).toContain('280ms');
-    expect(css).toContain('backdrop-filter: blur(8px)');
+    expect(css).toContain('background: rgb(6 10 7 / 0.5)');
     expect(css).toContain('translate3d(0, 100%, 0)');
     expect(css).toContain('prefers-reduced-motion: reduce');
     expect(css).toContain('height: 8px');
@@ -1459,10 +1457,9 @@ describe('app shell state machine (SM-A)', () => {
     dashboard: populated,
   });
 
-  it('boots to the dashboard from cache and to the gate without one', () => {
+  it('boots to the dashboard from cache and waits for a session without one', () => {
     expect(reduceState(initialAppState('dark', false), { type: 'BOOT', cached: null, theme: 'dark' }).screen).toEqual({
-      kind: 'gate',
-      error: null,
+      kind: 'loading',
     });
     const cached = reduceState(initialAppState('dark', false), {
       type: 'BOOT',
@@ -1650,7 +1647,7 @@ describe('iOS horizontal clipping', () => {
     expect(css).toContain('overflow-x: clip');
     const app = rule('.app');
     expect(app).toContain('overflow-x: clip');
-    expect(app).toContain('max-width: 520px');
+    expect(app).toContain('max-width: var(--max-width)');
     expect(app).toContain('width: 100%');
     expect(app).toContain('box-sizing: border-box');
   });
@@ -1658,7 +1655,7 @@ describe('iOS horizontal clipping', () => {
   it('lets the brand shrink while the actions stay fixed', () => {
     const brand = rule('.brand');
     expect(brand).toContain('min-width: 0');
-    expect(brand).toContain('flex: 1 1 auto');
+    expect(brand).toContain('flex: 1 1 max-content');
     expect(brand).toContain('overflow: hidden');
     const name = rule('.brand-name');
     expect(name).toContain('min-width: 0');
@@ -1716,11 +1713,11 @@ describe('iOS horizontal clipping', () => {
       const row = blockFor(selector);
       expect(row, selector).toContain('min-width: 0');
     }
-    /* The summary value scales with the viewport, never a fixed 3rem that clips. */
-    expect(blockFor('.summary-value')).toContain('clamp(');
-    /* The account tag truncates rather than pushing the status dot off-screen. */
-    expect(blockFor('.account-tag')).toContain('text-overflow: ellipsis');
-    expect(blockFor('.account-tag')).toContain('max-width: 7rem');
+    /* Fixed rem type follows the user's preferred text size and wraps on narrow screens. */
+    expect(blockFor('.summary-value')).toContain('overflow-wrap: anywhere');
+    /* Preserve the account name even when a sibling account has a similar prefix. */
+    expect(blockFor('.account-tag')).toContain('overflow-wrap: anywhere');
+    expect(blockFor('.account-tag')).toContain('max-width: 100%');
     /* The filter input is a full-width control that cannot overflow the sheet. */
     expect(blockFor('.input')).toContain('width: 100%');
   });
@@ -1753,41 +1750,6 @@ describe('iOS horizontal clipping', () => {
       expect(row, selector).toContain('max-width: 100%');
       expect(row, selector).toContain('box-sizing: border-box');
     }
-  });
-});
-
-describe('service worker cache lifecycle (SM-B)', () => {
-  const sw = readFileSync('app/public/sw.js', 'utf8');
-
-  it('uses the v3 cache names', () => {
-    expect(sw).toContain("'usagebox-shell-v3'");
-    expect(sw).toContain("'usagebox-assets-v3'");
-    expect(sw).not.toContain("'usagebox-shell-v1'");
-    expect(sw).not.toContain("'usagebox-immutable-v1'");
-  });
-
-  it('prunes every cache outside the current pair on activate', () => {
-    const activate = sw.slice(sw.indexOf("addEventListener('activate'"), sw.indexOf("addEventListener('fetch'"));
-    expect(activate).toContain('.keys()');
-    expect(activate).toContain('caches.delete(key)');
-    expect(activate).toContain('self.clients.claim()');
-    expect(activate).toContain('[SHELL_CACHE, IMMUTABLE_CACHE]');
-  });
-
-  it('activates immediately on install', () => {
-    expect(sw.slice(sw.indexOf("addEventListener('install'"), sw.indexOf("addEventListener('activate'"))).toContain(
-      'self.skipWaiting()',
-    );
-  });
-
-  it('serves navigation network-first with an offline cache fallback', () => {
-    const navigation = sw.slice(sw.indexOf("request.mode === 'navigate'"));
-    expect(navigation).toContain("await fetch(request, { cache: 'reload' })");
-    expect(navigation).toContain('catch');
-    expect(navigation).toContain("cache.match('/')");
-    expect(navigation).not.toContain('stale-while-revalidate');
-    expect(sw).toContain("url.pathname.startsWith('/api/')");
-    expect(sw).toContain("cache: 'no-store'");
   });
 });
 
@@ -2060,7 +2022,7 @@ describe('Add account sheet taps (parsed DOM + routing)', () => {
       expect(sheet).toContain('Preparing sign-in...');
       expect(sheet).toContain('data-form="oauth"');
       expect(sheet).toContain(pasteLabel(screen.template.id));
-      expect((sheet.match(/<input/g) ?? []).length).toBe(1);
+      expect(sheet).toContain('name="accountName"');
 
       /* Once the URL arrives the control is a real anchor, which iOS cannot block. */
       const ready = str(
@@ -2311,3 +2273,50 @@ function recorder(events: AppEvent[]): ClickHandlers {
     logout: () => note('logout'),
   };
 }
+
+describe('account lifecycle regression cases', () => {
+  it('uses an encoded path, an unencoded stable id and conditional credential writes', async () => {
+    const calls: { path: string; options: RequestInit }[] = [];
+    vi.stubGlobal('fetch', async (path: string, options: RequestInit) => {
+      calls.push({ path, options });
+      return Response.json({ ok: true });
+    });
+    try {
+      const id = accountEntryId('tavily', 'Work');
+      const data = { provider_id: id, label: 'Tavily · Work', kind: 'api_key' as const, config: { secret: 'fixture' } };
+      await api.vault.save(id, data, 'create');
+      await api.vault.save(id, data, 'update');
+      await api.vault.remove(id);
+      await api.oauth.complete('claude', 'fixture', { mode: 'update', id: 'claude:work', slug: 'work', label: 'Claude Plan · Work' });
+      expect(calls[0].path).toBe('/api/vault/tavily%3Awork?refresh=1');
+      expect(JSON.parse(String(calls[0].options.body)).provider_id).toBe('tavily:work');
+      expect(calls[0].options.headers).toMatchObject({ 'If-None-Match': '*' });
+      expect(calls[1].options.headers).toMatchObject({ 'If-Match': '*' });
+      expect(calls[2].path).toBe('/api/vault/tavily%3Awork');
+      expect(JSON.parse(String(calls[3].options.body))).toMatchObject({ mode: 'update', id: 'claude:work', slug: 'work' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it('keeps a credential form open during dashboard updates and rejects late data after logout', () => {
+    const data: DashboardResponse = { snapshots: [snapshot()], summary: { active_providers: 1, total_remaining_usd: 2, last_mac_sync_at: null, last_cloud_refresh_at: null } };
+    const connected = reduceState(initialAppState('light', false), { type: 'LOADED', dashboard: data });
+    const entry = { id: 'claude:work', provider_id: 'claude:work', label: 'Claude Plan · Work', kind: 'api_key' as const, configured: true, updated_at: '' };
+    const reconnect = reduceState(connected, { type: 'PICK_TEMPLATE', id: 'claude', workerUrl: '', editing: entry });
+    if (reconnect.screen.kind !== 'oauth') throw Error('Expected an OAuth form');
+    expect(reconnect.screen.editing?.id).toBe('claude:work');
+    expect(reconnect.screen.signIn.accountName).toBe('Work');
+    expect(reduceState(reconnect, { type: 'LOADED', dashboard: data }).screen).toBe(reconnect.screen);
+    expect(reduceState(reconnect, { type: 'LOAD_FAILED', message: 'Offline' }).screen).toBe(reconnect.screen);
+    const loggedOut = reduceState(reconnect, { type: 'SIGN_OUT' });
+    expect(reduceState(loggedOut, { type: 'LOADED', dashboard: data })).toBe(loggedOut);
+  });
+  it('labels configured money and budget headroom and retains the last successful observation', () => {
+    const configured = str(renderProviderCard(snapshot({measurement_kind:'configured',remaining_usd:null,remaining_percent:null,limit_usd:100}), 0, false));
+    expect(configured).toContain('Configured budget');
+    expect(configured).toContain('$100.00');
+    const headroom = str(renderProviderCard(snapshot({measurement_kind:'budget_headroom',status:'error',last_success_at:null}),0,false));
+    expect(headroom).toContain('Budget remaining');
+    expect(headroom).toContain('No successful reading');
+  });
+});

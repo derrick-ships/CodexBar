@@ -78,6 +78,20 @@ export async function complete(r:Request, env:Env, now=new Date()):Promise<Respo
   const body:unknown = await r.json().catch(() => null);
   if(!isObject(body) || !isProvider(body.provider) || typeof body.input !== 'string') return bad('Invalid provider or input');
   const provider = body.provider;
+  const mode = body.mode ?? 'create';
+  if(mode !== 'create' && mode !== 'update') return bad('Invalid account operation');
+  const slug = typeof body.slug === 'string' ? body.slug.trim().toLowerCase() : '';
+  if(slug && !/^[a-z0-9][a-z0-9._-]{0,40}$/.test(slug)) return bad('Invalid account slug');
+  const id = mode === 'update' ? body.id : slug ? `${provider}:${slug}` : provider;
+  if(typeof id !== 'string' || !id || id.length > 2048) return bad('Invalid account id');
+  const entry = await env.DB.prepare('SELECT provider_id,label,encrypted_payload FROM vault_entries WHERE id=?').bind(id)
+    .first<{provider_id:string;label:string;encrypted_payload:string}>();
+  if(mode === 'update' && (!entry || entry.provider_id.split(':')[0] !== provider)) return bad('Account not found',404);
+  if(mode === 'create' && entry) return bad('This account already exists. Choose another account name or reconnect the existing account.',409);
+  const provided = typeof body.label === 'string' ? body.label.trim() : '';
+  if(provided.length > 80) return bad('Account label is too long');
+  const defaultLabel = provider === 'codex' ? 'ChatGPT Plan' : 'Claude Plan';
+  const label = provided || entry?.label || (slug ? `${defaultLabel} · ${slug}` : defaultLabel);
   const clear = {'Set-Cookie': `${PKCE_COOKIE}=; ${COOKIE_FLAGS}; Max-Age=0`};
   const pasted = body.input.trim();
   // A pasted setup token needs no PKCE session: it is not an authorization code.
@@ -97,21 +111,15 @@ export async function complete(r:Request, env:Env, now=new Date()):Promise<Respo
   const expiresAt = tokens.expires_in ? new Date(now.getTime() + tokens.expires_in * 1000).toISOString() : null;
   const config = {oauth:true,access_token:tokens.access_token,refresh_token:tokens.refresh_token ?? null,expires_at:expiresAt,account_id:tokens.account_id ?? null};
   const encrypted = await encrypt(env.VAULT_MASTER_KEY, config);
-  // Multi-account: an optional slug namespaces the entry so a user can hold several
-  // ChatGPT/Claude accounts at once (`codex:personal`, `codex:work`). The id AND
-  // provider_id both carry the slug so the dashboard keeps one card per account;
-  // refresh.ts dispatches on baseProviderId() so the same fetcher still runs.
-  const slug = typeof body.slug === 'string' ? body.slug.trim().toLowerCase() : '';
-  if(slug && !/^[a-z0-9][a-z0-9._-]{0,40}$/.test(slug)) return bad('Invalid account slug');
-  const id = slug ? `${provider}:${slug}` : provider;
-  const provided = typeof body.label === 'string' ? body.label.trim() : '';
-  const defaultLabel = provider === 'codex' ? 'ChatGPT Plan' : 'Claude Plan';
-  const label = provided && provided.length <= 80 ? provided : (slug ? `${defaultLabel} · ${slug}` : defaultLabel);
-  // `kind` is constrained to api_key/openai_budget/custom_endpoint by 0001_init.sql,
-  // so OAuth entries ride in as api_key with an `{oauth:true}` config payload —
-  // no D1 migration required.
-  await env.DB.prepare('INSERT INTO vault_entries (id,provider_id,label,kind,encrypted_payload,iv,updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET provider_id=excluded.provider_id,label=excluded.label,kind=excluded.kind,encrypted_payload=excluded.encrypted_payload,iv=excluded.iv,updated_at=excluded.updated_at').bind(id, id, label, 'api_key', encrypted.encrypted_payload, encrypted.iv, now.toISOString()).run();
+  // Create and reconnect are distinct operations. A racing create can never
+  // overwrite the winner, and an edit cannot resurrect a removed credential.
+  const saved = mode === 'create'
+    ? await env.DB.prepare('INSERT INTO vault_entries (id,provider_id,label,kind,encrypted_payload,iv,updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING')
+        .bind(id,id,label,'api_key',encrypted.encrypted_payload,encrypted.iv,now.toISOString()).run()
+    : await env.DB.prepare('UPDATE vault_entries SET label=?,encrypted_payload=?,iv=?,updated_at=? WHERE id=? AND encrypted_payload=?')
+        .bind(label,encrypted.encrypted_payload,encrypted.iv,now.toISOString(),id,entry!.encrypted_payload).run();
+  if(!saved.meta.changes) return Response.json({error:'Account changed during sign-in. Reopen it and try again.'},{status:409,headers:clear});
   let snapshot:Snapshot|null = null;
   try { await refresh(env, now, id); snapshot = await env.DB.prepare('SELECT * FROM snapshots WHERE provider_id = ?').bind(id).first<Snapshot>(); } catch { /* sign-in succeeded; usage refresh can retry later */ }
-  return Response.json({ok:true,...(snapshot ? {snapshot} : {})},{headers:clear});
+  return Response.json({ok:true,id,...(snapshot ? {snapshot} : {})},{headers:clear});
 }

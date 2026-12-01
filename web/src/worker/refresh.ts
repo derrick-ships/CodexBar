@@ -52,7 +52,7 @@ export function validateAuthHeader(value: unknown): string | null {
 
 export function billingCycle(day:number, now=new Date()) { const boundary=(year:number,month:number) => new Date(Date.UTC(year,month,Math.min(day,new Date(Date.UTC(year,month+1,0)).getUTCDate()))); let year=now.getUTCFullYear(), month=now.getUTCMonth(); let start=boundary(year,month); if(now<start) {month--; start=boundary(year,month);} return {start,next:boundary(year,month+1)}; }
 function path(value:unknown, p:unknown):unknown { if(typeof p!=='string' || !p) return undefined; return p.split('.').reduce<unknown>((v,k)=>v && typeof v==='object' ? (v as Record<string,unknown>)[k] : undefined,value); }
-function numeric(value:unknown):number|null { if(value===null || value===undefined || value==='') return null; const n=Number(value); return Number.isFinite(n)?n:null; }
+function numeric(value:unknown):number|null { if(typeof value !== 'number' && !(typeof value === 'string' && value.trim())) return null; const n=Number(value); return Number.isFinite(n)?n:null; }
 function message(error:unknown) { return error instanceof Error ? error.message : 'provider failed'; }
 function mergeError(details:string|null|undefined, text:string):string { let base:Record<string,unknown>={}; if(typeof details==='string') { try { const parsed:unknown=JSON.parse(details); if(parsed && typeof parsed==='object' && !Array.isArray(parsed)) base=parsed as Record<string,unknown>; } catch {} } return JSON.stringify({...base,error:text}); }
 function preserveLastGood(s:Snapshot, existing:Snapshot|null) { if(!existing) return; s.remaining_usd??=existing.remaining_usd ?? null; s.limit_usd??=existing.limit_usd ?? null; s.remaining_percent??=existing.remaining_percent ?? null; s.reset_at??=existing.reset_at ?? null; }
@@ -141,8 +141,11 @@ async function deepseekSnapshot(config:Record<string,unknown>, s:Snapshot) {
   const balance = numeric(info?.total_balance);
   const available = body.is_available === true || body.is_available === 'true';
   if(balance === null) { s.status='error'; s.details_json=mergeError(s.details_json,`DeepSeek balance_infos had no numeric total_balance (${JSON.stringify(body.balance_infos ?? null)})`); return; }
-  s.remaining_usd = balance;
-  s.details_json = JSON.stringify({is_available:available,currency:info?.currency ?? null,total_balance:balance,balance_infos:infos});
+  const currency = String(info?.currency ?? '').toUpperCase();
+  if(!/^[A-Z]{3}$/.test(currency)) throw new Error('DeepSeek balance has no recognizable currency');
+  if(currency === 'USD') s.remaining_usd = balance;
+  else s.primary_label = `${balance} ${currency}`;
+  s.details_json = JSON.stringify({measurement_kind:'balance',is_available:available,currency,balance,total_balance:balance,balance_infos:infos});
 }
 
 // --- Shared helpers for the console/session providers -----------------------
@@ -192,10 +195,34 @@ function anthropicAmountUSD(value:unknown):number|null {
   const n = Number(trimmed);
   return Number.isFinite(n) && n >= 0 ? n / 100 : null;
 }
+// A valid empty report has zero spend. A missing array, unrecognized currency
+// or incomplete page means that the total is unknown.
+function costPage(data:Record<string,unknown>, anthropic:boolean):number {
+  if(!Array.isArray(data.data)) throw new Error('Cost report is missing its data array');
+  let total = 0;
+  for(const bucket of data.data) {
+    if(!Array.isArray(bucket?.results)) throw new Error('Cost report is missing bucket results');
+    for(const row of bucket.results) {
+      const currency = anthropic ? row?.currency : row?.amount?.currency;
+      if(currency != null && String(currency).toUpperCase() !== 'USD') throw new Error('Cost report includes a non-USD amount');
+      const amount = anthropic ? anthropicAmountUSD(row?.amount) : numeric(row?.amount?.value);
+      if(amount === null) throw new Error('Cost report includes an unreadable amount');
+      total += amount;
+    }
+  }
+  return total;
+}
+function nextCostPage(data:Record<string,unknown>, pages:number):string|null {
+  if(data.has_more === false || data.has_more === undefined) return null;
+  if(data.has_more !== true || typeof data.next_page !== 'string' || !data.next_page || pages >= OPENAI_MAX_PAGES) {
+    throw new Error('Cost report is incomplete');
+  }
+  return data.next_page;
+}
 // sk-ant-admin-... keys read the official Admin Cost Report API for the billing cycle.
 async function claudeAdminSnapshot(config:Record<string,unknown>, s:Snapshot, now:Date) {
   const key = String(config.secret).trim();
-  const budget = numeric(config.monthlyBudgetUSD) ?? 100;
+  const budget = numeric(config.monthlyBudgetUSD);
   const resetDay = numeric(config.resetDayOfMonth) ?? 1;
   const day = Number.isInteger(resetDay) && resetDay >= 1 && resetDay <= 31 ? resetDay : 1;
   const cycle = billingCycle(day, now);
@@ -208,19 +235,16 @@ async function claudeAdminSnapshot(config:Record<string,unknown>, s:Snapshot, no
   for(;;) {
     const body = object(await fetchJson(url, headers, 'Claude Admin cost report'));
     if(!body) throw new Error('Claude Admin cost report was not an object');
-    for(const bucket of Array.isArray(body.data) ? body.data.map(object).filter((b):b is Record<string,unknown> => !!b) : []) {
-      for(const result of Array.isArray(bucket.results) ? bucket.results.map(object).filter((r):r is Record<string,unknown> => !!r) : []) {
-        spent += anthropicAmountUSD(result.amount) ?? 0;
-      }
-    }
-    if(body.has_more !== true || typeof body.next_page !== 'string' || !body.next_page || ++pages >= 5) break;
-    url = `https://api.anthropic.com/v1/organizations/cost_report?starting_at=${encodeURIComponent(start.toISOString())}&ending_at=${encodeURIComponent(now.toISOString())}&bucket_width=1d&page=${encodeURIComponent(body.next_page)}`;
+    spent += costPage(body,true);
+    const next = nextCostPage(body,++pages);
+    if(!next) break;
+    url = `https://api.anthropic.com/v1/organizations/cost_report?starting_at=${encodeURIComponent(start.toISOString())}&ending_at=${encodeURIComponent(now.toISOString())}&bucket_width=1d&page=${encodeURIComponent(next)}`;
   }
   s.limit_usd = budget;
-  s.remaining_usd = Math.max(0, budget - spent);
+  s.remaining_usd = budget === null ? null : Math.max(0, budget - spent);
   s.reset_at = cycle.next.toISOString();
-  s.primary_label = 'Monthly budget';
-  s.details_json = JSON.stringify({source:'admin_cost_report',spent,pages:pages + 1});
+  s.primary_label = budget === null ? `$${spent.toFixed(2)} spent` : 'Monthly budget';
+  s.details_json = JSON.stringify({measurement_kind:'budget_headroom',source:'admin_cost_report',spent,pages});
 }
 async function claudePlatformSnapshot(config:Record<string,unknown>, s:Snapshot, now:Date) {
   // The vault label is user-supplied, so a renamed template must not leave the
@@ -256,14 +280,14 @@ async function claudePlatformSnapshot(config:Record<string,unknown>, s:Snapshot,
   try { const spend = object(await fetchJson(`${CLAUDE_PLATFORM}/api/organizations/${selected}/current_spend`,headers,'Claude Console spend')); const minor = numeric(spend?.amount); if(minor !== null && Number.isInteger(minor) && minor >= 0) spent = minor / 10 ** exponent; } catch { /* spend unavailable */ }
   const organization = typeof organizations.find(o => String(o.uuid) === selected)?.name === 'string' ? String(organizations.find(o => String(o.uuid) === selected)?.name) : null;
   const budget = numeric(config.monthlyBudgetUSD), resetDay = numeric(config.resetDayOfMonth);
-  if(budget !== null && budget > 0 && spent !== null) {
+  if(currency === 'USD' && budget !== null && budget > 0 && spent !== null) {
     const day = Number.isInteger(resetDay) && resetDay! >= 1 && resetDay! <= 31 ? resetDay! : 1;
     const cycle = billingCycle(day,now);
     s.limit_usd = budget; s.remaining_usd = Math.max(0,budget - spent); s.reset_at = cycle.next.toISOString(); s.primary_label = 'Monthly budget';
-    s.details_json = JSON.stringify({organization,currency,spent,balance,exponent});
+    s.details_json = JSON.stringify({measurement_kind:'budget_headroom',organization,currency,spent,balance,exponent});
   } else {
-    s.remaining_usd = balance; s.primary_label = 'Prepaid credits';
-    s.details_json = JSON.stringify({organization,currency,balance,spent,exponent});
+    s.remaining_usd = currency === 'USD' ? balance : null; s.primary_label = currency === 'USD' ? 'Prepaid credits' : `${balance} ${currency}`;
+    s.details_json = JSON.stringify({measurement_kind:'balance',organization,currency,balance,spent,exponent});
   }
 }
 
@@ -340,7 +364,7 @@ async function openCodeSnapshot(config:Record<string,unknown>, s:Snapshot) {
     if(month && month.used_usd !== null) { s.remaining_usd = Math.max(0,month.limit_usd - month.used_usd); s.limit_usd = month.limit_usd; }
     else if(fiveHour?.percent_remaining != null) s.remaining_percent = fiveHour.percent_remaining;
     s.primary_label = '5-hour';
-    s.details_json = JSON.stringify({workspace_id:workspace,ends_at:isoDate(access?.endsAt),five_hour:fiveHour,weekly,month});
+    s.details_json = JSON.stringify({measurement_kind:'budget_headroom',workspace_id:workspace,ends_at:isoDate(access?.endsAt),five_hour:fiveHour,weekly,month});
     return;
   }
   // A null Go status means no subscription: confirm the workspace bills pay-as-you-go.
@@ -415,10 +439,9 @@ async function openaiSnapshot(config:Record<string,unknown>, s:Snapshot, now:Dat
     const granted = numeric(body.total_granted), used = numeric(body.total_used), available = numeric(body.total_available);
     if(available === null) throw new Error('OpenAI credit grants had no numeric total_available');
     s.remaining_usd = available;
-    s.limit_usd = budget && budget > 0 ? budget : granted;
-    s.reset_at = budget && budget > 0 ? cycle.next.toISOString() : null;
-    s.primary_label = budget && budget > 0 ? 'Monthly budget' : 'Credit grants';
-    s.details_json = JSON.stringify({source:'credit_grants',total_granted:granted,total_used:used,total_available:available});
+    s.limit_usd = granted;
+    s.primary_label = 'Credit grants';
+    s.details_json = JSON.stringify({measurement_kind:'balance',source:'credit_grants',total_granted:granted,total_used:used,total_available:available});
     return;
   }
   // Clamp the query to at most 31 daily buckets from the cycle start.
@@ -432,18 +455,15 @@ async function openaiSnapshot(config:Record<string,unknown>, s:Snapshot, now:Dat
     const response = await fetchWithRetry(url, {headers:auth});
     if(!response.ok) throw await openaiCostsFailed(response);
     const page = object(await response.json()) ?? {};
-    for(const bucket of Array.isArray(page.data) ? page.data.map(object).filter((b):b is Record<string,unknown> => !!b) : []) {
-      for(const result of Array.isArray(bucket.results) ? bucket.results.map(object).filter((r):r is Record<string,unknown> => !!r) : []) {
-        spent += numeric(object(result.amount)?.value) ?? 0;
-      }
-    }
-    if(page.has_more !== true || typeof page.next_page !== 'string' || !page.next_page || ++pages >= OPENAI_MAX_PAGES) break;
-    url = `${base}&page=${encodeURIComponent(page.next_page)}`;
+    spent += costPage(page,false);
+    const next = nextCostPage(page,++pages);
+    if(!next) break;
+    url = `${base}&page=${encodeURIComponent(next)}`;
   }
   s.limit_usd = budget && budget > 0 ? budget : null;
   s.remaining_usd = s.limit_usd !== null ? Math.max(0, s.limit_usd - spent) : null;
   s.reset_at = cycle.next.toISOString();
-  s.details_json = JSON.stringify({source:'organization_costs',spent,pages:pages + 1});
+  s.details_json = JSON.stringify({measurement_kind:'budget_headroom',source:'organization_costs',spent,pages});
 }
 
 // --- OAuth Plan providers (ChatGPT Plan, Claude Plan) ------------------------
@@ -465,34 +485,45 @@ const CLAUDE_SETUP_TOKEN_PREFIX = 'sk-ant-oat';
 // ever reaches ChatGPT; that is not an expired token, so say so.
 const CODEX_CLOUDFLARE_BLOCKED = 'Blocked by Cloudflare — Mac sync keeps this live';
 
-// Re-reads and decrypts a vault entry's config by id. Returns null when the entry
-// was deleted (or is undecryptable), so callers never trust a stale local copy.
-async function readConfig(env:Env, id:string):Promise<Record<string,unknown>|null> {
-  const row = await env.DB.prepare('SELECT encrypted_payload, iv FROM vault_entries WHERE id = ?').bind(id).first<{encrypted_payload:string;iv:string}>();
-  if(!row) return null;
-  try { return await decrypt(env.VAULT_MASTER_KEY, row.encrypted_payload, row.iv); } catch { return null; }
+class RenewalInProgress extends Error {}
+
+async function readCurrent(env:Env, entry:Entry):Promise<Record<string,unknown>> {
+  const row = await env.DB.prepare('SELECT encrypted_payload, iv FROM vault_entries WHERE id = ?').bind(entry.id).first<{encrypted_payload:string;iv:string}>();
+  if(!row) throw new Error('Credential was removed during refresh');
+  const config = await decrypt(env.VAULT_MASTER_KEY,row.encrypted_payload,row.iv);
+  Object.assign(entry,row);
+  return config;
 }
 
-// Refreshes an OAuth token set and persists it back with compare-and-swap on the
-// exact ciphertext that was read: OAuth refresh tokens are single-use and rotating,
-// so two concurrent refreshes must not clobber each other. When the CAS update loses
-// (`changes === 0`) a concurrent refresh already rotated the entry — its token has
-// been consumed upstream and ours is stale, so we adopt the winning payload instead
-// of overwriting it. Returns the config to use for this run.
+// Acquire the account lease before sending a single-use token upstream. A busy
+// lease skips this refresh; its owner will persist the new reading. The timeout
+// allows another isolate to recover if a Worker terminates during renewal.
 async function renewTokens(env:Env, e:Entry, config:Record<string,unknown>, provider:OAuthProvider):Promise<Record<string,unknown>> {
-  const refreshToken = typeof config.refresh_token === 'string' ? config.refresh_token : '';
-  if(!refreshToken) throw new Error(`${e.provider_id}: access token expired and no refresh token is stored`);
-  const renewed = await refreshAccessToken(provider, refreshToken);
-  const next = {...config, access_token:renewed.access_token, refresh_token: renewed.refresh_token ?? refreshToken, expires_at: renewed.expires_in ? new Date(Date.now() + renewed.expires_in * 1000).toISOString() : config.expires_at ?? null, account_id: renewed.account_id ?? config.account_id ?? null};
-  const encrypted = await encrypt(env.VAULT_MASTER_KEY, next);
-  const result = await env.DB.prepare('UPDATE vault_entries SET encrypted_payload = ?, iv = ?, updated_at = ? WHERE id = ? AND encrypted_payload = ?')
-    .bind(encrypted.encrypted_payload, encrypted.iv, new Date().toISOString(), e.id, e.encrypted_payload).run();
-  if(result.meta.changes === 0) {
-    const winner = await readConfig(env, e.id);
-    if(!winner || typeof winner.access_token !== 'string') throw new Error(`${e.provider_id}: token was rotated by a concurrent refresh`);
-    return winner;
+  const owner = crypto.randomUUID();
+  const now = Date.now();
+  const lease = await env.DB.prepare(`INSERT INTO oauth_renewal_leases (entry_id,owner,expires_at) VALUES (?,?,?)
+    ON CONFLICT(entry_id) DO UPDATE SET owner=excluded.owner, expires_at=excluded.expires_at
+    WHERE oauth_renewal_leases.expires_at <= ?`).bind(e.id,owner,now + 30_000,now).run();
+  if(!lease.meta.changes) throw new RenewalInProgress();
+  try {
+    const revision = e.encrypted_payload;
+    const current = await readCurrent(env,e);
+    if(revision !== e.encrypted_payload) return current;
+    const refreshToken = config.refresh_token;
+    if(typeof refreshToken !== 'string' || !refreshToken) throw new Error('Access token expired and no refresh token is stored');
+    const renewed = await refreshAccessToken(provider, refreshToken);
+    const next = {...current,access_token:renewed.access_token,refresh_token:renewed.refresh_token ?? refreshToken,
+      expires_at:renewed.expires_in ? new Date(Date.now() + renewed.expires_in * 1000).toISOString() : current.expires_at ?? null,
+      account_id:renewed.account_id ?? current.account_id ?? null};
+    const encrypted = await encrypt(env.VAULT_MASTER_KEY,next);
+    const saved = await env.DB.prepare('UPDATE vault_entries SET encrypted_payload=?, iv=?, updated_at=? WHERE id=? AND encrypted_payload=?')
+      .bind(encrypted.encrypted_payload,encrypted.iv,new Date().toISOString(),e.id,revision).run();
+    if(!saved.meta.changes) return await readCurrent(env,e);
+    Object.assign(e,encrypted);
+    return next;
+  } finally {
+    await env.DB.prepare('DELETE FROM oauth_renewal_leases WHERE entry_id=? AND owner=?').bind(e.id,owner).run();
   }
-  return next;
 }
 
 // Runs one authenticated GET, renewing the access token shortly before expiry or on
@@ -520,30 +551,35 @@ async function oauthGet(env:Env, e:Entry, config:Record<string,unknown>, provide
   }
 }
 
-// ChatGPT Plan usage: rate_limit.secondary_window (weekly) preferred over
-// primary_window (5h). Windows report used_percent against a rolling reset.
+// Report the window that currently limits use. A missing counter is unknown.
+function limitingWindow(short:Record<string,unknown>|null, weekly:Record<string,unknown>|null, field:string) {
+  const windows = [{value:short,label:'5h limit'},{value:weekly,label:'Weekly limit'}];
+  return windows.flatMap(({value,label}) => {
+    const percent = percentLeft(value?.[field]);
+    return value && percent !== null ? [{value,label,percent}] : [];
+  }).sort((a,b)=>a.percent-b.percent)[0];
+}
+
 async function codexSnapshot(env:Env, e:Entry, config:Record<string,unknown>, s:Snapshot) {
   const account = typeof config.account_id === 'string' && config.account_id ? config.account_id : null;
   const {body} = await oauthGet(env, e, config, 'codex', 'https://chatgpt.com/backend-api/wham/usage', token => ({Authorization:`Bearer ${token}`,...(account ? {'ChatGPT-Account-Id':account} : {}),'User-Agent':'UsageBox',Accept:'application/json'}), 'ChatGPT usage', response => response.status === 403 ? new Error(CODEX_CLOUDFLARE_BLOCKED) : null);
   const root = object(body) ?? {};
   const limits = object(root.rate_limit);
   const primary = object(limits?.primary_window), secondary = object(limits?.secondary_window);
-  const window = secondary ?? primary;
-  const used = window ? numeric(window.used_percent) : null;
-  if(!window || used === null) throw new Error('ChatGPT usage response had no rate limit window');
-  const percent = percentLeft(used);
-  s.remaining_percent = percent;
-  s.reset_at = isoDate(window.reset_at);
-  s.primary_label = leftLabel(percent);
-  s.details_json = JSON.stringify({plan: typeof root.plan_type === 'string' ? root.plan_type : null, window: secondary ? 'Weekly limit' : '5h limit', primary_used: primary ? numeric(primary.used_percent) : null, secondary_used: secondary ? numeric(secondary.used_percent) : null});
+  const window = limitingWindow(primary,secondary,'used_percent');
+  if(!window) throw new Error('ChatGPT usage response had no rate limit window');
+  s.remaining_percent = window.percent;
+  s.reset_at = isoDate(window.value.reset_at);
+  s.primary_label = leftLabel(window.percent);
+  s.details_json = JSON.stringify({plan: typeof root.plan_type === 'string' ? root.plan_type : null, window: window.label, primary_used: primary ? numeric(primary.used_percent) : null, secondary_used: secondary ? numeric(secondary.used_percent) : null});
 }
 
-// Claude Plan usage: seven_day (weekly) preferred over five_hour, both reported
+// Claude Plan usage: compare seven_day and five_hour, both reported
 // as `utilization` (0-100) with a `resets_at` timestamp.
 // A `sk-ant-oat...` token from `claude setup-token` is a 1-year access token, so it
 // is used directly against the usage API with no refresh round trip.
 const claudeHeaders = (token:string) => ({Authorization:`Bearer ${token}`,'anthropic-beta':'oauth-2025-04-20','User-Agent':'claude-cli/1.0 (external, cli)',Accept:'application/json'});
-const isClaudeSetupToken = (config:Record<string,unknown>) => config.oauth === true && typeof config.access_token === 'string' && config.access_token.trim().startsWith(CLAUDE_SETUP_TOKEN_PREFIX);
+const isClaudeSetupToken = (config:Record<string,unknown>) => config.oauth === true && !config.refresh_token && typeof config.access_token === 'string' && config.access_token.trim().startsWith(CLAUDE_SETUP_TOKEN_PREFIX);
 async function claudePlanSnapshot(env:Env, e:Entry, config:Record<string,unknown>, s:Snapshot) {
   const url = 'https://api.anthropic.com/api/oauth/usage';
   let body:unknown;
@@ -556,16 +592,15 @@ async function claudePlanSnapshot(env:Env, e:Entry, config:Record<string,unknown
   }
   const root = object(body) ?? {};
   const fiveHour = object(root.five_hour), sevenDay = object(root.seven_day);
-  const window = sevenDay ?? fiveHour;
-  const used = window ? numeric(window.utilization) : null;
-  if(!window || used === null) throw new Error('Claude usage response had no usage window');
-  const percent = percentLeft(used);
+  const window = limitingWindow(fiveHour,sevenDay,'utilization');
+  if(!window) throw new Error('Claude usage response had no usage window');
+  const percent = window.percent;
   const fiveLeft = fiveHour ? percentLeft(numeric(fiveHour.utilization)) : null;
   const sevenLeft = sevenDay ? percentLeft(numeric(sevenDay.utilization)) : null;
   s.remaining_percent = percent;
-  s.reset_at = isoDate(window.resets_at);
+  s.reset_at = isoDate(window.value.resets_at);
   s.primary_label = leftLabel(percent);
-  s.details_json = JSON.stringify({plan: 'Claude', window: sevenDay ? 'Weekly limit' : '5h limit', five_hour_left: fiveLeft, seven_day_left: sevenLeft});
+  s.details_json = JSON.stringify({plan: 'Claude', window:window.label, five_hour_left: fiveLeft, seven_day_left: sevenLeft});
 }
 
 // Grok Plan (xAI CLI proxy) credit usage. Auth is the vault secret plus the
@@ -601,9 +636,9 @@ async function tavilySnapshot(config:Record<string,unknown>, s:Snapshot) {
   const paygoUsage = numeric(account.paygo_usage), paygoLimit = numeric(account.paygo_limit);
   const keyUsage = numeric(key.usage), keyLimit = numeric(key.limit);
   let used:number|null = null, limit:number|null = null, label = 'Credits';
-  if(planLimit !== null && planLimit > 0) { used = planUsage ?? 0; limit = planLimit; label = 'Plan credits'; }
-  else if(paygoLimit !== null && paygoLimit > 0) { used = paygoUsage ?? 0; limit = paygoLimit; label = 'Pay-as-you-go credits'; }
-  else if(keyLimit !== null && keyLimit > 0) { used = keyUsage ?? 0; limit = keyLimit; label = 'Key credits'; }
+  if(planLimit !== null && planLimit > 0) { used = planUsage; limit = planLimit; label = 'Plan credits'; }
+  else if(paygoLimit !== null && paygoLimit > 0) { used = paygoUsage; limit = paygoLimit; label = 'Pay-as-you-go credits'; }
+  else if(keyLimit !== null && keyLimit > 0) { used = keyUsage; limit = keyLimit; label = 'Key credits'; }
   if(limit === null || used === null) throw new Error('Tavily usage response had no numeric credit counters');
   const remaining = Math.max(0, limit - used);
   s.remaining_percent = clampPercent(Math.min(used, limit), limit);
@@ -623,7 +658,7 @@ async function apifySnapshot(config:Record<string,unknown>, s:Snapshot) {
   s.limit_usd = limit;
   s.reset_at = isoDate(object(data.monthlyUsageCycle)?.endAt);
   s.primary_label = 'Monthly usage';
-  s.details_json = JSON.stringify({used_usd:used,limit_usd:limit});
+  s.details_json = JSON.stringify({measurement_kind:'budget_headroom',used_usd:used,limit_usd:limit});
 }
 
 // ScrapeCreators: GET /v1/account/credit-balance -> {creditCount|credits|balance|remaining}.
@@ -665,7 +700,7 @@ async function brightdataSnapshot(config:Record<string,unknown>, s:Snapshot) {
 async function exaSnapshot(config:Record<string,unknown>, s:Snapshot, now:Date) {
   const apiKeyId = typeof config.apiKeyId === 'string' ? config.apiKeyId.trim() : '';
   if(!apiKeyId) throw new Error('Exa needs the management API key id (config.apiKeyId)');
-  const budget = numeric(config.monthlyBudgetUSD) ?? 100;
+  const budget = numeric(config.monthlyBudgetUSD);
   const resetDay = numeric(config.resetDayOfMonth) ?? 1;
   const day = Number.isInteger(resetDay) && resetDay >= 1 && resetDay <= 31 ? resetDay : 1;
   const cycle = billingCycle(day, now);
@@ -676,10 +711,10 @@ async function exaSnapshot(config:Record<string,unknown>, s:Snapshot, now:Date) 
   const cost = numeric(body.total_cost_usd);
   if(cost === null) throw new Error('Exa usage response had no numeric total_cost_usd');
   s.limit_usd = budget;
-  s.remaining_usd = Math.max(0, budget - cost);
+  s.remaining_usd = budget === null ? null : Math.max(0, budget - cost);
   s.reset_at = cycle.next.toISOString();
-  s.primary_label = 'Monthly budget';
-  s.details_json = JSON.stringify({spent_usd:cost,budget_usd:budget});
+  s.primary_label = budget === null ? `$${cost.toFixed(2)} spent` : 'Monthly budget';
+  s.details_json = JSON.stringify({measurement_kind:'budget_headroom',spent_usd:cost,budget_usd:budget});
 }
 
 // TypeSafe (JEV): GET https://console.typesafe.ai/api/billing/overview with the
@@ -716,19 +751,17 @@ async function higgsfieldSnapshot(config:Record<string,unknown>, s:Snapshot) {
   const budget = numeric(config.monthlyBudgetUSD), configured = numeric(config.creditBalance);
   if(response.status === 404 || response.status === 405) {
     if(configured === null && (budget === null || budget <= 0)) throw new Error('Higgsfield has no balance endpoint; set a credit balance or monthly budget');
-    if(configured !== null) { s.remaining_usd = configured; s.primary_label = 'Credit balance'; }
-    else { s.limit_usd = budget; s.remaining_usd = budget; s.primary_label = 'Monthly budget'; }
-    s.details_json = JSON.stringify({source:'configured'});
+    if(configured !== null) s.primary_label = `${configured} credits (manual)`;
+    else { s.limit_usd = budget; s.primary_label = 'Configured budget'; }
+    s.details_json = JSON.stringify({measurement_kind:'configured',source:'configured',remaining_credits:configured});
     return;
   }
   if(!response.ok) throw failed(response);
   const body = object(await response.json()) ?? {};
-  const balance = numeric(body.balance) ?? numeric(body.credits) ?? numeric(object(body.data)?.balance) ?? configured;
+  const balance = numeric(body.balance) ?? numeric(body.credits) ?? numeric(object(body.data)?.balance);
   if(balance === null) throw new Error('Higgsfield balance response had no numeric balance');
-  s.remaining_usd = balance;
-  if(budget !== null && budget > 0) { s.limit_usd = budget; s.primary_label = 'Monthly budget'; }
-  else s.primary_label = 'Credit balance';
-  s.details_json = JSON.stringify({balance,source:'api'});
+  s.primary_label = `${balance} credits`;
+  s.details_json = JSON.stringify({measurement_kind:'credits',remaining_credits:balance,source:'api'});
 }
 
 // Gemini (Generative Language API): a key/API-key entry is validated against
@@ -742,9 +775,31 @@ async function geminiSnapshot(config:Record<string,unknown>, s:Snapshot) {
   const body = object(await response.json()) ?? {};
   if(!Array.isArray(body.models)) throw new Error('Gemini models response was not a list');
   const budget = numeric(config.monthlyBudgetUSD);
-  if(budget !== null && budget > 0) { s.limit_usd = budget; s.remaining_usd = budget; s.primary_label = 'Monthly budget'; }
+  if(budget !== null && budget > 0) { s.limit_usd = budget; s.primary_label = 'Configured budget'; }
   else s.primary_label = 'Active';
-  s.details_json = JSON.stringify({validated:true,model_count:(body.models as unknown[]).length});
+  s.details_json = JSON.stringify({measurement_kind:'configured',validated:true,model_count:(body.models as unknown[]).length});
+}
+
+async function customSnapshot(config:Record<string,unknown>, snapshot:Snapshot) {
+  const url = validateEndpointUrl(config.url);
+  const header = validateAuthHeader(config.authHeader);
+  const headers = new Headers();
+  if(header && config.secret) headers.set(header, [config.authPrefix,config.secret].filter(Boolean).join(' '));
+  const response = await fetch(url.toString(),bounded({headers,redirect:'error'}));
+  if(!response.ok) throw failed(response);
+  const data = await response.json();
+  const remaining = numeric(path(data,config.remainingPath));
+  if(remaining === null) throw new Error(`custom_endpoint remainingPath "${String(config.remainingPath)}" did not resolve to a number`);
+  const limit = numeric(path(data,config.limitPath));
+  snapshot.reset_at = isoDate(path(data,config.resetAtPath));
+  if(config.currency === 'USD') {
+    snapshot.remaining_usd = remaining;
+    snapshot.limit_usd = limit;
+    return;
+  }
+  snapshot.primary_label = `${remaining} remaining`;
+  snapshot.remaining_percent = limit !== null && limit > 0 ? Math.max(0,Math.min(100,100*remaining/limit)) : null;
+  snapshot.details_json = JSON.stringify({measurement_kind:'unknown',remaining,limit});
 }
 
 async function cloudSnapshot(env:Env, e:Entry, existing:Snapshot|null, now:Date):Promise<Snapshot> {
@@ -773,9 +828,15 @@ async function cloudSnapshot(env:Env, e:Entry, existing:Snapshot|null, now:Date)
    else if(base==='higgsfield' && e.kind==='api_key') await higgsfieldSnapshot(config,s);
    else if(base==='gemini' && e.kind==='api_key') await geminiSnapshot(config,s);
    else if(base==='openai' && e.kind==='openai_budget') await openaiSnapshot(config,s,now);
-   else { const url=validateEndpointUrl(config.url); const header=validateAuthHeader(config.authHeader); const headers=new Headers(); if(header && config.secret) headers.set(header,`${config.authPrefix || ''}${config.authPrefix ? ' ' : ''}${config.secret}`); response=await fetch(url.toString(),bounded({headers,redirect:'error'})); if(!response.ok) throw failed(response); const data=await response.json(); const remaining=numeric(path(data,config.remainingPath)); if(remaining===null) { s.status='error'; s.details_json=mergeError(s.details_json,`custom_endpoint remainingPath "${String(config.remainingPath)}" did not resolve to a number`); } else { s.remaining_usd=remaining; s.limit_usd=numeric(path(data,config.limitPath)); const reset=path(data,config.resetAtPath); if(typeof reset==='string') s.reset_at=reset; } }
+   else await customSnapshot(config,s);
+   if(s.status === 'ok') {
+     const details = s.details_json ? JSON.parse(s.details_json) : {};
+     details.measurement_kind ??= s.remaining_usd != null ? 'balance' : details.remaining_credits != null ? 'credits' : 'quota';
+     if(s.remaining_usd != null || s.limit_usd != null) details.currency ??= 'USD';
+     s.details_json = JSON.stringify(details);
+   }
    if(s.status==='ok' && s.remaining_usd!=null && s.limit_usd!=null && s.limit_usd>0) s.remaining_percent=100*s.remaining_usd/s.limit_usd;
-  } catch(error) { s.status='error'; s.details_json=mergeError(existing?.details_json ?? s.details_json,message(error)); }
+  } catch(error) { if(error instanceof RenewalInProgress) throw error; s.status='error'; s.details_json=mergeError(existing?.details_json ?? s.details_json,message(error)); }
   if(s.status==='error') preserveLastGood(s,existing);
   return s;
 }
@@ -790,18 +851,17 @@ export async function refreshEntry(env:Env, e:Entry, existing:Snapshot|null, now
   if(!handles(e)) return null;
   let s:Snapshot;
   try { s=await cloudSnapshot(env,e,existing,now); }
-  catch(error) { s={provider_id:e.provider_id,display_name:e.label,source:'cloud',status:'error',updated_at:now.toISOString(),details_json:mergeError(existing?.details_json ?? null,message(error))}; preserveLastGood(s,existing); }
-  try { await saveSnapshot(env.DB,s); } catch(error) { throw new Error(`${e.provider_id} snapshot write failed: ${message(error)}`); }
+  catch(error) { if(error instanceof RenewalInProgress) return null; s={provider_id:e.provider_id,display_name:e.label,source:'cloud',status:'error',updated_at:now.toISOString(),details_json:mergeError(existing?.details_json ?? null,message(error))}; preserveLastGood(s,existing); }
+  try { const saved = await saveSnapshot(env.DB,s); if(s.status === 'ok' && !saved.meta.changes) return null; } catch(error) { throw new Error(`${e.provider_id} snapshot write failed: ${message(error)}`); }
   return s;
 }
 
 // `only` restricts the refresh to a single vault entry (used by PUT ?refresh=1).
 export async function refresh(env:Env, now=new Date(), only?:string) {
-  const entries=(await env.DB.prepare('SELECT * FROM vault_entries').all<Entry>()).results;
-  const targets = (only ? entries.filter(e=>e.id===only) : entries).filter(handles);
-  // Read every last-good snapshot once instead of one SELECT per provider.
-  const existing = new Map<string,Snapshot>();
-  for(const row of (await env.DB.prepare('SELECT * FROM snapshots').all<Snapshot>()).results) existing.set(row.provider_id,row);
+  const entries = only ? env.DB.prepare('SELECT * FROM vault_entries WHERE id=?').bind(only) : env.DB.prepare('SELECT * FROM vault_entries');
+  const targets = (await entries.all<Entry>()).results.filter(handles);
+  const snapshots = only ? env.DB.prepare('SELECT * FROM snapshots WHERE provider_id=?').bind(targets[0]?.provider_id ?? only) : env.DB.prepare('SELECT * FROM snapshots');
+  const existing = new Map((await snapshots.all<Snapshot>()).results.map(row=>[row.provider_id,row]));
   // Rapid taps + cron can both fire while a single-use rotating refresh_token is in
   // flight; the loser's token is already stale. A bulk refresh skips OAuth entries
   // whose snapshot is still fresh and healthy. A forced single-entry refresh never does.
@@ -831,6 +891,15 @@ export async function refresh(env:Env, now=new Date(), only?:string) {
   // Only advance the 'cloud' sync timestamp when the run actually synced something:
   // at least one entry produced an 'ok' snapshot that persisted to the DB, or there
   // were no entries to sync at all. A total failure must not look freshly synced.
-  const synced=results.some(r=>r.status==='fulfilled' && r.value?.status==='ok');
-  if(synced || targets.length===0) await env.DB.prepare("INSERT INTO sync_metadata (source,updated_at) VALUES ('cloud',?) ON CONFLICT(source) DO UPDATE SET updated_at=excluded.updated_at").bind(now.toISOString()).run();
+  const counts = {updated:0,skipped:0,providerFailures:0,writeFailures:0};
+  for(const result of results) {
+    if(result.status === 'rejected') counts.writeFailures++;
+    else if(!result.value) counts.skipped++;
+    else if(result.value.status === 'ok') counts.updated++;
+    else counts.providerFailures++;
+  }
+  if(counts.updated || (!only && targets.length === 0)) {
+    await env.DB.prepare("INSERT INTO sync_metadata (source,updated_at) VALUES ('cloud',?) ON CONFLICT(source) DO UPDATE SET updated_at=MAX(updated_at,excluded.updated_at)").bind(now.toISOString()).run();
+  }
+  return counts;
 }

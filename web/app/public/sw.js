@@ -1,111 +1,56 @@
-/* UsageBox service worker (SM-B).
-   - Build assets and icons: cache-first (content-hashed, safe to keep).
-   - Navigation: network-first, so a fresh deploy lands on the first reload;
-     the cached shell is only a fallback while offline.
-   - /api/*: network-only, never stored. */
-
-const SHELL_CACHE = 'usagebox-shell-v3';
-const IMMUTABLE_CACHE = 'usagebox-assets-v3';
-const SHELL_PRECACHE = ['/'];
-const ASSET_PRECACHE = ['/manifest.webmanifest', '/icons/icon.svg', '/icons/apple-touch-icon.png'];
-
-const isImmutable = (pathname) => pathname.startsWith('/assets/') || pathname.startsWith('/icons/');
+// Vite replaces these values with a versioned offline document and its assets.
+const OFFLINE_DOCUMENT = '/index.html';
+const BUILD_INTEGRITY = {};
+const CACHE = 'usagebox-release-' + OFFLINE_DOCUMENT;
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    Promise.all([
-      caches
-        .open(SHELL_CACHE)
-        .then((cache) => cache.addAll(SHELL_PRECACHE.map((url) => new Request(url, { cache: 'reload' })))),
-      caches
-        .open(IMMUTABLE_CACHE)
-        .then((cache) => cache.addAll(ASSET_PRECACHE.map((url) => new Request(url, { cache: 'reload' })))),
-    ])
-      .catch(() => undefined)
-      .then(() => self.skipWaiting()),
-  );
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE);
+    const files = Object.entries(BUILD_INTEGRITY);
+    if (!files.length) throw new Error('Missing offline release manifest');
+    await cache.addAll(files.map(([url, integrity]) => new Request(url, { cache: 'reload', integrity })));
+    await self.skipWaiting();
+  })());
 });
 
-/* Drop every cache that is not the current pair, including old versioned builds. */
 self.addEventListener('activate', (event) => {
-  const keep = new Set([SHELL_CACHE, IMMUTABLE_CACHE]);
-  event.waitUntil(
-    caches
-      .keys()
-      .then((keys) => Promise.all(keys.filter((key) => !keep.has(key)).map((key) => caches.delete(key))))
-      .then(() => self.clients.claim()),
-  );
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    const ours = /^(usagebox-release-|usagebox-shell-v\d+$|usagebox-(assets|immutable)-v\d+$)/;
+    await Promise.all(keys.filter((key) => key !== CACHE && ours.test(key)).map((key) => caches.delete(key)));
+    await self.clients.claim();
+  })());
 });
 
 self.addEventListener('fetch', (event) => {
   const request = event.request;
-  if (request.method !== 'GET') return;
-
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return;
+  if (request.method !== 'GET' || url.origin !== self.location.origin) return;
 
-  // API: never cached, never stale.
   if (url.pathname.startsWith('/api/')) {
-    event.respondWith(
-      fetch(request, { cache: 'no-store' }).catch(
-        () =>
-          new Response(JSON.stringify({ error: 'Offline' }), {
-            status: 503,
-            headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
-          }),
-      ),
-    );
+    event.respondWith(fetch(request, { cache: 'no-store' }).catch(() => Response.json(
+      { error: 'Offline' },
+      { status: 503, headers: { 'Cache-Control': 'no-store' } },
+    )));
     return;
   }
 
-  // Immutable build assets and icons: cache-first.
-  if (isImmutable(url.pathname)) {
-    event.respondWith(
-      caches.match(request).then(
-        (cached) =>
-          cached ??
-          fetch(request).then((response) => {
-            if (response.ok) {
-              const copy = response.clone();
-              caches.open(IMMUTABLE_CACHE).then((cache) => cache.put(request, copy)).catch(() => undefined);
-            }
-            return response;
-          }),
-      ),
-    );
+  if (request.mode === 'navigate') {
+    event.respondWith((async () => {
+      try {
+        const response = await fetch(request, { cache: 'reload' });
+        if (response.status < 500) return response;
+      } catch { /* A complete, locally installed release is available offline. */ }
+      const cache = await caches.open(CACHE);
+      return await cache.match(OFFLINE_DOCUMENT) ?? Response.error();
+    })());
     return;
   }
 
-  // App shell: network-first so a new deploy wins on the first reload; offline falls back.
-  if (request.mode === 'navigate' || url.pathname === '/' || url.pathname === '/index.html') {
-    event.respondWith(
-      (async () => {
-        const cache = await caches.open(SHELL_CACHE);
-        try {
-          const response = await fetch(request, { cache: 'reload' });
-          if (response.ok) await cache.put('/', response.clone());
-          return response;
-        } catch {
-          const cached = await cache.match('/');
-          return cached ?? Response.error();
-        }
-      })(),
-    );
-    return;
+  if (Object.hasOwn(BUILD_INTEGRITY, url.pathname)) {
+    event.respondWith((async () => {
+      const cache = await caches.open(CACHE);
+      return await cache.match(request) ?? fetch(request);
+    })());
   }
-
-  // Everything else: cache-first with backfill.
-  event.respondWith(
-    caches.match(request).then(
-      (cached) =>
-        cached ??
-        fetch(request).then((response) => {
-          if (response.ok) {
-            const copy = response.clone();
-            caches.open(IMMUTABLE_CACHE).then((cache) => cache.put(request, copy)).catch(() => undefined);
-          }
-          return response;
-        }),
-    ),
-  );
 });

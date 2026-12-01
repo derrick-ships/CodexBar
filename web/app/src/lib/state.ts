@@ -41,6 +41,7 @@ export interface OAuthScreen {
   kind: 'oauth';
   template: ProviderTemplate;
   signIn: OAuthState;
+  editing?: VaultEntry;
 }
 
 /** Single-field token entry for Grok Plan. */
@@ -48,9 +49,11 @@ export interface GrokTokenScreen {
   kind: 'grok-token';
   template: ProviderTemplate;
   form: GrokTokenState;
+  editing?: VaultEntry;
 }
 
 export type AppScreen =
+  | { kind: 'loading' }
   | { kind: 'gate'; error: string | null }
   | { kind: 'dashboard' }
   | { kind: 'templates' }
@@ -106,7 +109,7 @@ export type AppEvent =
   | { type: 'REFRESH_FINISHED' }
   | { type: 'REFRESH_FAILED'; message: string }
   | { type: 'OPEN_TEMPLATES' }
-  | { type: 'PICK_TEMPLATE'; id: TemplateId; workerUrl: string }
+  | { type: 'PICK_TEMPLATE'; id: TemplateId; workerUrl: string; editing?: VaultEntry }
   | { type: 'EDIT_TEMPLATE'; template: ProviderTemplate; form: TemplateFormState; entry: VaultEntry | null }
   | { type: 'OPEN_SETTINGS' }
   | { type: 'CLOSE_FLOW' }
@@ -125,7 +128,7 @@ export type AppEvent =
 
 export function initialAppState(theme: Theme, offline: boolean): AppState {
   return {
-    screen: { kind: 'gate', error: null },
+    screen: { kind: 'loading' },
     theme,
     dashboard: null,
     dashboardError: null,
@@ -195,22 +198,23 @@ export function reduceState(state: AppState, event: AppEvent): AppState {
         ...state,
         theme: event.theme,
         dashboard: event.cached,
-        screen: event.cached ? { kind: 'dashboard' } : { kind: 'gate', error: null },
+        screen: event.cached ? { kind: 'dashboard' } : { kind: 'loading' },
       };
 
     case 'LOADED':
+      if (state.screen.kind === 'gate') return state;
       return {
         ...state,
         dashboard: event.dashboard,
         dashboardError: null,
-        screen: { kind: 'dashboard' },
+        screen: state.screen.kind === 'loading' || state.screen.kind === 'error' ? { kind: 'dashboard' } : state.screen,
       };
 
     case 'LOAD_FAILED':
       return {
         ...state,
         dashboardError: event.message,
-        screen: state.dashboard ? { kind: 'dashboard' } : { kind: 'error', message: event.message },
+        screen: state.dashboard ? state.screen : { kind: 'error', message: event.message },
       };
 
     case 'APP_ERROR':
@@ -239,8 +243,13 @@ export function reduceState(state: AppState, event: AppEvent): AppState {
       /* Gemini, tagged as a plan, takes the API key form with Mac sync alongside. */
       if (template.group === 'plan' && template.id !== 'gemini') {
         /* Plan taps go straight to mobile sign-in: the Mac is never required. */
-        if (template.id === 'grok') return { ...state, screen: grokTokenScreen(template) };
-        return { ...state, screen: oauthScreen(template) };
+        const accountName = event.editing?.label.split(' · ').slice(1).join(' · ') ?? '';
+        if (template.id === 'grok') {
+          const screen = grokTokenScreen(template);
+          return { ...state, screen: { ...screen, editing: event.editing, form: { ...screen.form, accountName } } };
+        }
+        const screen = oauthScreen(template);
+        return { ...state, screen: { ...screen, editing: event.editing, signIn: { ...screen.signIn, accountName } } };
       }
       return { ...state, screen: formScreen(template, templateFormFor(event.id)) };
     }

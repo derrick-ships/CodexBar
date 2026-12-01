@@ -13,11 +13,16 @@ export interface Snapshot {
   reset_at: string | null;
   details_json: string | null;
   updated_at: string;
+  last_success_at?: string | null;
+  last_attempt_at?: string | null;
+  measurement_kind?: 'balance' | 'configured' | 'budget_headroom' | 'credits' | 'quota' | 'unknown';
+  currency?: string | null;
 }
 
 export interface DashboardSummary {
   total_remaining_usd: number;
   active_providers: number;
+  verified_usd_accounts?: number;
   last_mac_sync_at: string | null;
   last_cloud_refresh_at: string | null;
 }
@@ -34,6 +39,17 @@ export interface MeResponse {
 
 export type VaultKind = 'api_key' | 'openai_budget' | 'custom_endpoint';
 
+export type WriteMode = 'create' | 'update';
+
+export interface RefreshOutcome {
+  ok: boolean;
+  updated: number;
+  skipped: number;
+  providerFailures: number;
+  writeFailures: number;
+  error?: string;
+}
+
 export interface VaultEntry {
   id: string;
   provider_id: string;
@@ -42,6 +58,8 @@ export interface VaultEntry {
   updated_at: string;
   configured: boolean;
   decrypt_error?: boolean;
+  monthlyBudget?: number;
+  currency?: string;
   monthlyBudgetUSD?: number;
   resetDayOfMonth?: number;
   /** Exa management key id, paired with its service key. */

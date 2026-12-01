@@ -1,0 +1,27 @@
+name: UsageBox
+on:
+  push:
+    branches: [main, custom/main]
+    paths: ['web/**', 'Scripts/usagebox*', 'Scripts/test_usagebox_mac_sync.mjs', '.github/workflows/usagebox.yml']
+  pull_request:
+    paths: ['web/**', 'Scripts/usagebox*', 'Scripts/test_usagebox_mac_sync.mjs', '.github/workflows/usagebox.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: node --test ../Scripts/test_usagebox_mac_sync.mjs
+      - run: npm test
+      - run: npm run build

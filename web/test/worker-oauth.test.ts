@@ -1,6 +1,6 @@
+import {applyMigrations} from './migrations';
 import {beforeAll, afterAll, beforeEach, describe, it, expect, vi} from 'vitest';
 import {Miniflare} from 'miniflare';
-import {readFileSync} from 'node:fs';
 import worker from '../src/worker/index';
 import {hash, encrypt, decrypt} from '../src/worker/crypto';
 import {refresh} from '../src/worker/refresh';
@@ -12,7 +12,7 @@ const ctx:any={waitUntil(){}};
 const request=async(path:string,method='GET',body?:unknown,headers:Record<string,string>={})=>worker.fetch(new Request('https://example.com'+path,{method,headers:{...(body===undefined?{}:{'Content-Type':'application/json'}),...headers},body:body===undefined?undefined:JSON.stringify(body)}),env,ctx);
 const logged=(path:string,method='GET',body?:unknown,cookie='session=test-session')=>request(path,method,body,{Cookie:cookie});
 
-beforeAll(async()=>{db=await mf.getD1Database('DB'); env.DB=db; for(const sql of readFileSync('migrations/0001_init.sql','utf8').split(';').filter(x=>x.trim())) await db.prepare(sql).run();});
+beforeAll(async()=>{db=await mf.getD1Database('DB'); env.DB=db; await applyMigrations(db);});
 beforeEach(async()=>{vi.restoreAllMocks(); for(const table of ['sessions','vault_entries','device_tokens','snapshots','sync_metadata']) await db.prepare(`DELETE FROM ${table}`).run(); await db.prepare('INSERT INTO sessions VALUES (?,?,?,?)').bind(await hash('test-session'),'derrick-ships','2099-01-01','2025-01-01').run();});
 afterAll(async()=>{await mf.dispose();});
 
@@ -182,18 +182,18 @@ describe('Cloud error never clobbers a fresh Mac snapshot', () => {
   const seedMac=(updatedAt:string)=>db.prepare("INSERT INTO snapshots (provider_id,display_name,source,status,remaining_usd,updated_at) VALUES ('openrouter','OpenRouter','mac','ok',42,?)").bind(updatedAt).run();
   const failFetch=()=>vi.stubGlobal('fetch', vi.fn(async()=>new Response('boom',{status:500})));
 
-  it('keeps a healthy mac snapshot updated within 24h', async () => {
+  it('keeps a healthy mac snapshot updated within 15 minutes', async () => {
     await seedVault('openrouter','api_key',{secret:'fake'},'OpenRouter');
-    await seedMac(new Date(Date.now() - 60 * 60_000).toISOString());
+    await seedMac(new Date(Date.now() - 10 * 60_000).toISOString());
     failFetch();
     await refresh(env, new Date());
     const snap = await snapshot('openrouter');
     expect(snap).toMatchObject({source:'mac',status:'ok',remaining_usd:42});
     vi.unstubAllGlobals();
   });
-  it('replaces a mac snapshot once it is older than 24h', async () => {
+  it('replaces a mac snapshot once it is older than 15 minutes', async () => {
     await seedVault('openrouter','api_key',{secret:'fake'},'OpenRouter');
-    await seedMac(new Date(Date.now() - 25 * 60 * 60_000).toISOString());
+    await seedMac(new Date(Date.now() - 16 * 60_000).toISOString());
     failFetch();
     await refresh(env, new Date());
     const snap = await snapshot('openrouter');
@@ -429,5 +429,67 @@ describe('Multi-account OAuth sign-in', () => {
     expect(res.status).toBe(400);
     expect(await db.prepare('SELECT COUNT(*) AS n FROM vault_entries').first()).toMatchObject({n:0});
     vi.unstubAllGlobals();
+  });
+});
+
+describe('Account-scoped credential recovery', () => {
+  it('keeps the second rotated credential after a proactive renewal and usage rejection', async () => {
+    await seedVault('codex:work','api_key',{oauth:true,access_token:'expired',refresh_token:'r0',expires_at:'2000-01-01'});
+    const exchanged:string[] = [];
+    vi.stubGlobal('fetch', async(url:string, init:RequestInit) => {
+      if(String(url).endsWith('/oauth/token')) {
+        exchanged.push(JSON.parse(String(init.body)).refresh_token);
+        const n = exchanged.length;
+        return Response.json({access_token:'a'+n,refresh_token:'r'+n,expires_in:3600});
+      }
+      if(new Headers(init.headers).get('Authorization') === 'Bearer a1') return new Response(null,{status:401});
+      return Response.json({rate_limit:{primary_window:{used_percent:100},secondary_window:{used_percent:10}}});
+    });
+    try {
+      expect(await refresh(env,new Date(),'codex:work')).toMatchObject({updated:1,providerFailures:0});
+      expect(exchanged).toEqual(['r0','r1']);
+      expect(await entryConfig('codex:work')).toMatchObject({access_token:'a2',refresh_token:'r2'});
+      expect(await snapshot('codex:work')).toMatchObject({remaining_percent:0,status:'ok'});
+    } finally {vi.unstubAllGlobals();}
+  });
+
+  it('skips a concurrent refresh while its account lease is owned by another Worker', async () => {
+    await seedVault('claude:work','api_key',{oauth:true,access_token:'sk-ant-oat01-old',refresh_token:'r0',expires_at:'2000-01-01'});
+    let release!:()=>void, entered!:()=>void;
+    const waiting = new Promise<void>(resolve=>release=resolve);
+    const started = new Promise<void>(resolve=>entered=resolve);
+    let exchanges=0;
+    vi.stubGlobal('fetch', async(url:string) => {
+      if(String(url).endsWith('/oauth/token')) {
+        exchanges++;
+        entered();
+        await waiting;
+        return Response.json({access_token:'fresh',refresh_token:'r1',expires_in:3600});
+      }
+      return Response.json({five_hour:{utilization:85},seven_day:{utilization:12}});
+    });
+    const first = refresh(env,new Date(),'claude:work');
+    try {
+      await started;
+      expect(await refresh(env,new Date(),'claude:work')).toMatchObject({skipped:1});
+      release();
+      expect(await first).toMatchObject({updated:1});
+      expect(exchanges).toBe(1);
+      expect((await snapshot('claude:work')).remaining_percent).toBe(15);
+    } finally {release(); await first; vi.unstubAllGlobals();}
+  });
+
+  it('rejects a duplicate create and reconnects only the selected existing account', async () => {
+    vi.stubGlobal('fetch', async()=>Response.json({five_hour:{utilization:50}}));
+    const complete=(fields:Record<string,unknown>)=>logged('/api/oauth/complete','POST',{provider:'claude',...fields});
+    try {
+      expect((await complete({mode:'create',slug:'work',input:'sk-ant-oat01-original'})).status).toBe(200);
+      expect((await complete({mode:'create',slug:'work',input:'sk-ant-oat01-overwrite'})).status).toBe(409);
+      expect(await entryConfig('claude:work')).toMatchObject({access_token:'sk-ant-oat01-original'});
+      expect((await complete({mode:'update',id:'claude:missing',input:'sk-ant-oat01-new'})).status).toBe(404);
+      expect((await complete({mode:'update',id:'claude:work',input:'sk-ant-oat01-new'})).status).toBe(200);
+      expect(await entryConfig('claude:work')).toMatchObject({access_token:'sk-ant-oat01-new'});
+      expect(await snapshot('claude')).toBeNull();
+    } finally {vi.unstubAllGlobals();}
   });
 });

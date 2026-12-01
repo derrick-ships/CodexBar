@@ -6,7 +6,13 @@
   --tap: 48px;
   --radius-card: 24px;
   --radius-control: 16px;
-  --max-width: 34rem;
+  --max-width: 62rem;
+  --gutter: clamp(1rem, 3vw, 2rem);
+  --space-xs: 0.25rem;
+  --space-sm: 0.5rem;
+  --space-md: 1rem;
+  --space-lg: 1.5rem;
+  --space-xl: 2rem;
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
 }
@@ -27,6 +33,7 @@
   --text: oklch(0.24 0.02 150);
   --muted: oklch(0.46 0.022 148);
   --accent: #255429;
+  --brand-action: var(--accent);
   --accent-ink: oklch(0.995 0.002 142);
   --lime: #a8f240;
   --lime-ink: #16220a;
@@ -50,6 +57,7 @@
   --text: oklch(0.955 0.008 142);
   --muted: oklch(0.76 0.02 145);
   --accent: #a8f240;
+  --brand-action: var(--accent);
   --accent-ink: #101a06;
   --lime: #a8f240;
   --lime-ink: #101a06;
@@ -167,7 +175,7 @@ svg.mark {
  * deliberately left unstyled for that reason.
  */
 :focus-visible {
-  outline: 3px solid var(--accent);
+  outline: 3px solid var(--brand-action);
   outline-offset: 2px;
   border-radius: 8px;
 }
@@ -183,26 +191,27 @@ svg.mark {
   flex-direction: column;
   min-height: 100dvh;
   width: 100%;
-  max-width: 520px;
+  max-width: var(--max-width);
   margin: 0 auto;
   overflow-x: clip;
   box-sizing: border-box;
   padding:
     max(0.75rem, env(safe-area-inset-top))
-    max(1rem, env(safe-area-inset-right))
+    max(var(--gutter), env(safe-area-inset-right))
     max(2rem, env(safe-area-inset-bottom))
-    max(1rem, env(safe-area-inset-left));
+    max(var(--gutter), env(safe-area-inset-left));
 }
 
 .stack {
   display: flex;
   flex-direction: column;
-  gap: 0.9rem;
+  gap: var(--space-lg);
 }
 
 /* ---------- Top bar ---------- */
 
 .topbar {
+  flex-wrap: wrap;
   position: sticky;
   top: 0;
   z-index: 20;
@@ -222,7 +231,7 @@ svg.mark {
   align-items: center;
   gap: 0.55rem;
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 1 1 max-content;
   overflow: hidden;
   color: var(--text);
   font-size: 1.22rem;
@@ -281,7 +290,7 @@ svg.mark {
 }
 
 .btn-primary {
-  background: var(--accent);
+  background: var(--brand-action);
   color: var(--accent-ink);
 }
 
@@ -377,32 +386,36 @@ svg.mark {
 .summary {
   display: flex;
   flex-direction: column;
-  gap: 0.1rem;
+  gap: var(--space-sm);
   min-width: 0;
-  padding: 1.05rem 1.3rem 1.1rem;
+  padding: var(--space-md) 0 var(--space-lg);
+  border: 0;
+  border-bottom: 1px solid var(--border-strong);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
 /* Label left, live meta right on one quiet line; the total owns its own row. */
 .summary-head {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: var(--space-xs) var(--space-md);
   min-width: 0;
 }
 
 .summary-label {
   min-width: 0;
-  font-size: 0.88rem;
-  font-weight: 650;
-  letter-spacing: 0.01em;
-  color: var(--muted);
-  white-space: nowrap;
+  font-size: 1.1rem;
+  font-weight: 700;
+  color: var(--text);
 }
 
 .summary-value {
   min-width: 0;
-  font-size: clamp(2rem, 8.5vw, 2.9rem);
+  font-size: 1.75rem;
   font-weight: 780;
   line-height: 1;
   letter-spacing: -0.035em;
@@ -412,16 +425,14 @@ svg.mark {
 
 .summary-meta {
   display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  flex: 0 1 auto;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-sm);
   min-width: 0;
-  overflow: hidden;
   color: var(--muted);
-  font-size: 0.86rem;
-  font-weight: 650;
+  font-size: 0.95rem;
+  font-weight: 550;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
 
 /* The label beside the age says "Offline" outright; the tint only reinforces it. */
@@ -441,11 +452,6 @@ svg.mark {
   gap: 0.9rem;
 }
 
-@media (min-width: 30rem) {
-  .grid {
-    grid-template-columns: 1fr 1fr;
-  }
-}
 
 .provider,
 .provider-card {
@@ -454,20 +460,14 @@ svg.mark {
   max-width: 100%;
   box-sizing: border-box;
   overflow: hidden;
-  padding: 1.15rem 1.2rem 1.3rem;
+  padding: var(--space-md) var(--gutter) var(--space-lg);
+  box-shadow: none;
+  container-type: inline-size;
   isolation: isolate;
 }
 
 .provider-glow {
-  position: absolute;
-  right: -35%;
-  bottom: -55%;
-  z-index: -1;
-  width: 22rem;
-  height: 22rem;
-  border-radius: 50%;
-  background: radial-gradient(circle, color-mix(in srgb, var(--accent) 30%, transparent) 0%, transparent 68%);
-  pointer-events: none;
+  display: none;
 }
 
 .provider[data-status="error"] {
@@ -528,41 +528,31 @@ svg.mark {
 
 .provider-title {
   display: flex;
-  align-items: baseline;
-  gap: 0.45rem;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-xs);
   flex: 1;
   min-width: 0;
-  overflow: hidden;
 }
 
 .provider-name {
   min-width: 0;
-  font-size: 1.02rem;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 1.16rem;
+  line-height: 1.22;
+  font-weight: 700;
+  overflow-wrap: anywhere;
 }
 
 /* The account pill: base provider name beside it, a quiet `Work` / `Personal`
    tag in the accent. Shrinks and ellipses before the name row can overflow. */
 .account-tag {
-  flex: 0 1 auto;
   min-width: 0;
-  max-width: 7rem;
-  padding: 0.1rem 0.5rem;
-  border-radius: 999px;
-  /* Accent tint carries identity; the text stays --text so every provider's
-     accent clears WCAG AA (>=11:1 measured) against its own tint in both themes. */
-  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
-  color: var(--text);
-  font-size: 0.76rem;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  max-width: 100%;
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--muted);
+  overflow-wrap: anywhere;
 }
 
 /* Status is a word, not a bare dot: it only appears when it needs attention. */
@@ -572,7 +562,7 @@ svg.mark {
   border: 1px solid color-mix(in srgb, var(--muted) 40%, transparent);
   border-radius: 999px;
   color: var(--muted);
-  font-size: 0.72rem;
+  font-size: 0.9rem;
   font-weight: 700;
   white-space: nowrap;
 }
@@ -615,17 +605,17 @@ svg.mark {
 .limit-label {
   min-width: 0;
   color: var(--muted);
-  font-size: 0.98rem;
-  font-weight: 650;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 1rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .hero.metric {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
   margin: 0;
-  font-size: 1.55rem;
+  font-size: 1.4rem;
   font-weight: 800;
   letter-spacing: -0.03em;
   font-variant-numeric: tabular-nums;
@@ -638,10 +628,11 @@ svg.mark {
   border-radius: 999px;
   background: color-mix(in srgb, var(--accent) 12%, var(--surface));
   color: var(--text);
-  font-size: 0.8rem;
-  font-weight: 750;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-size: 0.9rem;
+  font-weight: 650;
   letter-spacing: -0.01em;
-  white-space: nowrap;
 }
 
 .card-foot {
@@ -653,16 +644,15 @@ svg.mark {
   box-sizing: border-box;
   margin-top: 0.15rem;
   color: var(--muted);
-  font-size: 0.85rem;
-  font-weight: 600;
+  flex-wrap: wrap;
+  font-size: 0.95rem;
+  font-weight: 550;
   font-variant-numeric: tabular-nums;
 }
 
 .foot-item {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .foot-sep {
@@ -688,9 +678,9 @@ svg.mark {
   border-radius: 12px;
   background: var(--bad-soft);
   color: var(--bad);
-  font-size: 0.86rem;
+  font-size: 1rem;
   font-weight: 650;
-  line-height: 1.25;
+  line-height: 1.4;
   white-space: normal;
   overflow-wrap: anywhere;
   word-break: break-word;
@@ -748,7 +738,7 @@ svg.mark {
   inset: 0 auto 0 0;
   border-radius: 999px;
   background: var(--accent);
-  transition: width 420ms cubic-bezier(0.32, 0.72, 0, 1);
+
 }
 
 /* Recovery actions on a card: Update credentials / Remove, always 44px+ tall. */
@@ -760,12 +750,15 @@ svg.mark {
 }
 
 .card-actions.error-actions {
-  margin-top: 0.7rem;
+  display: block;
+  margin-top: var(--space-md);
 }
+
+.error-actions > .card-actions { margin: 0; }
 
 .card-action {
   flex: 1 1 auto;
-  min-width: 8.5rem;
+  min-width: min(8.5rem, 100%);
   min-height: var(--tap);
 }
 
@@ -781,7 +774,8 @@ svg.mark {
 
 .details dl {
   display: grid;
-  grid-template-columns: auto 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  overflow-wrap: anywhere;
   gap: 0.35rem 1rem;
   font-size: 0.92rem;
 }
@@ -819,10 +813,12 @@ svg.mark {
   flex: 1;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
-  gap: 1.1rem;
-  padding: 2rem 0 4rem;
+  width: min(100%, 24rem);
+  margin-inline: auto;
+  gap: var(--space-md);
+  padding: var(--space-xl) 0;
 }
 
 .gate-brand .logo {
@@ -870,8 +866,7 @@ svg.mark {
   position: absolute;
   inset: 0;
   background: rgb(6 10 7 / 0.5);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+
   animation: sheet-fade 280ms cubic-bezier(0.32, 0.72, 0, 1) both;
 }
 
@@ -906,7 +901,7 @@ svg.mark {
   top: 0;
   z-index: 1;
   display: grid;
-  grid-template-columns: 4.5rem 1fr 4.5rem;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   gap: 0.5rem;
   min-height: 3.5rem;
@@ -936,8 +931,8 @@ svg.mark {
 .sheet-bar-title {
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
+  justify-content: flex-start;
+  gap: var(--space-sm);
   min-width: 0;
 }
 
@@ -949,26 +944,24 @@ svg.mark {
 
 .sheet-title {
   min-width: 0;
-  font-size: 1.08rem;
-  font-weight: 750;
-  letter-spacing: -0.02em;
-  text-align: center;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 1.2rem;
+  line-height: 1.25;
+  font-weight: 700;
+  overflow-wrap: anywhere;
 }
 
 .sheet-bar-spacer {
-  display: block;
+  display: none;
 }
 
 .sheet-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scroll-padding-block: var(--space-lg);
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
-  padding: 0.6rem 1rem 1.1rem;
+  padding: var(--space-md) var(--gutter) var(--space-lg);
 }
 
 .sheet-body > .connect-sheet,
@@ -981,12 +974,12 @@ svg.mark {
 .sheet-groups {
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
+  gap: var(--space-sm);
 }
 
 .sheet-group-title {
-  padding: 0.65rem 0.35rem 0.25rem;
-  font-size: 0.92rem;
+  padding: var(--space-md) 0 var(--space-xs);
+  font-size: 1.15rem;
   font-weight: 700;
   color: var(--text);
 }
@@ -998,7 +991,7 @@ svg.mark {
   z-index: 1;
   min-width: 0;
   padding: 0.25rem 0 0.7rem;
-  background: linear-gradient(var(--surface) 78%, transparent);
+  background: var(--surface);
 }
 
 .template-filter {
@@ -1021,9 +1014,9 @@ svg.mark {
 
 /* Account name's quiet "Optional" cue and the Exa budget pair reuse .field. */
 .field-optional {
-  margin-left: 0.35rem;
+  margin-left: var(--space-xs);
   color: var(--muted);
-  font-size: 0.82rem;
+  font-size: 0.9rem;
   font-weight: 600;
 }
 
@@ -1067,12 +1060,9 @@ svg.mark {
 .sheet-row-title {
   flex: 1;
   min-width: 0;
-  font-size: 1.02rem;
+  font-size: 1.05rem;
   font-weight: 650;
-  letter-spacing: -0.01em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .sheet-row-hint {
@@ -1129,27 +1119,13 @@ svg.mark {
 /* Empty dashboard: the grid is the first thing a thumb can reach. */
 .stack.empty-deck {
   flex: 1;
-  justify-content: center;
+  justify-content: flex-start;
 }
 
 .thumb-deck {
   display: flex;
   flex-direction: column;
   padding-bottom: max(3rem, env(safe-area-inset-bottom));
-}
-
-/* Spring press feedback on every card and button surface. */
-.card {
-  transition: transform 220ms cubic-bezier(0.32, 0.72, 0, 1), box-shadow 220ms ease;
-}
-
-.card:active {
-  transform: scale(0.985);
-}
-
-.btn:active:not(:disabled),
-.template-card:active {
-  transform: scale(0.985);
 }
 
 .template-sections {
@@ -1165,38 +1141,37 @@ svg.mark {
 }
 
 .template-section-title {
-  font-size: 0.92rem;
+  font-size: 1.2rem;
   font-weight: 700;
   color: var(--text);
 }
 
 .template-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0.8rem;
+  grid-template-columns: repeat(auto-fill, minmax(min(14rem, 100%), 1fr));
+  gap: 1px var(--space-md);
 }
 
 .template-card {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.8rem;
-  min-height: 7.5rem;
-  padding: 1.1rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-card);
-  background: var(--surface);
-  box-shadow: var(--shadow);
+  align-items: center;
+  min-width: 0;
+  min-height: var(--tap);
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-xs);
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
   text-align: left;
   cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
 }
 
 .template-card:hover {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: var(--surface-raised);
 }
 
 .template-title {
+  overflow-wrap: anywhere;
   font-size: 1rem;
   font-weight: 700;
   letter-spacing: -0.01em;
@@ -1211,7 +1186,7 @@ svg.mark {
 }
 
 .field-label {
-  font-size: 0.95rem;
+  font-size: 1rem;
   font-weight: 650;
 }
 
@@ -1245,7 +1220,7 @@ svg.mark {
 }
 
 .field label {
-  font-size: 0.95rem;
+  font-size: 1rem;
   font-weight: 650;
 }
 
@@ -1267,7 +1242,7 @@ svg.mark {
 }
 
 .input:focus-visible {
-  outline: 3px solid var(--accent);
+  outline: 3px solid var(--brand-action);
   outline-offset: 1px;
 }
 
@@ -1279,7 +1254,7 @@ svg.mark {
 
 .form-row {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(min(10rem,100%),1fr));
   gap: 0.8rem;
 }
 
@@ -1318,6 +1293,8 @@ svg.mark {
 }
 
 .form-error {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   display: flex;
   gap: 0.5rem;
   align-items: flex-start;
@@ -1326,7 +1303,7 @@ svg.mark {
   border-radius: var(--radius-control);
   background: var(--bad-soft);
   color: var(--bad);
-  font-size: 0.94rem;
+  font-size: 1rem;
   font-weight: 600;
 }
 
@@ -1339,7 +1316,7 @@ svg.mark {
 .settings {
   display: flex;
   flex-direction: column;
-  gap: 1.9rem;
+  gap: var(--space-xl);
 }
 
 .section {
@@ -1349,9 +1326,10 @@ svg.mark {
 }
 
 .section-title {
-  font-size: 0.95rem;
+  font-size: 1.25rem;
+  line-height: 1.3;
   font-weight: 700;
-  color: var(--muted);
+  color: var(--text);
 }
 
 .hint {
@@ -1363,8 +1341,8 @@ svg.mark {
 .field-hint {
   margin: -0.2rem 0 0;
   color: var(--muted);
-  font-size: 0.86rem;
-  line-height: 1.35;
+  font-size: 0.95rem;
+  line-height: 1.45;
 }
 
 .entry {
@@ -1496,4 +1474,117 @@ svg.mark {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* A failing account can have a long name, tier, and action on the same row.
+   Keep the account name intact when the card's own width is constrained. */
+@container (max-width: 30rem) {
+  .provider-head {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    width: 100%;
+    align-items: start;
+  }
+
+  .provider-title { grid-column: 2 / -1; }
+  .provider-head .status-tag { grid-column: 2; justify-self: start; }
+  .provider-head .tier-pill { grid-column: 3; justify-self: end; }
+  .provider-head .provider-title + .tier-pill { grid-column: 2 / -1; justify-self: start; }
+}
+
+.provider-head, .card-foot, .limit-row, .bar { width: 100%; }
+.limit-row { flex-wrap: wrap; }
+.provider-hit > .limit-row { margin-block-start: var(--space-sm); }
+
+.settings .stack {
+  gap: 0;
+  border-block-start: 1px solid var(--border);
+}
+
+.settings .entry, .settings .token-row {
+  padding: var(--space-md) 0;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.settings .empty {
+  align-items: flex-start;
+  padding: var(--space-md) 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  text-align: start;
+}
+
+.settings .section:last-child {
+  padding-block-start: var(--space-md);
+  border-block-start: 1px solid var(--border-strong);
+}
+
+.sheet-row:focus-visible { outline-offset: -3px; }
+.sheet-body input, .sheet-body button { scroll-margin-block: var(--space-md); }
+.sheet-body:has(.template-search) { scroll-padding-top: 5rem; }
+
+@media (max-width: 24em) {
+  .entry-head { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+  .entry-actions { grid-column: 2; }
+  .sheet-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    column-gap: var(--space-sm);
+    row-gap: 0;
+    padding-inline: var(--space-sm);
+  }
+  .sheet-row > .provider-badge, .sheet-row-chevron { grid-row: 1 / 3; }
+  .sheet-row-title, .sheet-row-hint { grid-column: 2; }
+  .sheet-row-chevron { grid-column: 3; }
+}
+
+@media (min-width: 48em) {
+  .app { padding-block-start: var(--space-lg); }
+  .topbar { margin-block-end: var(--space-xl); }
+  .stack:has(> .summary) {
+    display: grid;
+    grid-template-columns: minmax(11rem, 1fr) minmax(0, 2.4fr);
+    align-items: start;
+    gap: var(--space-lg) var(--space-xl);
+  }
+  .stack:has(> .summary) > .form-error { grid-column: 1 / -1; }
+  .summary { position: sticky; top: 5rem; }
+  .summary-head { flex-direction: column; align-items: flex-start; }
+  .settings, .template-sections {
+    display: grid;
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+    align-items: start;
+    gap: var(--space-xl);
+  }
+  .template-sections { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+  .settings .section:last-child { grid-column: 1 / -1; align-items: flex-start; }
+  .settings .section:last-child .btn { width: auto; }
+  .sheet-layer { justify-content: center; padding: var(--space-lg); }
+  .sheet-panel {
+    max-width: 34rem;
+    max-height: min(85dvh, 48rem);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-card);
+    overflow: hidden;
+    animation-name: sheet-fade;
+  }
+  .sheet-grabber { display: none; }
+}
+
+.account-groups { display: grid; gap: var(--space-md); }
+.account-group-title { margin-bottom: var(--space-sm); font-size: 1.05rem; }
+
+@media (max-width: 28em) {
+  .topbar-actions { flex-wrap: wrap; max-width: 100%; gap: 0; }
+  .topbar-actions .icon-btn { width: var(--tap); height: var(--tap); }
+}
+
+@media (max-height: 32em) {
+  .topbar, .summary, .template-search { position: static; }
+  .sheet-panel { max-height: 98dvh; }
 }

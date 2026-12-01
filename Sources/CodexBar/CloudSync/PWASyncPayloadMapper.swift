@@ -14,6 +14,8 @@ struct PWASyncSnapshot: Encodable, Equatable {
     let remainingUSD: Double?
     let limitUSD: Double?
     let remainingPercent: Double?
+    let observedAt: String
+    let measurementKind: String?
     let resetAt: String?
     let detailsJSON: String?
 
@@ -25,6 +27,8 @@ struct PWASyncSnapshot: Encodable, Equatable {
         case remainingUSD = "remaining_usd"
         case limitUSD = "limit_usd"
         case remainingPercent = "remaining_percent"
+        case observedAt = "observed_at"
+        case measurementKind = "measurement_kind"
         case resetAt = "reset_at"
         case detailsJSON = "details_json"
     }
@@ -48,24 +52,26 @@ enum PWASyncPayloadMapper {
         from snapshots: [AccountSnapshotSyncPayload],
         now: Date) -> [PWASyncSnapshot]
     {
-        var rows: [String: PWASyncSnapshot] = [:]
+        // Multiple devices or retries can report the same account. A newer observation
+        // wins even when its remaining quota is lower than the previous reading.
+        var readings: [String: AccountSnapshotSyncPayload] = [:]
         for payload in snapshots {
-            let row = self.snapshot(from: payload, now: now)
-            // Multi-account sources can project several rows per provider instance; the worker keys
-            // rows by `provider_id`, so keep a deterministic winner instead of a last-write race.
-            if let existing = rows[row.providerID], !self.prefers(existing: existing, candidate: row) {
-                continue
-            }
-            rows[row.providerID] = row
+            let id = self.providerID(for: payload)
+            if let previous = readings[id], previous.usage.updatedAt >= payload.usage.updatedAt { continue }
+            readings[id] = payload
         }
-        return rows.values
-            .sorted { lhs, rhs in
-                lhs.providerID == rhs.providerID
-                    ? lhs.displayName < rhs.displayName
-                    : lhs.providerID < rhs.providerID
-            }
-            .prefix(self.maximumSnapshots)
-            .map(\.self)
+        return readings.keys.sorted().prefix(self.maximumSnapshots).compactMap { id in
+            readings[id].map { self.snapshot(from: $0, now: now) }
+        }
+    }
+
+    private static func providerID(for payload: AccountSnapshotSyncPayload) -> String {
+        let provider = payload.provider.rawValue
+        if payload.accountKey == "default" { return provider }
+        // Keep account identity independent of labels, device and order. Hash again
+        // because imported snapshots may carry opaque keys from an older client.
+        let key = CanonicalSyncJSON.hash(data: Data(payload.accountKey.utf8)).prefix(20)
+        return "\(provider):mac-\(key)"
     }
 
     /// Encodes the exact worker body: a bare JSON array of snapshots.
@@ -84,13 +90,15 @@ enum PWASyncPayloadMapper {
             .flatMap { Self.truncated($0, limit: PWASyncSnapshot.maximumStringLength) }
         let gauge = self.gauge(for: usage)
         return PWASyncSnapshot(
-            providerID: payload.provider.rawValue,
+            providerID: self.providerID(for: payload),
             displayName: displayName ?? payload.provider.rawValue,
-            status: self.status(for: usage, now: now),
+            status: self.status(for: usage, gauge: gauge, now: now),
             primaryLabel: gauge.primaryLabel.flatMap { Self.truncated($0, limit: PWASyncSnapshot.maximumStringLength) },
             remainingUSD: gauge.remainingUSD,
             limitUSD: gauge.limitUSD,
             remainingPercent: gauge.remainingPercent,
+            observedAt: Self.iso8601String(usage.updatedAt),
+            measurementKind: gauge.measurementKind,
             resetAt: gauge.resetAt.map(Self.iso8601String),
             detailsJSON: self.detailsJSON(for: usage))
     }
@@ -103,11 +111,18 @@ enum PWASyncPayloadMapper {
         var limitUSD: Double?
         var remainingPercent: Double?
         var resetAt: Date?
+
+        var measurementKind: String? {
+            if self.remainingUSD != nil { return "budget_headroom" }
+            return self.remainingPercent == nil ? nil : "quota"
+        }
     }
 
     private static func gauge(for usage: UsageSnapshot) -> Gauge {
         var gauge = Gauge()
-        let window = usage.primary ?? usage.secondary
+        let window = [usage.primary, usage.secondary, usage.tertiary].compactMap(\.self)
+            .filter(\.usedPercent.isFinite)
+            .max { $0.usedPercent < $1.usedPercent }
         if let window {
             gauge.primaryLabel = self.windowLabel(window)
             // `remainingPercent` is remaining, not used: the worker renders a "left" bar.
@@ -143,8 +158,8 @@ enum PWASyncPayloadMapper {
         return gauge
     }
 
-    private static func status(for usage: UsageSnapshot, now: Date) -> PWASyncStatus {
-        guard usage.primary != nil || usage.secondary != nil || usage.providerCost != nil else {
+    private static func status(for usage: UsageSnapshot, gauge: Gauge, now: Date) -> PWASyncStatus {
+        guard gauge.remainingPercent != nil || gauge.remainingUSD != nil else {
             return .error
         }
         let age = now.timeIntervalSince(usage.updatedAt)
@@ -274,15 +289,6 @@ enum PWASyncPayloadMapper {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
         return formatter.string(from: date)
-    }
-
-    /// Prefer the row whose provider row carries a live gauge (most recent update wins ties).
-    private static func prefers(existing: PWASyncSnapshot, candidate: PWASyncSnapshot) -> Bool {
-        let rank = { (snapshot: PWASyncSnapshot) in
-            snapshot.status == .ok ? 2 : snapshot.status == .stale ? 1 : 0
-        }
-        if rank(candidate) != rank(existing) { return rank(candidate) > rank(existing) }
-        return (candidate.remainingPercent ?? -1) > (existing.remainingPercent ?? -1)
     }
 }
 

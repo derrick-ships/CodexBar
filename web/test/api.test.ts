@@ -1,6 +1,6 @@
+import {applyMigrations} from './migrations';
 import {beforeAll, afterAll, beforeEach, describe, it, expect, vi} from 'vitest';
 import {Miniflare} from 'miniflare';
-import {readFileSync} from 'node:fs';
 import worker from '../src/worker/index';
 import {hash} from '../src/worker/crypto';
 import {refresh} from '../src/worker/refresh';
@@ -10,14 +10,14 @@ let db:any; const env:any={VAULT_MASTER_KEY:btoa('a'.repeat(32)),GITHUB_CLIENT_I
 const ctx:any={waitUntil(){}};
 const request=async(path:string,method='GET',body?:unknown,headers:Record<string,string>={})=>worker.fetch(new Request('https://example.com'+path,{method,headers:{...(body===undefined?{}:{'Content-Type':'application/json'}),...headers},body:body===undefined?undefined:JSON.stringify(body)}),env,ctx);
 const logged=(path:string,method='GET',body?:unknown)=>request(path,method,body,{Cookie:'session=test-session'});
-beforeAll(async()=>{db=await mf.getD1Database('DB'); env.DB=db; for(const sql of readFileSync('migrations/0001_init.sql','utf8').split(';').filter(x=>x.trim())) await db.prepare(sql).run();});
+beforeAll(async()=>{db=await mf.getD1Database('DB'); env.DB=db; await applyMigrations(db);});
 beforeEach(async()=>{vi.restoreAllMocks(); for(const table of ['sessions','vault_entries','device_tokens','snapshots','sync_metadata']) await db.prepare(`DELETE FROM ${table}`).run(); await db.prepare('INSERT INTO sessions VALUES (?,?,?,?)').bind(await hash('test-session'),'derrick-ships','2099-01-01','2025-01-01').run();});
 afterAll(async()=>{await mf.dispose();});
 describe('Worker API',()=>{
  it.each([['derrick-ships',302],['intruder',403]])('OAuth allowlist %s',async(login,status)=>{vi.stubGlobal('fetch',vi.fn().mockResolvedValueOnce(Response.json({access_token:'fake'})).mockResolvedValueOnce(Response.json({login}))); const res=await request('/api/auth/github/callback?code=123&state=abc','GET',undefined,{Cookie:'oauth_state=abc'}); expect(res.status).toBe(status); expect(res.headers.get('set-cookie')?.includes('session=') ?? false).toBe(status===302); vi.unstubAllGlobals();});
  it('stores encrypted vault and never returns secrets',async()=>{const secret='private-example'; expect((await logged('/api/vault/a','PUT',{provider_id:'refuseless',label:'Refuseless',kind:'api_key',config:{secret}})).status).toBe(200); expect(JSON.stringify(await (await logged('/api/vault')).json())).not.toContain(secret); expect(JSON.stringify(await db.prepare('SELECT * FROM vault_entries').all())).not.toContain(secret); expect((await logged('/api/vault/a','DELETE')).status).toBe(204); expect(await (await logged('/api/vault')).json()).toEqual([]);});
- it('mints a token, authenticates sync and merges dashboard',async()=>{const created=await (await logged('/api/device-tokens','POST',{name:'Mac'})).json() as any; expect(created.token).toBeTruthy(); expect(JSON.stringify(await (await logged('/api/device-tokens')).json())).not.toContain(created.token); const body=[{provider_id:'mac-provider',display_name:'Mac provider',status:'ok',remaining_usd:12}]; expect((await request('/api/sync','POST',body)).status).toBe(401); expect((await request('/api/sync','POST',body,{Authorization:`Bearer ${created.token}`})).status).toBe(200); await db.prepare("INSERT INTO snapshots (provider_id,display_name,source,status,remaining_usd,updated_at) VALUES ('cloud','Cloud','cloud','ok',8,'2025-01-01')").run(); const dashboard=await (await logged('/api/dashboard')).json() as any; expect(dashboard.snapshots).toHaveLength(2); expect(dashboard.summary.total_remaining_usd).toBe(20); expect(dashboard.summary.last_mac_sync_at).toBeTruthy(); expect((await logged('/api/device-tokens/'+created.id,'DELETE')).status).toBe(204); expect((await request('/api/sync','POST',body,{Authorization:`Bearer ${created.token}`})).status).toBe(401);});
- it('refreshes all three cloud providers',async()=>{for(const [id,kind,config] of [['refuseless','api_key',{secret:'fake'}],['openai','openai_budget',{adminApiKey:'fake',monthlyBudgetUSD:100,resetDayOfMonth:31}],['custom','custom_endpoint',{url:'https://example.net/data',remainingPath:'credits.left',limitPath:'credits.total',resetAtPath:'reset'}]] as const) expect((await logged('/api/vault/'+id,'PUT',{provider_id:id,label:id,kind,config})).status).toBe(200); vi.stubGlobal('fetch',vi.fn(async(input:any)=>{const url=String(input); if(url.includes('refuseless')) return Response.json({available:25,balance:30,reserved:5,key_limit:50,key_spent:20}); if(url.includes('openai')) {expect(url).toContain('start_time=1740700800');return Response.json({data:[{results:[{amount:{value:30}}]}]});} return Response.json({credits:{left:4,total:10},reset:'2025-04-01'});})); await refresh(env,new Date('2025-03-01T12:00:00Z')); const rows=(await db.prepare('SELECT * FROM snapshots ORDER BY provider_id').all()).results; expect(rows.map((x:any)=>[x.provider_id,x.remaining_usd,x.limit_usd])).toEqual([['custom',4,10],['openai',70,100],['refuseless',25,50]]); expect(rows[1].reset_at).toBe('2025-03-31T00:00:00.000Z'); vi.unstubAllGlobals();});
+ it('mints a token, authenticates sync and merges dashboard',async()=>{const created=await (await logged('/api/device-tokens','POST',{name:'Mac'})).json() as any; expect(created.token).toBeTruthy(); expect(JSON.stringify(await (await logged('/api/device-tokens')).json())).not.toContain(created.token); const body=[{provider_id:'mac-provider',display_name:'Mac provider',status:'ok',remaining_usd:12,measurement_kind:'balance',currency:'USD'}]; expect((await request('/api/sync','POST',body)).status).toBe(401); expect((await request('/api/sync','POST',body,{Authorization:`Bearer ${created.token}`})).status).toBe(200); await db.prepare("INSERT INTO snapshots (provider_id,display_name,source,status,remaining_usd,updated_at) VALUES ('cloud','Cloud','cloud','ok',8,'2025-01-01')").run(); const dashboard=await (await logged('/api/dashboard')).json() as any; expect(dashboard.snapshots).toHaveLength(2); expect(dashboard.summary.total_remaining_usd).toBe(12); expect(dashboard.snapshots.find((s:any)=>s.provider_id==='cloud').status).toBe('stale'); expect(dashboard.summary.last_mac_sync_at).toBeTruthy(); expect((await logged('/api/device-tokens/'+created.id,'DELETE')).status).toBe(204); expect((await request('/api/sync','POST',body,{Authorization:`Bearer ${created.token}`})).status).toBe(401);});
+ it('refreshes all three cloud providers',async()=>{for(const [id,kind,config] of [['refuseless','api_key',{secret:'fake'}],['openai','openai_budget',{adminApiKey:'fake',monthlyBudgetUSD:100,resetDayOfMonth:31}],['custom','custom_endpoint',{url:'https://example.net/data',remainingPath:'credits.left',limitPath:'credits.total',resetAtPath:'reset',currency:'USD'}]] as const) expect((await logged('/api/vault/'+id,'PUT',{provider_id:id,label:id,kind,config})).status).toBe(200); vi.stubGlobal('fetch',vi.fn(async(input:any)=>{const url=String(input); if(url.includes('refuseless')) return Response.json({available:25,balance:30,reserved:5,key_limit:50,key_spent:20}); if(url.includes('openai')) {expect(url).toContain('start_time=1740700800');return Response.json({data:[{results:[{amount:{value:30}}]}]});} return Response.json({credits:{left:4,total:10},reset:'2025-04-01'});})); await refresh(env,new Date('2025-03-01T12:00:00Z')); const rows=(await db.prepare('SELECT * FROM snapshots ORDER BY provider_id').all()).results; expect(rows.map((x:any)=>[x.provider_id,x.remaining_usd,x.limit_usd])).toEqual([['custom',4,10],['openai',70,100],['refuseless',25,50]]); expect(rows[1].reset_at).toBe('2025-03-31T00:00:00.000Z'); vi.unstubAllGlobals();});
 });
 describe('DELETE removes the dashboard card, not just the vault row',()=>{
  const seedSnapshot=(providerId:string,display='Anthropic')=>db.prepare('INSERT INTO snapshots (provider_id,display_name,source,status,remaining_usd,updated_at) VALUES (?,?,?,?,?,?)').bind(providerId,display,'cloud','ok',10,'2025-01-01').run();
@@ -34,13 +34,13 @@ describe('DELETE removes the dashboard card, not just the vault row',()=>{
   expect((await (await logged('/api/dashboard')).json() as any).snapshots).toEqual([]);
  });
 
- it('keeps the snapshot while another vault entry still owns the provider',async()=>{
-  await put('cp-1','claudeplatform');
-  await put('cp-2','claudeplatform');
+ it('rejects a second credential that would take over the same snapshot',async()=>{
+  expect((await put('cp-1','claudeplatform')).status).toBe(200);
+  expect((await put('cp-2','claudeplatform')).status).toBe(409);
   await seedSnapshot('claudeplatform');
-  expect((await logged('/api/vault/cp-1','DELETE')).status).toBe(204);
-  expect(await snapshotRow('claudeplatform')).not.toBeNull();
   expect((await logged('/api/vault/cp-2','DELETE')).status).toBe(204);
+  expect(await snapshotRow('claudeplatform')).not.toBeNull();
+  expect((await logged('/api/vault/cp-1','DELETE')).status).toBe(204);
   expect(await snapshotRow('claudeplatform')).toBeNull();
  });
 
@@ -135,4 +135,95 @@ describe('Sliding 90-day sessions',()=>{
    expect(cookie).toContain('session=test-session');
    expect(cookie).toContain('Max-Age=7776000');
  });
+});
+
+describe('audit regressions',()=>{
+  it('saves two named accounts, rejects duplicate creation and removes only the requested credential', async()=>{
+    vi.stubGlobal('fetch',vi.fn(async()=>Response.json({creditCount:17})));
+    try {
+      const headers={Cookie:'session=test-session','If-None-Match':'*'};
+      const put=(name:string)=>request('/api/vault/scrapecreators%3A'+name+'?refresh=1','PUT',{
+        provider_id:'scrapecreators',label:name,kind:'api_key',config:{secret:'synthetic-account-key'},
+      },headers);
+      const created=await Promise.all([put('work'),put('work'),put('personal')]);
+      expect(created.map(r=>r.status).sort()).toEqual([200,200,409]);
+      const entries:any=await (await logged('/api/vault')).json();
+      expect(entries.map((row:any)=>row.id)).toEqual(['scrapecreators:personal','scrapecreators:work']);
+      expect((await (await logged('/api/dashboard')).json() as any).snapshots).toHaveLength(2);
+      await logged('/api/vault/'+encodeURIComponent(entries[0].id),'DELETE');
+      expect((await (await logged('/api/vault')).json() as any[]).map(e=>e.id)).toEqual(['scrapecreators:work']);
+      expect((await (await logged('/api/dashboard')).json() as any).snapshots.map((s:any)=>s.provider_id)).toEqual(['scrapecreators:work']);
+      expect((await request('/api/vault/scrapecreators%3Apersonal','PUT',{
+        provider_id:'scrapecreators:personal',label:'Personal',kind:'api_key',config:{secret:'dummy'},
+      },{Cookie:'session=test-session','If-Match':'*'})).status).toBe(404);
+    } finally {vi.unstubAllGlobals();}
+  });
+
+  it('rolls back earlier groups and the device heartbeat on a rejected snapshot', async()=>{
+    const token:any=await (await logged('/api/device-tokens','POST',{name:'fixture'})).json();
+    await db.prepare("CREATE TRIGGER reject_row BEFORE INSERT ON snapshots WHEN NEW.provider_id='row-48' BEGIN SELECT RAISE(ABORT,'test'); END").run();
+    try {
+      const rows=Array.from({length:50},(_,n)=>({provider_id:'row-'+n,display_name:'Fixture',status:'ok'}));
+      expect((await request('/api/sync','POST',rows,{Authorization:'Bearer '+token.token})).status).toBe(500);
+      expect((await db.prepare('SELECT count(*) AS n FROM snapshots').first()).n).toBe(0);
+      expect((await db.prepare('SELECT last_seen_at FROM device_tokens WHERE id=?').bind(token.id).first()).last_seen_at).toBeNull();
+      expect(await db.prepare("SELECT * FROM sync_metadata WHERE source='mac'").first()).toBeNull();
+    } finally {await db.prepare('DROP TRIGGER reject_row').run();}
+  });
+
+  it('retains a failed Mac account’s last measured amount and timestamp without counting it as live cash',async()=>{
+    const token:any=await (await logged('/api/device-tokens','POST',{name:'fixture'})).json();
+    const fields={provider_id:'account',display_name:'Account'};
+    const send=(row:any)=>request('/api/sync','POST',[{...fields,...row}],{Authorization:'Bearer '+token.token});
+    const observed=new Date(Date.now()-60_000).toISOString();
+    expect((await send({status:'ok',remaining_usd:12,currency:'USD',measurement_kind:'balance',observed_at:observed})).status).toBe(200);
+    expect((await send({status:'error',details_json:'{"error":"Needs login"}'})).status).toBe(200);
+    const dash:any=await (await logged('/api/dashboard')).json();
+    expect(dash.snapshots[0]).toMatchObject({remaining_usd:12,status:'error',last_success_at:observed,measurement_kind:'balance'});
+    expect(dash.summary).toMatchObject({verified_usd_accounts:0,total_remaining_usd:0,active_providers:0,last_mac_sync_at:observed});
+  });
+
+  it('returns safe configuration for credential editing',async()=>{
+    const result=await logged('/api/vault/exa%3Awork','PUT',{provider_id:'exa:work',label:'Exa',kind:'api_key',
+      config:{secret:'private-secret',monthlyBudgetUSD:9,resetDayOfMonth:7,apiKeyId:'managed-id'}});
+    expect(result.status).toBe(200);
+    const rows=await (await logged('/api/vault')).json() as any[];
+    expect(rows[0]).toMatchObject({id:'exa:work',provider_id:'exa:work',apiKeyId:'managed-id',monthlyBudgetUSD:9,resetDayOfMonth:7});
+    expect(JSON.stringify(rows)).not.toContain('private-secret');
+  });
+});
+
+it('records the Mac device heartbeat without creating missing cards or replacing a cloud reading on Mac failure',async()=>{
+  const token:any=await (await logged('/api/device-tokens','POST',{name:'test'})).json();
+  await db.prepare("INSERT INTO snapshots (provider_id,display_name,source,status,updated_at) VALUES ('codex','Codex','cloud','ok',?)").bind(new Date().toISOString()).run();
+  const failures=['codex','claude'].map(id=>({provider_id:id,display_name:id,status:'error',details_json:'{"error":"No credentials"}'}));
+  const res=await request('/api/sync','POST',failures,{Authorization:'Bearer '+token.token});
+  expect(await res.json()).toEqual({updated:0});
+  const dash:any=await (await logged('/api/dashboard')).json();
+  expect(dash.snapshots).toHaveLength(1);
+  expect(dash.snapshots[0]).toMatchObject({provider_id:'codex',source:'cloud',status:'ok'});
+  expect(dash.summary.last_mac_sync_at).toBeNull();
+  expect((await db.prepare('SELECT last_seen_at FROM device_tokens').first()).last_seen_at).toBeTruthy();
+});
+
+it('reports total upstream failure, partial success and complete storage failure to manual refresh', async()=>{
+  const seed=(id:string)=>logged('/api/vault/'+id,'PUT',{provider_id:id,label:id,kind:'api_key',config:{secret:'fixture'}});
+  await seed('gemini');
+  vi.stubGlobal('fetch',vi.fn(async()=>new Response(null,{status:403})));
+  try {
+    const total=await logged('/api/refresh','POST');
+    expect(total.status).toBe(502);
+    expect(await total.json()).toMatchObject({ok:false,updated:0,providerFailures:1,writeFailures:0});
+    await seed('refuseless');
+    vi.stubGlobal('fetch',vi.fn(async(input:string)=>String(input).includes('refuseless')?Response.json({available:9}):new Response(null,{status:403})));
+    const partial=await logged('/api/refresh','POST');
+    expect(partial.status).toBe(200);
+    expect(await partial.json()).toMatchObject({ok:false,updated:1,providerFailures:1,writeFailures:0});
+    await db.prepare("CREATE TRIGGER reject_writes BEFORE INSERT ON snapshots BEGIN SELECT RAISE(ABORT,'fixture'); END").run();
+    try {
+      const storage=await logged('/api/refresh','POST');
+      expect(storage.status).toBe(503);
+      expect(await storage.json()).toMatchObject({ok:false,updated:0,writeFailures:2});
+    } finally {await db.prepare('DROP TRIGGER reject_writes').run();}
+  } finally {vi.unstubAllGlobals();}
 });

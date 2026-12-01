@@ -13,6 +13,7 @@ struct CloudSyncBridgeTests {
     private static func samplePayload(
         provider: ProviderInstanceID = ProviderInstanceID(firstPartyProvider: .claude),
         displayLabel: String = "Claude",
+        account: String? = nil,
         primary: RateWindow? = RateWindow(
             usedPercent: 42,
             windowMinutes: 300,
@@ -32,7 +33,7 @@ struct CloudSyncBridgeTests {
         return AccountSnapshotSyncPayload(
             provider: provider,
             deviceID: "test-device",
-            accountIdentity: "acct",
+            accountIdentity: account,
             displayLabel: displayLabel,
             usage: usage)
     }
@@ -51,6 +52,20 @@ struct CloudSyncBridgeTests {
     }
 
     // MARK: - Payload mapping
+
+    @Test
+    func `accounts retain distinct IDs across reordered incremental uploads`() throws {
+        let work = Self.samplePayload(account: "work")
+        let home = Self.samplePayload(account: "home")
+        let first = PWASyncPayloadMapper.makePayload(from: [work, home], now: Self.fixedNow)
+        #expect(first.count == 2)
+        #expect(Set(first.map(\.providerID)).count == 2)
+        #expect(first.allSatisfy { $0.providerID.hasPrefix("claude:mac-") })
+        #expect(first == PWASyncPayloadMapper.makePayload(from: [home, work], now: Self.fixedNow))
+        #expect(try first.contains(#require(PWASyncPayloadMapper.makePayload(from: [work], now: Self.fixedNow).first)))
+        #expect(PWASyncPayloadMapper.makePayload(from: [Self.samplePayload()], now: Self.fixedNow).first?.providerID ==
+            "claude")
+    }
 
     @Test
     func `maps remaining dollars, limit and percent`() throws {
@@ -238,6 +253,8 @@ struct CloudSyncBridgeTests {
         #expect(first["provider_id"] as? String == "claude")
         let displayName = try #require(first["display_name"] as? String)
         #expect(displayName.localizedCaseInsensitiveContains("claude"))
+        #expect(first["measurement_kind"] as? String == "budget_headroom")
+        #expect(first["observed_at"] as? String != nil)
         #expect(first["remaining_usd"] as? Double == 40)
         #expect(first["limit_usd"] as? Double == 50)
         #expect(first["remaining_percent"] as? Double == 80)

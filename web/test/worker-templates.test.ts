@@ -1,6 +1,6 @@
+import {applyMigrations} from './migrations';
 import {beforeAll, afterAll, beforeEach, describe, it, expect, vi} from 'vitest';
 import {Miniflare} from 'miniflare';
-import {readFileSync} from 'node:fs';
 import worker from '../src/worker/index';
 import {hash, encrypt} from '../src/worker/crypto';
 import {refresh} from '../src/worker/refresh';
@@ -12,7 +12,7 @@ const ctx:any={waitUntil(){}};
 const request=async(path:string,method='GET',body?:unknown,headers:Record<string,string>={})=>worker.fetch(new Request('https://example.com'+path,{method,headers:{...(body===undefined?{}:{'Content-Type':'application/json'}),...headers},body:body===undefined?undefined:JSON.stringify(body)}),env,ctx);
 const logged=(path:string,method='GET',body?:unknown)=>request(path,method,body,{Cookie:'session=test-session'});
 
-beforeAll(async()=>{db=await mf.getD1Database('DB'); env.DB=db; for(const sql of readFileSync('migrations/0001_init.sql','utf8').split(';').filter(x=>x.trim())) await db.prepare(sql).run();});
+beforeAll(async()=>{db=await mf.getD1Database('DB'); env.DB=db; await applyMigrations(db);});
 beforeEach(async()=>{vi.restoreAllMocks(); for(const table of ['sessions','vault_entries','device_tokens','snapshots','sync_metadata']) await db.prepare(`DELETE FROM ${table}`).run(); await db.prepare('INSERT INTO sessions VALUES (?,?,?,?)').bind(await hash('test-session'),'derrick-ships','2099-01-01','2025-01-01').run();});
 afterAll(async()=>{await mf.dispose();});
 
@@ -22,7 +22,7 @@ const providerFetch=(routes:Record<string,()=>Response>)=>vi.fn(async(input:any)
 
 describe('GET /api/dashboard is a single-roundtrip boot payload', () => {
   it('returns the signed-in user alongside snapshots', async () => {
-    await db.prepare("INSERT INTO snapshots (provider_id,display_name,source,status,remaining_usd,updated_at) VALUES ('p1','P1','cloud','ok',12,'2025-01-01')").run();
+    await db.prepare("INSERT INTO snapshots (provider_id,display_name,source,status,remaining_usd,updated_at,measurement_kind,currency) VALUES ('p1','P1','cloud','ok',12,?,'balance','USD')").bind(new Date().toISOString()).run();
     const res = await logged('/api/dashboard');
     expect(res.status).toBe(200);
     const body = await res.json() as any;
@@ -50,7 +50,7 @@ describe('refresh runs providers in parallel and isolates failures', () => {
     }));
     await refresh(env, new Date('2025-03-01T12:00:00Z'));
     // The healthy provider still landed; the two failures were contained.
-    expect((await snapshot('custom')).remaining_usd).toBe(7);
+    expect(await snapshot('custom')).toMatchObject({remaining_usd:null,measurement_kind:'unknown',primary_label:'7 remaining'});
     expect((await snapshot('openrouter')).status).toBe('error');
     expect((await snapshot('deepseek')).status).toBe('error');
     vi.unstubAllGlobals();
@@ -270,8 +270,8 @@ describe('native deepseek template', () => {
     vi.stubGlobal('fetch', providerFetch({'deepseek':()=>Response.json({is_available:true,balance_infos:[{currency:'EUR',total_balance:3}]})}));
     await refresh(env, new Date('2025-03-01T12:00:00Z'));
     const row=await snapshot('deepseek');
-    expect(row.remaining_usd).toBe(3);
-    expect(JSON.parse(row.details_json).currency).toBe('EUR');
+    expect(row.remaining_usd).toBeNull();
+    expect(JSON.parse(row.details_json)).toMatchObject({currency:'EUR',balance:3,measurement_kind:'balance'});
     vi.unstubAllGlobals();
   });
   it('flags an errored refresh on failure while preserving the last good balance', async () => {
@@ -592,7 +592,6 @@ describe('native opendesign template', () => {
     const bad=await snapshot('opendesign');
     expect(bad.status).toBe('error');
     expect(JSON.parse(bad.details_json).error).toMatch(/OpenDesign/);
-    await seedVault('opendesign2','opendesign','api_key',{secret:'vela=1'});
     vi.stubGlobal('fetch', providerFetch({
       '/workspaces/current':()=>Response.json({workspaceId:'ws_1'}),
       '/coding-plan-usage':()=>Response.json({workspaceId:'ws_1',eligible:false,windows:[]}),
@@ -925,7 +924,8 @@ describe('native higgsfield template', () => {
     await refresh(env, new Date('2025-03-01T12:00:00Z'));
     const row=await snapshot('higgsfield');
     expect(row.status).toBe('ok');
-    expect(row.remaining_usd).toBe(75);
+    expect(row.remaining_usd).toBeNull();
+    expect(JSON.parse(row.details_json)).toMatchObject({measurement_kind:'credits',remaining_credits:75});
     expect((spy.mock.calls[0][1] as RequestInit).headers).toMatchObject({Authorization:'Key hfkey'});
     vi.unstubAllGlobals();
   });
@@ -943,8 +943,8 @@ describe('native higgsfield template', () => {
     await refresh(env, new Date('2025-03-01T12:00:00Z'));
     const row=await snapshot('higgsfield');
     expect(row.status).toBe('ok');
-    expect(row.remaining_usd).toBe(120);
-    expect(row.primary_label).toBe('Credit balance');
+    expect(row.remaining_usd).toBeNull();
+    expect(JSON.parse(row.details_json)).toMatchObject({measurement_kind:'configured',remaining_credits:120});
     vi.unstubAllGlobals();
   });
   it('shows a clear auth error on 401', async () => {
@@ -976,7 +976,8 @@ describe('native gemini template', () => {
     await refresh(env, new Date('2025-03-01T12:00:00Z'));
     const row=await snapshot('gemini');
     expect(row.status).toBe('ok');
-    expect(row.primary_label).toBe('Monthly budget');
+    expect(row.primary_label).toBe('Configured budget');
+    expect(row.remaining_usd).toBeNull();
     expect(row.limit_usd).toBe(100);
     vi.unstubAllGlobals();
   });
@@ -987,4 +988,32 @@ describe('native gemini template', () => {
     expect(JSON.parse((await snapshot('gemini')).details_json).error).toMatch(/rejected/i);
     vi.unstubAllGlobals();
   });
+});
+
+describe('Cost report integrity', () => {
+  it.each([
+    ['missing buckets',{}],
+    ['missing results',{data:[{}]}],
+    ['missing amount',{data:[{results:[{amount:{currency:'USD'}}]}]}],
+    ['mixed currencies',{data:[{results:[{amount:{currency:'EUR',value:10}}]}]}],
+    ['missing next page',{data:[],has_more:true}],
+    ['unfinished fifth page',{data:[],has_more:true,next_page:'same-page'}],
+  ])('marks an OpenAI report with %s incomplete', async (_label,payload) => {
+    await seedVault('openai','openai','openai_budget',{adminApiKey:'sk-admin-test',monthlyBudgetUSD:100,resetDayOfMonth:1});
+    vi.stubGlobal('fetch',async()=>Response.json(payload));
+    try {
+      expect(await refresh(env,new Date(),'openai')).toMatchObject({updated:0,providerFailures:1});
+      expect(await snapshot('openai')).toMatchObject({status:'error',remaining_usd:null});
+    } finally {vi.unstubAllGlobals();}
+  });
+});
+
+it('does not infer unused Tavily credits from a plan limit alone', async () => {
+  await seedVault('tavily','tavily','api_key',{secret:'fixture'});
+  vi.stubGlobal('fetch',async()=>Response.json({account:{plan_limit:1000}}));
+  try {
+    const result = await refresh(env,new Date(),'tavily');
+    expect(result.providerFailures).toBe(1);
+    expect(await snapshot('tavily')).toMatchObject({status:'error',remaining_percent:null});
+  } finally {vi.unstubAllGlobals();}
 });

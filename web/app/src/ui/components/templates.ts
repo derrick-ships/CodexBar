@@ -334,7 +334,6 @@ function renderTile(template: ProviderTemplate): Html {
   return html`
     <button
       type="button"
-      role="listitem"
       class="template-card"
       data-action="pick-template"
       data-id="${template.id}"
@@ -354,11 +353,11 @@ export function renderTemplateGrid(): Html {
     <div class="template-sections">
       <section class="template-section" aria-labelledby="templates-plans">
         <h3 class="template-section-title" id="templates-plans">Plans</h3>
-        <div class="template-grid" role="list">${PLAN_TEMPLATES.map(renderTile)}</div>
+        <div class="template-grid">${PLAN_TEMPLATES.map(renderTile)}</div>
       </section>
       <section class="template-section" aria-labelledby="templates-apis">
         <h3 class="template-section-title" id="templates-apis">APIs</h3>
-        <div class="template-grid" role="list">${API_TEMPLATES.map(renderTile)}</div>
+        <div class="template-grid">${API_TEMPLATES.map(renderTile)}</div>
       </section>
     </div>
   `;
@@ -498,7 +497,7 @@ export function accountEntryId(baseId: string, accountName: string | null | unde
   const base = baseId.split(':')[0] ?? baseId;
   const taken = new Set(existingIds);
   if (!taken.has(base) && !name) return base;
-  let slug = accountIdSlug(name);
+  let slug = accountIdSlug(name).slice(0, 36);
   if (!slug) {
     let index = 2;
     while (taken.has(`${base}:${index}`)) index += 1;
@@ -614,7 +613,7 @@ export function renderTemplateForm(state: TemplateFormState): Html {
     field('secret', label, state.secret, {
       type: 'password',
       autocomplete: 'off',
-      placeholder: state.editing ? 'Unchanged' : placeholder,
+      placeholder: state.editing ? 'Enter the replacement credential' : placeholder,
       required: true,
     });
 
@@ -629,7 +628,7 @@ export function renderTemplateForm(state: TemplateFormState): Html {
     ${field('secret', 'Admin Key (sk-admin-...)', state.secret, {
       type: 'password',
       autocomplete: 'off',
-      placeholder: state.editing ? 'Unchanged' : 'sk-admin-...',
+      placeholder: state.editing ? 'Enter the replacement credential' : 'sk-admin-...',
       required: true,
     })}
     <p class="field-hint">Project keys (sk-proj-...) cannot read organization costs.</p>
@@ -640,7 +639,7 @@ export function renderTemplateForm(state: TemplateFormState): Html {
     field('secret', 'Admin key (sk-ant-admin-...) or sessionKey', state.secret, {
       type: 'password',
       autocomplete: 'off',
-      placeholder: state.editing ? 'Unchanged' : 'sk-ant-admin-...',
+      placeholder: state.editing ? 'Enter the replacement credential' : 'sk-ant-admin-...',
       required: true,
     });
 
@@ -726,7 +725,7 @@ export function renderTemplateForm(state: TemplateFormState): Html {
           ? field('secret', 'Session cookie', state.secret, {
               type: 'password',
               autocomplete: 'off',
-              placeholder: state.editing ? 'Unchanged' : 'Paste session cookie',
+              placeholder: state.editing ? 'Enter the replacement credential' : 'Paste session cookie',
               required: true,
             })
           : null
@@ -763,7 +762,7 @@ export function renderTemplateForm(state: TemplateFormState): Html {
         state.templateId === 'higgsfield'
           ? html`
               ${keyField('API Key', '')}
-              ${field('creditBalance', 'Credit balance (USD)', state.creditBalance, {
+              ${field('creditBalance', 'Manual credit balance', state.creditBalance, {
                 type: 'number',
                 inputmode: 'decimal',
                 min: '0',
@@ -840,6 +839,7 @@ export function connectMacFor(templateId: TemplateId, workerUrl: string): Connec
 /* ---------- Direct mobile sign-in (OAuth PKCE) ---------- */
 
 export interface OAuthState {
+  accountName: string;
   templateId: TemplateId;
   /** The callback URL or code the user pasted back. */
   input: string;
@@ -861,6 +861,7 @@ export function oauthFor(templateId: TemplateId): OAuthState {
   return {
     templateId,
     input: '',
+    accountName: '',
     authorizeUrl: null,
     authorizeError: null,
     started: false,
@@ -943,6 +944,7 @@ export function renderOAuth(state: OAuthState): Html {
       }
 
       <form class="form-grid" data-form="oauth" novalidate>
+        ${accountNameField(state.accountName)}
         <div class="field">
           <label for="field-oauth-input">${pasteLabel(state.templateId)}</label>
           <input
