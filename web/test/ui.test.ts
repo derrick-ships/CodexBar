@@ -1289,6 +1289,41 @@ describe('iOS horizontal clipping', () => {
     expect(hero).toContain('min-width: 0');
     expect(hero).toContain('overflow-wrap: anywhere');
   });
+
+  it('wraps a long card error instead of stretching the card past 393px', () => {
+    const error = rule('.card-error');
+    /* A pill that never wraps forces every card wider than the iPhone viewport. */
+    expect(error).not.toContain('white-space: nowrap');
+    expect(error).toContain('white-space: normal');
+    expect(error).toContain('overflow-wrap: anywhere');
+    expect(error).toContain('word-break: break-word');
+    expect(error).toContain('max-width: 100%');
+    expect(error).toContain('width: fit-content');
+    expect(error).toContain('box-sizing: border-box');
+    expect(error).toContain('align-items: flex-start');
+    const text = rule('.card-error-text');
+    expect(text).not.toContain('white-space: nowrap');
+    expect(text).toContain('overflow-wrap: anywhere');
+  });
+
+  it('lets every card row shrink instead of pushing the card right', () => {
+    /* Combined selectors (e.g. `.provider, .provider-card`) span several
+       tokens, so match the selector list rather than a single `X {` prefix. */
+    const stripped = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    const blockFor = (selector: string): string => {
+      for (const match of stripped.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        const selectors = match[1].split(',').map((s) => s.trim());
+        if (selectors.includes(selector)) return `{${match[2]}}`;
+      }
+      throw new Error(`no rule found for ${selector}`);
+    };
+    for (const selector of ['.card', '.provider-list', '.provider-card', '.provider', '.provider-hit', '.provider-head', '.card-top', '.limit-row', '.card-foot']) {
+      const row = blockFor(selector);
+      expect(row, selector).toContain('min-width: 0');
+      expect(row, selector).toContain('max-width: 100%');
+      expect(row, selector).toContain('box-sizing: border-box');
+    }
+  });
 });
 
 describe('service worker cache lifecycle (SM-B)', () => {

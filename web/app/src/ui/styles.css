@@ -356,6 +356,8 @@ svg.mark {
 
 .card {
   min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
@@ -388,9 +390,13 @@ svg.mark {
 
 /* ---------- Provider grid ---------- */
 
-.grid {
+.grid,
+.provider-list {
   display: grid;
   grid-template-columns: 1fr;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   gap: 0.9rem;
 }
 
@@ -400,8 +406,12 @@ svg.mark {
   }
 }
 
-.provider {
+.provider,
+.provider-card {
   position: relative;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   overflow: hidden;
   padding: 1.15rem 1.2rem 1.3rem;
   isolation: isolate;
@@ -428,6 +438,9 @@ svg.mark {
   flex-direction: column;
   gap: 0.55rem;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 0;
   border: 0;
   background: transparent;
@@ -440,10 +453,14 @@ svg.mark {
   cursor: default;
 }
 
-.provider-head {
+.provider-head,
+.card-top {
   display: flex;
   align-items: center;
   gap: 0.55rem;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .provider-badge {
@@ -507,6 +524,8 @@ svg.mark {
   justify-content: space-between;
   gap: 0.75rem;
   min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   margin-top: 0.15rem;
 }
 
@@ -547,6 +566,8 @@ svg.mark {
   align-items: center;
   gap: 0.5rem;
   min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   margin-top: 0.15rem;
   color: var(--muted);
   font-size: 0.85rem;
@@ -576,19 +597,24 @@ svg.mark {
 /* One-line failure reason on the card itself, readable before any tap. */
 .card-error {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   align-self: flex-start;
   gap: 0.4rem;
   min-width: 0;
+  width: fit-content;
   max-width: 100%;
+  box-sizing: border-box;
   padding: 0.3rem 0.6rem;
   border: 1px solid color-mix(in srgb, var(--bad) 40%, transparent);
-  border-radius: 999px;
+  border-radius: 12px;
   background: var(--bad-soft);
   color: var(--bad);
   font-size: 0.86rem;
   font-weight: 650;
   line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .card-error svg {
@@ -598,10 +624,12 @@ svg.mark {
 }
 
 .card-error-text {
+  flex: 1 1 auto;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: normal;
 }
 
 .bar {

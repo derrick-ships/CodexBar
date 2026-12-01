@@ -52,6 +52,20 @@ const failed = (response:Response) => new Error(response.status === 429 ? 'Rate 
 // OpenAI org costs need an org Admin key; a project key or plain key is rejected with 401/403.
 const OPENAI_ADMIN_KEY_ERROR = 'Needs OpenAI Admin key (sk-admin-...)';
 const openaiFailed = (response:Response) => response.status === 401 || response.status === 403 ? new Error(OPENAI_ADMIN_KEY_ERROR) : failed(response);
+// OpenAI sends 429 for both throttling and exhausted prepaid credit; only a
+// known `error.code` is surfaced, never the raw body. The body is read from a
+// clone so callers that throw still see the original response intact.
+const OPENAI_EXHAUSTED_CODES = new Set(['credit_balance_exhausted','insufficient_quota']);
+async function openai429(response:Response):Promise<Error> {
+  let code:unknown = null;
+  try {
+    const body:unknown = await response.clone().json();
+    const error = body && typeof body === 'object' ? (body as Record<string,unknown>).error : null;
+    code = error && typeof error === 'object' ? (error as Record<string,unknown>).code : null;
+  } catch { code = null; }
+  return new Error(typeof code === 'string' && OPENAI_EXHAUSTED_CODES.has(code) ? 'OpenAI quota/credits exhausted' : 'Rate limited — retrying next cycle');
+}
+const openaiCostsFailed = (response:Response) => response.status === 429 ? openai429(response) : openaiFailed(response);
 
 // Transient statuses worth one retry. Retrying keeps the last-good values in place
 // instead of flapping a provider to error on a single upstream blip.
@@ -401,7 +415,7 @@ async function openaiSnapshot(config:Record<string,unknown>, s:Snapshot, now:Dat
   let url = base;
   for(;;) {
     const response = await fetchWithRetry(url, {headers:auth});
-    if(!response.ok) throw openaiFailed(response);
+    if(!response.ok) throw await openaiCostsFailed(response);
     const page = object(await response.json()) ?? {};
     for(const bucket of Array.isArray(page.data) ? page.data.map(object).filter((b):b is Record<string,unknown> => !!b) : []) {
       for(const result of Array.isArray(bucket.results) ? bucket.results.map(object).filter((r):r is Record<string,unknown> => !!r) : []) {
