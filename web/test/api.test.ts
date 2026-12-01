@@ -19,3 +19,64 @@ describe('Worker API',()=>{
  it('mints a token, authenticates sync and merges dashboard',async()=>{const created=await (await logged('/api/device-tokens','POST',{name:'Mac'})).json() as any; expect(created.token).toBeTruthy(); expect(JSON.stringify(await (await logged('/api/device-tokens')).json())).not.toContain(created.token); const body=[{provider_id:'mac-provider',display_name:'Mac provider',status:'ok',remaining_usd:12}]; expect((await request('/api/sync','POST',body)).status).toBe(401); expect((await request('/api/sync','POST',body,{Authorization:`Bearer ${created.token}`})).status).toBe(200); await db.prepare("INSERT INTO snapshots (provider_id,display_name,source,status,remaining_usd,updated_at) VALUES ('cloud','Cloud','cloud','ok',8,'2025-01-01')").run(); const dashboard=await (await logged('/api/dashboard')).json() as any; expect(dashboard.snapshots).toHaveLength(2); expect(dashboard.summary.total_remaining_usd).toBe(20); expect(dashboard.summary.last_mac_sync_at).toBeTruthy(); expect((await logged('/api/device-tokens/'+created.id,'DELETE')).status).toBe(204); expect((await request('/api/sync','POST',body,{Authorization:`Bearer ${created.token}`})).status).toBe(401);});
  it('refreshes all three cloud providers',async()=>{for(const [id,kind,config] of [['refuseless','api_key',{secret:'fake'}],['openai','openai_budget',{adminApiKey:'fake',monthlyBudgetUSD:100,resetDayOfMonth:31}],['custom','custom_endpoint',{url:'https://example.net/data',remainingPath:'credits.left',limitPath:'credits.total',resetAtPath:'reset'}]] as const) expect((await logged('/api/vault/'+id,'PUT',{provider_id:id,label:id,kind,config})).status).toBe(200); vi.stubGlobal('fetch',vi.fn(async(input:any)=>{const url=String(input); if(url.includes('refuseless')) return Response.json({available:25,balance:30,reserved:5,key_limit:50,key_spent:20}); if(url.includes('openai')) {expect(url).toContain('start_time=1740700800');return Response.json({data:[{results:[{amount:{value:30}}]}]});} return Response.json({credits:{left:4,total:10},reset:'2025-04-01'});})); await refresh(env,new Date('2025-03-01T12:00:00Z')); const rows=(await db.prepare('SELECT * FROM snapshots ORDER BY provider_id').all()).results; expect(rows.map((x:any)=>[x.provider_id,x.remaining_usd,x.limit_usd])).toEqual([['custom',4,10],['openai',70,100],['refuseless',25,50]]); expect(rows[1].reset_at).toBe('2025-03-31T00:00:00.000Z'); vi.unstubAllGlobals();});
 });
+describe('DELETE removes the dashboard card, not just the vault row',()=>{
+ const seedSnapshot=(providerId:string,display='Anthropic')=>db.prepare('INSERT INTO snapshots (provider_id,display_name,source,status,remaining_usd,updated_at) VALUES (?,?,?,?,?,?)').bind(providerId,display,'cloud','ok',10,'2025-01-01').run();
+ const snapshotRow=async(providerId:string)=>db.prepare('SELECT provider_id,display_name FROM snapshots WHERE provider_id = ?').bind(providerId).first();
+ const put=async(id:string,providerId:string)=>logged('/api/vault/'+id,'PUT',{provider_id:providerId,label:providerId,kind:'api_key',config:{secret:'s'+id}});
+
+ it('drops the matching snapshot when its last vault entry is removed',async()=>{
+  await put('cp-1','claudeplatform');
+  await seedSnapshot('claudeplatform');
+  expect(await (await logged('/api/dashboard')).json()).toMatchObject({snapshots:[{provider_id:'claudeplatform'}]});
+  expect((await logged('/api/vault/cp-1','DELETE')).status).toBe(204);
+  expect(await snapshotRow('claudeplatform')).toBeNull();
+  expect(await (await logged('/api/vault')).json()).toEqual([]);
+  expect((await (await logged('/api/dashboard')).json() as any).snapshots).toEqual([]);
+ });
+
+ it('keeps the snapshot while another vault entry still owns the provider',async()=>{
+  await put('cp-1','claudeplatform');
+  await put('cp-2','claudeplatform');
+  await seedSnapshot('claudeplatform');
+  expect((await logged('/api/vault/cp-1','DELETE')).status).toBe(204);
+  expect(await snapshotRow('claudeplatform')).not.toBeNull();
+  expect((await logged('/api/vault/cp-2','DELETE')).status).toBe(204);
+  expect(await snapshotRow('claudeplatform')).toBeNull();
+ });
+
+ it('leaves unrelated provider snapshots untouched',async()=>{
+  await put('cp-1','claudeplatform');
+  await seedSnapshot('claudeplatform');
+  await seedSnapshot('refuseless','Refuseless');
+  await logged('/api/vault/cp-1','DELETE');
+  expect(await snapshotRow('refuseless')).toMatchObject({provider_id:'refuseless'});
+ });
+
+ it('deletes a bare Mac-synced snapshot through DELETE /api/snapshots/:providerId',async()=>{
+  await seedSnapshot('mac-only','Mac Only');
+  expect((await logged('/api/snapshots/mac-only','DELETE')).status).toBe(204);
+  expect(await snapshotRow('mac-only')).toBeNull();
+  expect((await (await logged('/api/dashboard')).json() as any).snapshots).toEqual([]);
+ });
+
+ it('decodes a provider id that needed URL encoding',async()=>{
+  await seedSnapshot('provider/with space','Encoded');
+  expect((await logged('/api/snapshots/provider%2Fwith%20space','DELETE')).status).toBe(204);
+  expect(await snapshotRow('provider/with space')).toBeNull();
+ });
+
+ it('requires a session for both deletes',async()=>{
+  await put('cp-1','claudeplatform');
+  await seedSnapshot('claudeplatform');
+  await seedSnapshot('mac-only','Mac Only');
+  expect((await request('/api/vault/cp-1','DELETE')).status).toBe(401);
+  expect((await request('/api/snapshots/mac-only','DELETE')).status).toBe(401);
+  expect(await snapshotRow('claudeplatform')).not.toBeNull();
+  expect(await snapshotRow('mac-only')).not.toBeNull();
+ });
+
+ it('is a no-op 204 for an unknown vault id or snapshot id',async()=>{
+  expect((await logged('/api/vault/missing','DELETE')).status).toBe(204);
+  expect((await logged('/api/snapshots/missing','DELETE')).status).toBe(204);
+ });
+});

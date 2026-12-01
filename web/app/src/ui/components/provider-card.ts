@@ -1,7 +1,13 @@
 import { attr, html, type Html } from '../../lib/html';
 import { icons } from '../../lib/icons';
 import { money, percent, providerName, resetLine, updatedAgo } from '../../lib/format';
-import { brandFor, providerKey, providerMark, type ProviderBrand } from '../../lib/providers';
+import {
+  brandFor,
+  providerDisplayName,
+  providerKey,
+  providerMark,
+  type ProviderBrand,
+} from '../../lib/providers';
 import type { Snapshot } from '../../lib/types';
 import { renderEmptyDashboard } from './templates';
 
@@ -152,10 +158,51 @@ export function limitLabel(snapshot: Snapshot): string {
   return 'Remaining';
 }
 
+/** A readable name for a provider id, used on the Remove control's label. */
+function nameFor(providerId: string): string {
+  return brandFor(providerId).name;
+}
+
+/** "Sign in again" for the OAuth plan providers, otherwise "Update credentials". */
+export function credentialActionLabel(providerId: string): string {
+  const key = providerKey(providerId);
+  return key === 'codex' || key === 'claude' ? 'Sign in again' : 'Update credentials';
+}
+
+/**
+ * The two recovery actions on a card: re-enter this provider's credential, or
+ * remove it outright. They carry their own `data-action`, so a tap routes to
+ * the credential/remove handler and never bubbles into the expand toggle.
+ */
+export function renderCardActions(providerId: string): Html {
+  const label = credentialActionLabel(providerId);
+  return html`
+    <div class="card-actions">
+      <button
+        type="button"
+        class="btn btn-secondary btn-sm card-action"
+        data-action="update-credentials"
+        data-provider="${providerId}"
+      >
+        ${label}
+      </button>
+      <button
+        type="button"
+        class="btn btn-danger btn-sm card-action"
+        data-action="remove-provider"
+        data-provider="${providerId}"
+        aria-label="Remove ${nameFor(providerId)}"
+      >
+        Remove
+      </button>
+    </div>
+  `;
+}
+
 export function renderProviderCard(snapshot: Snapshot, index: number, openDetails: boolean): Html {
   const brand = cardBrand(snapshot);
   const key = providerKey(snapshot.provider_id);
-  const name = providerName(snapshot.display_name, snapshot.provider_id);
+  const name = providerName(providerDisplayName(snapshot.provider_id, snapshot.display_name), snapshot.provider_id);
   const pct = remainingPercent(snapshot);
   const panelId = `provider-details-${index}`;
   const hero = heroValue(snapshot, pct);
@@ -165,7 +212,6 @@ export function renderProviderCard(snapshot: Snapshot, index: number, openDetail
   const showBar = pct !== null;
   const resets = resetLine(snapshot.reset_at);
   const updated = updatedAgo(snapshot.updated_at);
-  const hasPanel = snapshot.status !== 'ok' || detailRows(snapshot.details_json).length > 0;
   const error = cardError(snapshot);
 
   return html`
@@ -184,10 +230,9 @@ export function renderProviderCard(snapshot: Snapshot, index: number, openDetail
         data-provider="${snapshot.provider_id}"
         aria-expanded="${openDetails ? 'true' : 'false'}"
         aria-controls="${panelId}"
-        ${attr(!hasPanel && 'disabled')}
       >
         <span class="provider-head">
-          <span class="provider-badge" aria-hidden="true">${providerMark(key, 20)}</span>
+          <span class="provider-badge" data-brand="${key}" aria-hidden="true">${providerMark(key, 20)}</span>
           <span class="provider-name" id="provider-name-${index}">${name}</span>
           <span class="status-dot" data-status="${snapshot.status}">
             <span class="sr-only">${statusText(snapshot.status)}</span>
@@ -236,10 +281,8 @@ export function renderProviderCard(snapshot: Snapshot, index: number, openDetail
           <span class="foot-item">${updated}</span>
         </span>
       </button>
-      ${
-        hasPanel
-          ? html`
-              <div class="details" id="${panelId}" ${attr(!openDetails && 'hidden')}>
+      ${snapshot.status === 'error' ? html`<div class="card-actions error-actions">${renderCardActions(snapshot.provider_id)}</div>` : null}
+      <div class="details" id="${panelId}" ${attr(!openDetails && 'hidden')}>
                 <dl>
                   ${
                     snapshot.status === 'error'
@@ -260,10 +303,8 @@ export function renderProviderCard(snapshot: Snapshot, index: number, openDetail
                       : null
                   }
                 </dl>
-              </div>
-            `
-          : null
-      }
+                ${snapshot.status === 'error' ? null : renderCardActions(snapshot.provider_id)}
+      </div>
     </article>
   `;
 }

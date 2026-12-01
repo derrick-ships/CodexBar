@@ -16,7 +16,7 @@ beforeAll(async()=>{db=await mf.getD1Database('DB'); env.DB=db; for(const sql of
 beforeEach(async()=>{vi.restoreAllMocks(); for(const table of ['sessions','vault_entries','device_tokens','snapshots','sync_metadata']) await db.prepare(`DELETE FROM ${table}`).run(); await db.prepare('INSERT INTO sessions VALUES (?,?,?,?)').bind(await hash('test-session'),'derrick-ships','2099-01-01','2025-01-01').run();});
 afterAll(async()=>{await mf.dispose();});
 
-const seedVault=async(id:string,provider_id:string,kind:string,config:Record<string,unknown>)=>{const e=await encrypt(masterKey,config); await db.prepare('INSERT INTO vault_entries (id,provider_id,label,kind,encrypted_payload,iv,updated_at) VALUES (?,?,?,?,?,?,?)').bind(id,provider_id,id,kind,e.encrypted_payload,e.iv,'2025-01-01').run();};
+const seedVault=async(id:string,provider_id:string,kind:string,config:Record<string,unknown>,label=id)=>{const e=await encrypt(masterKey,config); await db.prepare('INSERT INTO vault_entries (id,provider_id,label,kind,encrypted_payload,iv,updated_at) VALUES (?,?,?,?,?,?,?)').bind(id,provider_id,label,kind,e.encrypted_payload,e.iv,'2025-01-01').run();};
 const snapshot=async(id:string)=>(await db.prepare('SELECT * FROM snapshots WHERE provider_id = ?').bind(id).first()) as any;
 const providerFetch=(routes:Record<string,()=>Response>)=>vi.fn(async(input:any)=>{const url=String(input); const match=Object.keys(routes).find(k=>url.includes(k)); if(!match) return new Response('unexpected',{status:404}); return routes[match]();});
 
@@ -399,6 +399,29 @@ describe('native claudeplatform template', () => {
   });
 });
 
+describe('Anthropic (claudeplatform) snapshot display name', () => {
+  it('labels the snapshot Anthropic, not the legacy Claude Platform name', async () => {
+    await seedVault('claudeplatform','claudeplatform','api_key',{secret:'sessionKey=abc'});
+    vi.stubGlobal('fetch', providerFetch({
+      '/prepaid/credits':()=>Response.json({amount:500,currency:'USD'}),
+      '/api/organizations':()=>Response.json([{uuid:'org-1',capabilities:['api']}]),
+    }));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    expect((await snapshot('claudeplatform')).display_name).toBe('Anthropic');
+    vi.unstubAllGlobals();
+  });
+  it('promotes a stored legacy Claude Platform label to Anthropic on refresh', async () => {
+    await seedVault('claudeplatform','claudeplatform','api_key',{secret:'sessionKey=abc'},'Claude Platform');
+    vi.stubGlobal('fetch', providerFetch({
+      '/prepaid/credits':()=>Response.json({amount:500,currency:'USD'}),
+      '/api/organizations':()=>Response.json([{uuid:'org-1',capabilities:['api']}]),
+    }));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    expect((await snapshot('claudeplatform')).display_name).toBe('Anthropic');
+    vi.unstubAllGlobals();
+  });
+});
+
 describe('native commandcode template', () => {
   it('maps the monthly grant and rolling windows from an API key', async () => {
     await seedVault('commandcode','commandcode','api_key',{secret:'cc-key'});
@@ -615,6 +638,46 @@ describe('OAuth callback error paths clear oauth_state (SM-C)', () => {
     const setCookie=res.headers.get('set-cookie') ?? '';
     expect(setCookie).toContain('oauth_state=');
     expect(setCookie).toContain('Max-Age=0');
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('zombie cloud snapshots (deleted vault entry)', () => {
+  it('does not resurrect a cloud snapshot when the entry is deleted mid-refresh', async () => {
+    await seedVault('deepseek','deepseek','api_key',{secret:'d'});
+    vi.stubGlobal('fetch', vi.fn(async()=>{
+      // The user deletes the entry while the provider request is in flight.
+      await db.prepare("DELETE FROM vault_entries WHERE provider_id = 'deepseek'").run();
+      return Response.json({is_available:true,balance_infos:[{currency:'USD',total_balance:20}]});
+    }));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    expect(await snapshot('deepseek')).toBeFalsy();
+    vi.unstubAllGlobals();
+  });
+  it('still writes a cloud snapshot while the entry exists', async () => {
+    await seedVault('deepseek','deepseek','api_key',{secret:'d'});
+    vi.stubGlobal('fetch', vi.fn(async()=>Response.json({is_available:true,balance_infos:[{currency:'USD',total_balance:20}]})));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    expect(await snapshot('deepseek')).toMatchObject({status:'ok',remaining_usd:20});
+    vi.unstubAllGlobals();
+  });
+  it('prunes orphan cloud snapshots on a bulk refresh but keeps mac and live ones', async () => {
+    await seedVault('deepseek','deepseek','api_key',{secret:'d'});
+    await db.prepare("INSERT INTO snapshots (provider_id,display_name,source,status,remaining_usd,updated_at) VALUES ('gone','Gone','cloud','ok',1,'2025-01-01')").run();
+    await db.prepare("INSERT INTO snapshots (provider_id,display_name,source,status,remaining_usd,updated_at) VALUES ('mac-only','Mac Only','mac','ok',2,'2025-01-01')").run();
+    vi.stubGlobal('fetch', vi.fn(async()=>Response.json({is_available:true,balance_infos:[{currency:'USD',total_balance:20}]})));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    expect(await snapshot('gone')).toBeFalsy();
+    expect(await snapshot('mac-only')).toBeTruthy();
+    expect(await snapshot('deepseek')).toBeTruthy();
+    vi.unstubAllGlobals();
+  });
+  it('does not prune on a single-entry (forced) refresh', async () => {
+    await seedVault('deepseek','deepseek','api_key',{secret:'d'});
+    await db.prepare("INSERT INTO snapshots (provider_id,display_name,source,status,remaining_usd,updated_at) VALUES ('gone','Gone','cloud','ok',1,'2025-01-01')").run();
+    vi.stubGlobal('fetch', vi.fn(async()=>Response.json({is_available:true,balance_infos:[{currency:'USD',total_balance:20}]})));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'), 'deepseek');
+    expect(await snapshot('gone')).toBeTruthy();
     vi.unstubAllGlobals();
   });
 });

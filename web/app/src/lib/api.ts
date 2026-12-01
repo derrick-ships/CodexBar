@@ -73,6 +73,11 @@ export const api = {
       ) as Promise<{ id: string }>,
     remove: (id: string) => send('DELETE', `/vault/${encodeURIComponent(id)}`) as Promise<null>,
   },
+  snapshots: {
+    /** Remove the dashboard card even when no vault entry backs it (Mac-synced). */
+    remove: (providerId: string) =>
+      send('DELETE', `/snapshots/${encodeURIComponent(providerId)}`) as Promise<null>,
+  },
   tokens: {
     list: () => send('GET', '/device-tokens') as Promise<import('./types').DeviceToken[]>,
     create: (name: string) =>

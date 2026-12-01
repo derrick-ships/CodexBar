@@ -50,7 +50,7 @@ function renderEntry(entry: VaultEntry): Html {
   return html`
     <li class="card entry" style="--accent:${brand.accent}">
       <div class="entry-head">
-        <span class="provider-badge">${providerMark(brand.key, 20)}</span>
+        <span class="provider-badge" data-brand="${brand.key}">${providerMark(brand.key, 20)}</span>
         <div class="entry-text">
           <p class="entry-title">${entry.label}</p>
           <p class="entry-sub">${entrySummary(entry)}</p>

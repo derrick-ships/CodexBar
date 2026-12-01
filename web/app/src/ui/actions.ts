@@ -27,6 +27,10 @@ export interface ClickHandlers {
   copyEndpoint(token: string): void;
   editEntry(id: string): void;
   deleteEntry(id: string): void;
+  /** Re-open the credential form for a dashboard card's provider. */
+  updateCredentials(providerId: string): void;
+  /** Remove a provider (vault entry and/or dashboard snapshot) from a card. */
+  removeProvider(providerId: string): void;
   newCode(): void;
   revokeToken(id: string): void;
   copyToken(token: string): void;
@@ -116,6 +120,18 @@ export function handleClick(target: ActionTarget | null, handlers: ClickHandlers
       const id = element.dataset.id;
       if (!id) return false;
       handlers.deleteEntry(id);
+      return true;
+    }
+    case 'update-credentials': {
+      const provider = element.dataset.provider;
+      if (!provider) return false;
+      handlers.updateCredentials(provider);
+      return true;
+    }
+    case 'remove-provider': {
+      const provider = element.dataset.provider;
+      if (!provider) return false;
+      handlers.removeProvider(provider);
       return true;
     }
     case 'new-code':

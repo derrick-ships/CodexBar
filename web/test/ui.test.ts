@@ -11,9 +11,10 @@ import {
   providerName,
   updatedAgo,
 } from '../app/src/lib/format';
-import { brandFor, providerKey, providerMark } from '../app/src/lib/providers';
+import { brandFor, providerDisplayName, providerKey, providerMark } from '../app/src/lib/providers';
 import {
   cardError,
+  credentialActionLabel,
   detailRows,
   limitLabel,
   renderProviderCard,
@@ -193,6 +194,56 @@ describe('provider branding', () => {
     expect(brandFor('custom').accent).toBe('#255429');
   });
 
+  it('names the claudeplatform API surface Anthropic, keeping its provider key', () => {
+    expect(providerKey('claudeplatform')).toBe('claudeplatform');
+    expect(brandFor('claudeplatform').name).toBe('Anthropic');
+    expect(templateById('claudeplatform')?.title).toBe('Anthropic');
+    expect(templateById('claudeplatform')?.providerId).toBe('claudeplatform');
+  });
+
+  it('gives the Anthropic sheet badge its dark plate everywhere a mark is drawn', () => {
+    const sheet = str(
+      renderSheetFrame(
+        { title: 'Anthropic', badge: providerMark('claudeplatform', 20), brand: 'claudeplatform' },
+        html`<p>body</p>`,
+      ),
+    );
+    expect(sheet).toContain('data-brand="claudeplatform"');
+    const row = str(
+      renderTemplatesScreen(),
+    );
+    expect(row).toContain('data-brand="claudeplatform"');
+    const tile = str(renderTemplateGrid());
+    expect(tile).toContain('data-brand="claudeplatform"');
+  });
+
+  it('re-labels a legacy Claude Platform snapshot as Anthropic without changing its id', () => {
+    expect(providerDisplayName('claudeplatform', 'Claude Platform')).toBe('Anthropic');
+    expect(providerDisplayName('claudeplatform', 'Anthropic')).toBe('Anthropic');
+    /* A user-chosen label is never overwritten, and other providers pass through. */
+    expect(providerDisplayName('claudeplatform', 'My Console')).toBe('My Console');
+    expect(providerDisplayName('refuseless', 'Claude Platform')).toBe('Claude Platform');
+    expect(providerDisplayName('claudeplatform', null)).toBe('');
+    const card = str(
+      renderProviderCard(snapshot({ provider_id: 'claudeplatform', display_name: 'Claude Platform' }), 0, false),
+    );
+    expect(card).toContain('>Anthropic</span>');
+    expect(card).not.toContain('>Claude Platform</span>');
+    expect(card).toContain('data-provider="claudeplatform"');
+  });
+
+  it('draws the Anthropic A\\ mark as a pure-white geometric glyph', () => {
+    const out = str(providerMark('claudeplatform', 20));
+    expect(out).toContain('viewBox="0 0 24 24"');
+    expect(out).toContain('fill="#FFFFFF"');
+    expect(out).not.toContain('currentColor');
+    /* Two solid polys: the slanted A and the backslash bar. */
+    expect((out.match(/<path/g) ?? []).length).toBe(2);
+    const card = str(renderProviderCard(snapshot({ provider_id: 'claudeplatform' }), 0, false));
+    expect(card).toContain('data-brand="claudeplatform"');
+    expect(card).toContain('fill="#FFFFFF"');
+  });
+
   it('renders an inline svg mark for every brand', () => {
     for (const key of [
       'openai',
@@ -212,7 +263,7 @@ describe('provider branding', () => {
     ] as const) {
       const out = str(providerMark(key, 20));
       expect(out).toContain('<svg');
-      expect(out).toContain('currentColor');
+      expect(out).toContain(key === 'claudeplatform' ? 'fill="#FFFFFF"' : 'currentColor');
       expect(out).toContain('aria-hidden="true"');
     }
   });
@@ -397,6 +448,44 @@ describe('provider card', () => {
     expect(out).not.toContain('$');
   });
 
+  it('puts Update credentials and Remove on an error card and in every expanded panel', () => {
+    const healthy = str(renderProviderCard(snapshot(), 0, false));
+    /* Collapsed and healthy: the recovery actions live inside the closed panel. */
+    const healthyPanel = healthy.slice(healthy.indexOf('class="details"'));
+    expect(healthyPanel).toMatch(/data-action="update-credentials"\s+data-provider="openai"/);
+    expect(healthyPanel).toMatch(/data-action="remove-provider"\s+data-provider="openai"/);
+    expect(healthyPanel).toContain('Update credentials');
+    expect(healthyPanel).toMatch(/>\s*Remove\s*</);
+
+    /* An error card shows them without a tap. */
+    const failing = str(renderProviderCard(snapshot({ status: 'error' }), 0, false));
+    expect(failing).toContain('class="card-actions error-actions"');
+    expect(failing.slice(0, failing.indexOf('class="details"'))).toContain('data-action="remove-provider"');
+    /* The error card already shows them, so its panel does not repeat the pair. */
+    expect((failing.match(/data-action="update-credentials"/g) ?? []).length).toBe(1);
+
+    /* Plan providers re-word the credential action; the data-action stays stable. */
+    expect(credentialActionLabel('codex')).toBe('Sign in again');
+    expect(credentialActionLabel('claude')).toBe('Sign in again');
+    expect(credentialActionLabel('refuseless')).toBe('Update credentials');
+    expect(str(renderProviderCard(snapshot({ provider_id: 'codex' }), 0, true))).toContain('Sign in again');
+  });
+
+  it('routes a card Remove tap without toggling the card', () => {
+    const card = parseDom(`<div>${str(renderProviderCard(snapshot({ status: 'error' }), 0, false))}</div>`);
+    const remove = card
+      .findAll((element) => element.attrs.get('data-action') === 'remove-provider')[0]!;
+    const events: AppEvent[] = [];
+    expect(handleClick(remove, recorder(events))).toBe(true);
+    expect(events).toEqual([{ type: 'APP_ERROR', message: 'remove-provider:openai' }]);
+
+    const update = card
+      .findAll((element) => element.attrs.get('data-action') === 'update-credentials')[0]!;
+    const updateEvents: AppEvent[] = [];
+    expect(handleClick(update, recorder(updateEvents))).toBe(true);
+    expect(updateEvents).toEqual([{ type: 'APP_ERROR', message: 'update-credentials:openai' }]);
+  });
+
   it('toggles the numeric breakdown with aria-expanded and hidden', () => {
     const withDetails = snapshot({ details_json: '{"spent":33.6}' });
     const closed = str(renderProviderCard(withDetails, 0, false));
@@ -520,7 +609,7 @@ describe('provider templates', () => {
     for (const template of TEMPLATES) {
       const mark = str(providerMark(template.key, 22));
       expect(mark).toContain('<svg class="mark"');
-      expect(mark).toContain('currentColor');
+      expect(mark).toContain(template.key === 'claudeplatform' ? 'fill="#FFFFFF"' : 'currentColor');
     }
     const marks = new Set(TEMPLATES.map((template) => str(providerMark(template.key, 22))));
     expect(marks.size).toBe(TEMPLATES.length);
@@ -559,7 +648,7 @@ describe('provider templates', () => {
     expect(out).toContain('data-group="api"');
     expect(out).toContain('ChatGPT Plan');
     expect(out).toContain('OpenAI API');
-    expect(out).toContain('Claude Platform');
+    expect(out).toContain('Anthropic');
     expect(out).toContain('Command Code');
     expect(out).toContain('OpenCode');
     expect(out).toContain('Open Design');
@@ -695,7 +784,7 @@ describe('provider templates', () => {
     }
   });
 
-  it('asks Claude Platform for an admin key or sessionKey plus an optional budget', () => {
+  it('asks Anthropic for an admin key or sessionKey plus an optional budget', () => {
     const form = templateFormFor('claudeplatform');
     expect(form.budget).toBe('100');
     expect(form.resetDay).toBe('1');
@@ -714,7 +803,7 @@ describe('provider templates', () => {
     expect(budgetInput).not.toContain('required');
   });
 
-  it('saves the Claude Platform budget into config while keeping kind api_key', () => {
+  it('saves the Anthropic budget into config while keeping kind api_key', () => {
     const withBudget = parseTemplateForm({ ...templateFormFor('claudeplatform'), secret: 'sk-ant-admin-1', budget: '250', resetDay: '15' });
     expect(withBudget.ok).toBe(true);
     if (withBudget.ok) {
@@ -1788,6 +1877,7 @@ describe('data-action audit', () => {
         /* A handler with the required data is a live route, not a dead attribute. */
         if (action === 'pick-template') target.attrs.set('data-id', 'codex');
         if (action === 'toggle-details') target.attrs.set('data-provider', 'refuseless');
+        if (action === 'update-credentials' || action === 'remove-provider') target.attrs.set('data-provider', 'refuseless');
         if (['edit-entry', 'delete-entry', 'revoke-token'].includes(action)) target.attrs.set('data-id', 'x');
         if (['copy-mac-code', 'copy-endpoint', 'copy-token'].includes(action)) target.attrs.set('data-token', 't');
         if (action === 'copy-oauth-link') target.attrs.set('data-url', 'https://auth.example.com/x');
@@ -1816,9 +1906,11 @@ describe('data-action audit', () => {
         'refresh',
         'reload',
         'revoke-token',
+        'remove-provider',
         'toggle-details',
         'toggle-theme',
         'toggle-view',
+        'update-credentials',
       ].sort(),
     );
   });
@@ -1870,6 +1962,8 @@ function recorder(events: AppEvent[]): ClickHandlers {
     copyEndpoint: (token) => note(`copy-endpoint:${token}`),
     editEntry: (id) => note(`edit-entry:${id}`),
     deleteEntry: (id) => note(`delete-entry:${id}`),
+    updateCredentials: (providerId) => note(`update-credentials:${providerId}`),
+    removeProvider: (providerId) => note(`remove-provider:${providerId}`),
     newCode: () => note('new-code'),
     revokeToken: (id) => note(`revoke-token:${id}`),
     copyToken: (token) => note(`copy-token:${token}`),

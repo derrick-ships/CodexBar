@@ -16,6 +16,9 @@ export const NATIVE_SESSION_PROVIDERS = ['claudeplatform','commandcode','opencod
 
 // Validates an outbound custom-endpoint URL. Blocks SSRF targets: credentials,
 // IP literals (v4/v6), localhost, private and link-local hostnames.
+// Assumes Cloudflare Workers private-egress isolation: workers cannot reach RFC1918
+// addresses or the platform's own metadata/loopback services, so DNS rebinding to a
+// private IP that resolves *after* this check still cannot exfiltrate internal state.
 export function validateEndpointUrl(value: unknown): URL {
   if (typeof value !== 'string' || !value) throw new Error('Endpoint URL is required');
   let url: URL;
@@ -159,7 +162,7 @@ async function fetchJson(url:string, headers:Record<string,string>, label:string
 function credit(value:unknown):number|null { if(typeof value === 'string' && !/^\d+(?:\.\d+)?$/.test(value.trim())) return null; const n = numeric(typeof value === 'string' ? value.trim() : value); return n !== null && n >= 0 ? n : null; }
 const microUSD = (value:unknown):number|null => { const n = credit(value); return n === null ? null : n / 100_000_000; };
 
-// Claude Platform (platform.claude.com) Console session.
+// Anthropic (platform.claude.com) Console session.
 // GET /api/organizations -> [{uuid,capabilities}] ; prepaid/credits {amount(minor),currency,balance.credits.exponent} ;
 // optional current_spend {amount(minor)}. Mirrors CodexBar's `claudeplatform` plugin.
 const CLAUDE_PLATFORM = 'https://platform.claude.com';
@@ -211,13 +214,16 @@ async function claudeAdminSnapshot(config:Record<string,unknown>, s:Snapshot, no
   s.details_json = JSON.stringify({source:'admin_cost_report',spent,pages:pages + 1});
 }
 async function claudePlatformSnapshot(config:Record<string,unknown>, s:Snapshot, now:Date) {
+  // The vault label is user-supplied, so a renamed template must not leave the
+  // dashboard reading the old "Claude Platform" name for existing entries.
+  if(s.display_name === 'claudeplatform' || s.display_name === 'Claude Platform') s.display_name = 'Anthropic';
   const secret = String(config.secret).trim();
   // A project/plain API key cannot read Console billing; fail fast instead of spending a request.
   if(secret.startsWith('sk-ant-api') && !secret.startsWith('sk-ant-admin')) throw new Error(CLAUDE_ADMIN_KEY_ERROR);
   if(secret.startsWith('sk-ant-admin')) return claudeAdminSnapshot(config, s, now);
   const headers = {Cookie:claudePlatformCookie(secret),Accept:'application/json'};
-  const listed = await fetchJson(`${CLAUDE_PLATFORM}/api/organizations`,headers,'Claude Platform organizations');
-  if(!Array.isArray(listed)) throw new Error('Claude Platform organizations were not a list');
+  const listed = await fetchJson(`${CLAUDE_PLATFORM}/api/organizations`,headers,'Anthropic organizations');
+  if(!Array.isArray(listed)) throw new Error('Anthropic organizations were not a list');
   const organizations = listed.map(object).filter((o):o is Record<string,unknown> => !!o);
   const candidates = organizations.filter(o => Array.isArray(o.capabilities) && (o.capabilities as unknown[]).includes('api')).map(o => String(o.uuid ?? '')).filter(id => /^[A-Za-z0-9-]{1,64}$/.test(id));
   if(candidates.length === 0) throw new Error('This Claude account has no Claude Console API organization');
@@ -441,34 +447,55 @@ const percentLeft = (used:unknown):number|null => { const n = numeric(used); ret
 const leftLabel = (percent:number|null) => percent === null ? null : `${Math.round(percent)}% left`;
 const tokenExpired = (value:unknown):boolean => { const t = typeof value === 'string' ? Date.parse(value) : NaN; return !Number.isFinite(t) || t <= Date.now() + 60_000; };
 
-// Refreshes an OAuth token set and persists it back to the vault entry. Returns
-// the config to use for this run; the caller keeps its own copy on failure.
+// Re-reads and decrypts a vault entry's config by id. Returns null when the entry
+// was deleted (or is undecryptable), so callers never trust a stale local copy.
+async function readConfig(env:Env, id:string):Promise<Record<string,unknown>|null> {
+  const row = await env.DB.prepare('SELECT encrypted_payload, iv FROM vault_entries WHERE id = ?').bind(id).first<{encrypted_payload:string;iv:string}>();
+  if(!row) return null;
+  try { return await decrypt(env.VAULT_MASTER_KEY, row.encrypted_payload, row.iv); } catch { return null; }
+}
+
+// Refreshes an OAuth token set and persists it back with compare-and-swap on the
+// exact ciphertext that was read: OAuth refresh tokens are single-use and rotating,
+// so two concurrent refreshes must not clobber each other. When the CAS update loses
+// (`changes === 0`) a concurrent refresh already rotated the entry — its token has
+// been consumed upstream and ours is stale, so we adopt the winning payload instead
+// of overwriting it. Returns the config to use for this run.
 async function renewTokens(env:Env, e:Entry, config:Record<string,unknown>, provider:OAuthProvider):Promise<Record<string,unknown>> {
   const refreshToken = typeof config.refresh_token === 'string' ? config.refresh_token : '';
   if(!refreshToken) throw new Error(`${e.provider_id}: access token expired and no refresh token is stored`);
   const renewed = await refreshAccessToken(provider, refreshToken);
   const next = {...config, access_token:renewed.access_token, refresh_token: renewed.refresh_token ?? refreshToken, expires_at: renewed.expires_in ? new Date(Date.now() + renewed.expires_in * 1000).toISOString() : config.expires_at ?? null, account_id: renewed.account_id ?? config.account_id ?? null};
   const encrypted = await encrypt(env.VAULT_MASTER_KEY, next);
-  await env.DB.prepare('UPDATE vault_entries SET encrypted_payload = ?, iv = ?, updated_at = ? WHERE id = ?').bind(encrypted.encrypted_payload, encrypted.iv, new Date().toISOString(), e.id).run();
+  const result = await env.DB.prepare('UPDATE vault_entries SET encrypted_payload = ?, iv = ?, updated_at = ? WHERE id = ? AND encrypted_payload = ?')
+    .bind(encrypted.encrypted_payload, encrypted.iv, new Date().toISOString(), e.id, e.encrypted_payload).run();
+  if(result.meta.changes === 0) {
+    const winner = await readConfig(env, e.id);
+    if(!winner || typeof winner.access_token !== 'string') throw new Error(`${e.provider_id}: token was rotated by a concurrent refresh`);
+    return winner;
+  }
   return next;
 }
 
-// Runs one authenticated GET, renewing the access token once on expiry or 401/403.
-// A 401 on `wham/usage` with a refresh_token present ALWAYS triggers one refresh +
-// re-encrypt + retry before the provider is marked as errored.
+// Runs one authenticated GET, renewing the access token on expiry or 401/403.
+// A 401/403 with a refresh_token present ALWAYS triggers a refresh + re-encrypt +
+// retry before the provider is marked as errored. If that renewal lost the CAS race,
+// a re-read of the winning entry may still be 401 (it rotated again mid-flight), so
+// at most two renewals are attempted before giving up.
 async function oauthGet(env:Env, e:Entry, config:Record<string,unknown>, provider:OAuthProvider, url:string, headers:(token:string)=>Record<string,string>, label:string):Promise<{body:unknown;config:Record<string,unknown>}> {
   let current = tokenExpired(config.expires_at) ? await renewTokens(env, e, config, provider) : config;
-  let response = await fetchWithRetry(url, {headers: headers(String(current.access_token))});
-  if(response.status === 401 || response.status === 403) {
-    const hasRefresh = typeof current.refresh_token === 'string' && !!current.refresh_token;
-    if(hasRefresh) {
+  for(let renewals = 0; ; renewals++) {
+    const response = await fetchWithRetry(url, {headers: headers(String(current.access_token))});
+    if(response.status === 401 || response.status === 403) {
+      const hasRefresh = typeof current.refresh_token === 'string' && !!current.refresh_token;
+      if(!hasRefresh || renewals >= 2) throw new Error(`${label}: credentials expired or rejected`);
       await response.body?.cancel().catch(() => {});
       current = await renewTokens(env, e, current, provider);
-      response = await fetchWithRetry(url, {headers: headers(String(current.access_token))});
+      continue;
     }
+    if(!response.ok) throw new Error(`${label}: ${response.status === 429 ? 'rate limited' : `request failed (${response.status})`}`);
+    return {body: await response.json(), config: current};
   }
-  if(!response.ok) throw new Error(`${label}: ${response.status === 429 ? 'rate limited' : (response.status === 401 || response.status === 403) ? 'credentials expired or rejected' : `request failed (${response.status})`}`);
-  return {body: await response.json(), config: current};
 }
 
 // ChatGPT Plan usage: rate_limit.secondary_window (weekly) preferred over
@@ -576,6 +603,10 @@ export async function refresh(env:Env, now=new Date(), only?:string) {
   })();
   // Fan out every provider at once; a rejection or hang is contained per entry.
   const results=await Promise.allSettled(targets.map(e=>canSkip(e) ? Promise.resolve(null) : refreshEntry(env,e,existing.get(e.provider_id) ?? null,now)));
+  // A full refresh is the only place that can safely sweep: drop cloud snapshots whose
+  // vault entry no longer exists. saveSnapshot guards against new zombies; this clears
+  // any that were written before the guard (or between a delete and the next refresh).
+  if(!only) await env.DB.prepare("DELETE FROM snapshots WHERE source = 'cloud' AND provider_id NOT IN (SELECT provider_id FROM vault_entries)").run();
   // Only advance the 'cloud' sync timestamp when the run actually synced something:
   // at least one entry produced an 'ok' snapshot that persisted to the DB, or there
   // were no entries to sync at all. A total failure must not look freshly synced.

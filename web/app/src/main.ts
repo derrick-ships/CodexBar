@@ -44,7 +44,7 @@ import {
 import { renderSheetFrame } from './ui/components/sheet';
 import { renderScaffold } from './ui/components/shell';
 import { handleClick, type ClickHandlers } from './ui/actions';
-import { providerMark } from './lib/providers';
+import { providerKey, providerMark } from './lib/providers';
 
 export type { AppEvent, AppScreen, AppState } from './lib/state';
 
@@ -116,22 +116,22 @@ function renderBody(screen: AppScreen): Html {
       return renderSettings(settingsForRender(state));
     case 'connect-mac':
       return renderSheetFrame(
-        { title: screen.template.title, badge: providerMark(screen.template.key, 20) },
+        { title: screen.template.title, badge: providerMark(screen.template.key, 20), brand: screen.template.key },
         renderConnectMac(screen.connect),
       );
     case 'oauth':
       return renderSheetFrame(
-        { title: screen.template.title, badge: providerMark(screen.template.key, 20) },
+        { title: screen.template.title, badge: providerMark(screen.template.key, 20), brand: screen.template.key },
         renderOAuth(screen.signIn),
       );
     case 'grok-token':
       return renderSheetFrame(
-        { title: screen.template.title, badge: providerMark(screen.template.key, 20) },
+        { title: screen.template.title, badge: providerMark(screen.template.key, 20), brand: screen.template.key },
         renderGrokToken(screen.form),
       );
     case 'template-form':
       return renderSheetFrame(
-        { title: screen.template.title, badge: providerMark(screen.template.key, 20) },
+        { title: screen.template.title, badge: providerMark(screen.template.key, 20), brand: screen.template.key },
         html`${renderTemplateForm(screen.form)}`,
       );
     case 'templates':
@@ -397,10 +397,9 @@ function startEditEntry(id: string): void {
   const template = templateById(templateId);
   if (!template) return;
   const form = templateFormFor(templateId, true);
-  if (entry.kind === 'openai_budget') {
-    if (entry.monthlyBudgetUSD !== undefined) form.budget = String(entry.monthlyBudgetUSD);
-    if (entry.resetDayOfMonth !== undefined) form.resetDay = String(entry.resetDayOfMonth);
-  }
+  /* Any entry carrying a budget (OpenAI, or Anthropic's optional budget) pre-fills it. */
+  if (entry.monthlyBudgetUSD !== undefined) form.budget = String(entry.monthlyBudgetUSD);
+  if (entry.resetDayOfMonth !== undefined) form.resetDay = String(entry.resetDayOfMonth);
   if (entry.kind === 'custom_endpoint') {
     form.url = entry.url ?? '';
     form.path = entry.remainingPath ?? '';
@@ -484,7 +483,77 @@ async function deleteEntry(id: string): Promise<void> {
     });
     return;
   }
-  await reloadSettings();
+  /* The worker deletes the orphaned snapshot too; reload the dashboard so the
+     removed card disappears from the grid before the next poll. */
+  if (entry) expandedProviders.delete(entry.provider_id);
+  await Promise.all([reloadSettings(), loadDashboard()]);
+}
+
+/** The vault entry backing a dashboard card, if this provider is cloud-configured. */
+function entryForProvider(providerId: string): VaultEntry | undefined {
+  return state.settings.entries.find((item) => item.provider_id === providerId);
+}
+
+/** Template id for a provider id that has no vault entry yet (e.g. a Mac-synced card). */
+function templateIdForProvider(providerId: string): TemplateId {
+  const key = providerKey(providerId);
+  /* Only API templates take a key form; a plan card without an entry re-runs sign-in. */
+  const match = TEMPLATES.find(
+    (template) => template.group === 'api' && (template.providerId === providerId || template.key === key),
+  );
+  if (match) return match.id;
+  const plan = TEMPLATES.find((template) => template.group === 'plan' && template.key === key);
+  return plan ? plan.id : 'custom';
+}
+
+/**
+ * "Update credentials" / "Sign in again" on a card: jump straight into that
+ * provider's credential form, pre-filled from its vault entry when one exists.
+ * A Mac-only card has nothing to pre-fill, so it opens the template fresh.
+ */
+async function updateCredentials(providerId: string): Promise<void> {
+  if (!state.settingsLoaded) await ensureSettingsLoaded();
+  const entry = entryForProvider(providerId);
+  if (entry) {
+    startEditEntry(entry.id);
+    return;
+  }
+  startTemplate(templateIdForProvider(providerId));
+}
+
+/**
+ * "Remove" on a card: drop its vault entry (which also clears the orphaned
+ * snapshot server-side) and, for a Mac-only card, delete the bare snapshot so
+ * the card cannot linger. The dashboard reloads immediately either way.
+ */
+async function removeProvider(providerId: string): Promise<void> {
+  if (!state.settingsLoaded) await ensureSettingsLoaded();
+  const entry = entryForProvider(providerId);
+  const name = entry?.label ?? providerDisplayName(providerId);
+  if (!window.confirm(`Remove ${name}?`)) return;
+  try {
+    if (entry) await api.vault.remove(entry.id);
+    /* A snapshot can outlive its vault entry (Mac sync), so always clear it. */
+    await api.snapshots.remove(providerId);
+  } catch (error) {
+    dispatch({
+      type: 'SET_SETTINGS',
+      settings: {
+        ...state.settings,
+        entryError: error instanceof ApiError ? error.message : 'Could not remove.',
+      },
+    });
+    return;
+  }
+  expandedProviders.delete(providerId);
+  announce(`${name} removed.`);
+  await Promise.all([reloadSettings(), loadDashboard()]);
+}
+
+/** The card's own label when no vault entry names the provider. */
+function providerDisplayName(providerId: string): string {
+  const snapshot = state.dashboard?.snapshots.find((item) => item.provider_id === providerId);
+  return snapshot?.display_name?.trim() || providerId;
 }
 
 async function newCode(): Promise<void> {
@@ -784,6 +853,8 @@ const clickHandlers: ClickHandlers = {
   copyEndpoint: (token) => void copyEndpoint(token),
   editEntry: (id) => startEditEntry(id),
   deleteEntry: (id) => void deleteEntry(id),
+  updateCredentials: (providerId) => void updateCredentials(providerId),
+  removeProvider: (providerId) => void removeProvider(providerId),
   newCode: () => void newCode(),
   revokeToken: (id) => void revokeToken(id),
   copyToken: (token) => void copyToken(token),

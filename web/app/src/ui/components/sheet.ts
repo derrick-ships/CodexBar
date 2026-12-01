@@ -1,10 +1,13 @@
 import { html, type Html } from '../../lib/html';
 import { icons } from '../../lib/icons';
+import type { ProviderKey } from '../../lib/providers';
 
 export interface SheetChrome {
   title: string;
   /** Provider mark shown beside the centered title; omit for the neutral Add sheet. */
   badge?: Html | null;
+  /** Brand key for the badge plate (the Anthropic mark ships its own dark plate). */
+  brand?: ProviderKey | null;
   labelledBy?: string;
 }
 
@@ -22,7 +25,7 @@ export function renderSheetFrame(chrome: SheetChrome, body: Html): Html {
         <header class="sheet-bar">
           <button type="button" class="sheet-cancel" data-action="close-sheet">Cancel</button>
           <span class="sheet-bar-title">
-            ${chrome.badge ? html`<span class="provider-badge sheet-bar-badge" aria-hidden="true">${chrome.badge}</span>` : null}
+            ${chrome.badge ? html`<span class="provider-badge sheet-bar-badge" data-brand="${chrome.brand ?? ''}" aria-hidden="true">${chrome.badge}</span>` : null}
             <h2 class="sheet-title" id="${id}">${chrome.title}</h2>
           </span>
           <span class="sheet-bar-spacer" aria-hidden="true"></span>
@@ -44,6 +47,7 @@ export interface SheetRow {
    */
   attributes?: Html;
   badge: Html;
+  brand?: ProviderKey;
   accent: string;
 }
 
@@ -57,7 +61,7 @@ export function renderSheetRow(row: SheetRow): Html {
       ${row.attributes ?? null}
       style="--accent:${row.accent}"
     >
-      <span class="provider-badge" aria-hidden="true">${row.badge}</span>
+      <span class="provider-badge" data-brand="${row.brand ?? ''}" aria-hidden="true">${row.badge}</span>
       <span class="sheet-row-title">${row.title}</span>
       <span class="sheet-row-hint">${row.hint}</span>
       <span class="sheet-row-chevron" aria-hidden="true">${icons.chevronRight()}</span>

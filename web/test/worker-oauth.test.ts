@@ -228,6 +228,37 @@ describe('OAuth refresh-token race guards', () => {
   });
 });
 
+describe('OAuth token rotation compare-and-swap (CAS)', () => {
+  it('adopts the concurrently-rotated token instead of clobbering it when the CAS update loses', async () => {
+    const seed=await encrypt(masterKey,{oauth:true,access_token:'stale',refresh_token:'refresh-1',expires_at:'2000-01-01T00:00:00.000Z',account_id:'acct_1'});
+    await db.prepare('INSERT INTO vault_entries (id,provider_id,label,kind,encrypted_payload,iv,updated_at) VALUES (?,?,?,?,?,?,?)').bind('codex','codex','ChatGPT Plan','api_key',seed.encrypted_payload,seed.iv,'2025-01-01').run();
+    const seen:string[] = [];
+    let rotated = false;
+    vi.stubGlobal('fetch', vi.fn(async(input:any, init:any={})=>{
+      const url = String(input);
+      if(url.endsWith('/oauth/token')) {
+        // Simulate a concurrent refresh winning the race while our token request is in flight.
+        if(!rotated) {
+          rotated = true;
+          const winner = await encrypt(masterKey,{oauth:true,access_token:'winner',refresh_token:'refresh-winner',expires_at:'2099-01-01T00:00:00.000Z',account_id:'acct_1'});
+          await db.prepare('UPDATE vault_entries SET encrypted_payload = ?, iv = ? WHERE id = ?').bind(winner.encrypted_payload,winner.iv,'codex').run();
+        }
+        return Response.json({access_token:'loser',refresh_token:'refresh-loser',expires_in:3600});
+      }
+      seen.push((init.headers as any).Authorization);
+      if((init.headers as any).Authorization !== 'Bearer winner') return new Response('unauthorized',{status:401});
+      return Response.json({plan_type:'pro',rate_limit:{primary_window:{used_percent:20}}});
+    }));
+    await refresh(env, new Date(), 'codex');
+    // The loser re-read the winning row and used its access token for the usage fetch.
+    expect(seen).toEqual(['Bearer winner']);
+    // The winning rotation is still in the vault; the stale loser was not written over it.
+    expect(await entryConfig('codex')).toMatchObject({access_token:'winner',refresh_token:'refresh-winner'});
+    expect((await snapshot('codex')).remaining_percent).toBe(80);
+    vi.unstubAllGlobals();
+  });
+});
+
 describe('Grok Plan usage mapping', () => {
   it('maps creditUsagePercent and billing period end', async () => {
     await seedVault('grok','api_key',{secret:'grok-key'},'Grok Plan');

@@ -478,6 +478,13 @@ svg.mark {
   background: color-mix(in srgb, var(--accent) 22%, var(--surface));
 }
 
+/* The Anthropic mark is pure white by design, so its badge is a dark plate in
+   both themes: a white A\ stays legible on near-black and on the light surface. */
+.provider-badge[data-brand="claudeplatform"] {
+  background: #1f1f1f;
+  color: #ffffff;
+}
+
 .provider-name {
   flex: 1;
   min-width: 0;
@@ -648,6 +655,28 @@ svg.mark {
   border-radius: 999px;
   background: var(--accent);
   transition: width 420ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+/* Recovery actions on a card: Update credentials / Remove, always 44px+ tall. */
+.card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.85rem;
+}
+
+.card-actions.error-actions {
+  margin-top: 0.7rem;
+}
+
+.card-action {
+  flex: 1 1 auto;
+  min-width: 8.5rem;
+  min-height: var(--tap);
+}
+
+.details .card-actions {
+  margin-top: 0.9rem;
 }
 
 .details {

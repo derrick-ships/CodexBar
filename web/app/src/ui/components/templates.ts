@@ -69,7 +69,7 @@ export const TEMPLATES: ProviderTemplate[] = [
   {
     id: 'claudeplatform',
     key: 'claudeplatform',
-    title: 'Claude Platform',
+    title: 'Anthropic',
     group: 'api',
     kind: 'api_key',
     providerId: 'claudeplatform',
@@ -169,7 +169,7 @@ function renderTile(template: ProviderTemplate): Html {
       style="--accent:${brand.accent}"
       aria-label="${template.title}"
     >
-      <span class="provider-badge">${providerMark(template.key, 22)}</span>
+      <span class="provider-badge" data-brand="${template.key}">${providerMark(template.key, 22)}</span>
       <span class="template-title">${template.title}</span>
     </button>
   `;
@@ -212,6 +212,7 @@ function addAccountRow(template: ProviderTemplate): Html {
     hint: addAccountAction(template),
     attributes: html`data-id="${template.id}" data-group="${template.group}"`,
     badge: providerMark(template.key, 22),
+    brand: template.key,
     accent: brand.accent,
   });
 }
@@ -332,7 +333,7 @@ export function renderTemplateForm(state: TemplateFormState): Html {
     <p class="field-hint">Project keys (sk-proj-...) cannot read organization costs.</p>
   `;
 
-  /* Claude Platform accepts either a Console admin key or a copied sessionKey cookie. */
+  /* Anthropic Console accepts either an admin key or a copied sessionKey cookie. */
   const claudePlatformKeyField = (): Html =>
     field('secret', 'Admin key (sk-ant-admin-...) or sessionKey', state.secret, {
       type: 'password',
@@ -762,7 +763,7 @@ export function parseTemplateForm(state: TemplateFormState): TemplateParse {
       const label = template.id === 'opendesign' ? 'Session cookie' : 'API Key';
       return { ok: false, message: `${label} is required.`, field: 'secret' };
     }
-    /* Claude Platform: an optional monthly budget turns the balance read into a
+    /* Anthropic Console: an optional monthly budget turns the balance read into a
        spend-vs-budget figure; both fields stay on the existing api_key kind so
        no vault schema change is needed. */
     if (template.id === 'claudeplatform') {
