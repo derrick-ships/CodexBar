@@ -166,7 +166,7 @@ const microUSD = (value:unknown):number|null => { const n = credit(value); retur
 // GET /api/organizations -> [{uuid,capabilities}] ; prepaid/credits {amount(minor),currency,balance.credits.exponent} ;
 // optional current_spend {amount(minor)}. Mirrors CodexBar's `claudeplatform` plugin.
 const CLAUDE_PLATFORM = 'https://platform.claude.com';
-const CLAUDE_ADMIN_KEY_ERROR = 'Needs sk-ant-admin-... Admin key or sessionKey';
+const CLAUDE_ADMIN_KEY_ERROR = 'Needs Organization key (sk-ant-usr-... / sk-ant-admin-...) or sessionKey';
 // A bare sessionKey value carries no `=`, so it must be boxed into a Cookie pair.
 function claudePlatformCookie(secret:string):string {
   const trimmed = secret.trim();
@@ -220,7 +220,7 @@ async function claudePlatformSnapshot(config:Record<string,unknown>, s:Snapshot,
   const secret = String(config.secret).trim();
   // A project/plain API key cannot read Console billing; fail fast instead of spending a request.
   if(secret.startsWith('sk-ant-api') && !secret.startsWith('sk-ant-admin')) throw new Error(CLAUDE_ADMIN_KEY_ERROR);
-  if(secret.startsWith('sk-ant-admin')) return claudeAdminSnapshot(config, s, now);
+  if(secret.startsWith('sk-ant-admin') || secret.startsWith('sk-ant-usr')) return claudeAdminSnapshot(config, s, now);
   const headers = {Cookie:claudePlatformCookie(secret),Accept:'application/json'};
   const listed = await fetchJson(`${CLAUDE_PLATFORM}/api/organizations`,headers,'Anthropic organizations');
   if(!Array.isArray(listed)) throw new Error('Anthropic organizations were not a list');

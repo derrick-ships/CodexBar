@@ -385,7 +385,7 @@ describe('native claudeplatform template', () => {
     expect(spy).not.toHaveBeenCalled();
     const row=await snapshot('claudeplatform');
     expect(row.status).toBe('error');
-    expect(JSON.parse(row.details_json).error).toBe('Needs sk-ant-admin-... Admin key or sessionKey');
+    expect(JSON.parse(row.details_json).error).toBe('Needs Organization key (sk-ant-usr-... / sk-ant-admin-...) or sessionKey');
     vi.unstubAllGlobals();
   });
   it('errors when no organization carries Console API billing', async () => {
