@@ -1,7 +1,9 @@
 import { attr, html, type Html } from '../../lib/html';
 import { icons } from '../../lib/icons';
-import { money, percent, providerName, resetLine, updatedAgo } from '../../lib/format';
+import { money, percent, prettyProvider, providerName, resetLine, updatedAgo } from '../../lib/format';
 import {
+  accountSlug,
+  baseProviderId,
   brandFor,
   providerDisplayName,
   providerKey,
@@ -71,9 +73,9 @@ export function cardBrand(snapshot: Pick<Snapshot, 'provider_id' | 'display_name
 }
 
 function statusText(status: Snapshot['status']): string {
-  if (status === 'error') return 'error';
-  if (status === 'stale') return 'sync';
-  return 'live';
+  if (status === 'error') return 'Error';
+  if (status === 'stale') return 'Stale';
+  return 'Live';
 }
 
 function heroValue(snapshot: Snapshot, pct: number | null): string | null {
@@ -199,10 +201,35 @@ export function renderCardActions(providerId: string): Html {
   `;
 }
 
+/** A human account tag: the display name after ` · `, else a readable slug. */
+export function accountTag(snapshot: Pick<Snapshot, 'provider_id' | 'display_name'>): string | null {
+  const display = providerDisplayName(snapshot.provider_id, snapshot.display_name);
+  const dot = display.indexOf(' · ');
+  if (dot !== -1) {
+    const tag = display.slice(dot + 3).trim();
+    if (tag) return tag;
+  }
+  const slug = accountSlug(snapshot.provider_id);
+  return slug ? prettyProvider(slug) : null;
+}
+
+/**
+ * A card's base name for a multi-account provider: "OpenAI API" for
+ * `openai:work` / "OpenAI API · Work", so the tag reads separately from the name.
+ */
+export function baseCardName(snapshot: Pick<Snapshot, 'provider_id' | 'display_name'>): string {
+  const display = providerDisplayName(snapshot.provider_id, snapshot.display_name);
+  const dot = display.indexOf(' · ');
+  const name = dot !== -1 ? display.slice(0, dot).trim() : display;
+  if (name) return name;
+  return providerName('', baseProviderId(snapshot.provider_id));
+}
+
 export function renderProviderCard(snapshot: Snapshot, index: number, openDetails: boolean): Html {
   const brand = cardBrand(snapshot);
   const key = providerKey(snapshot.provider_id);
-  const name = providerName(providerDisplayName(snapshot.provider_id, snapshot.display_name), snapshot.provider_id);
+  const name = baseCardName(snapshot);
+  const tag = accountTag(snapshot);
   const pct = remainingPercent(snapshot);
   const panelId = `provider-details-${index}`;
   const hero = heroValue(snapshot, pct);
@@ -233,10 +260,17 @@ export function renderProviderCard(snapshot: Snapshot, index: number, openDetail
       >
         <span class="provider-head">
           <span class="provider-badge" data-brand="${key}" aria-hidden="true">${providerMark(key, 20)}</span>
-          <span class="provider-name" id="provider-name-${index}">${name}</span>
-          <span class="status-dot" data-status="${snapshot.status}">
-            <span class="sr-only">${statusText(snapshot.status)}</span>
+          <span class="provider-title" id="provider-name-${index}">
+            <span class="provider-name">${name}</span>
+            ${tag ? html`<span class="account-tag">${tag}</span>` : null}
           </span>
+          ${
+            snapshot.status === 'ok'
+              ? null
+              : html`<span class="status-tag" data-status="${snapshot.status}" title="${statusText(
+                  snapshot.status,
+                )}">${statusText(snapshot.status)}</span>`
+          }
           <span class="tier-pill">${tier}</span>
         </span>
 
@@ -277,7 +311,7 @@ export function renderProviderCard(snapshot: Snapshot, index: number, openDetail
 
         <span class="card-foot">
           <span class="foot-item">${resets ?? 'No reset'}</span>
-          <span class="foot-dot" aria-hidden="true"></span>
+          <span class="foot-sep" aria-hidden="true">·</span>
           <span class="foot-item">${updated}</span>
         </span>
       </button>

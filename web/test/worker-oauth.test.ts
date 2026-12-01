@@ -382,3 +382,52 @@ describe('Grok Plan usage mapping', () => {
     vi.unstubAllGlobals();
   });
 });
+
+describe('Multi-account OAuth sign-in', () => {
+  const startCodex=async()=>{const res=await logged('/api/oauth/start','POST',{provider:'codex'}); const body=await res.json() as any; return {cookie:pkceCookie(res), state: new URL(body.authorize_url).searchParams.get('state')!};};
+  const usageFetch=()=>vi.fn(async(input:any)=>{
+    const url = String(input);
+    if(url.endsWith('/oauth/token')) return Response.json({access_token:'access-1',refresh_token:'refresh-1',expires_in:3600});
+    if(url.includes('/backend-api/wham/usage')) return Response.json({plan_type:'plus',rate_limit:{primary_window:{used_percent:20,reset_at:1893456000},secondary_window:{used_percent:40,reset_at:1893456000}}});
+    return new Response('unexpected',{status:404});
+  });
+
+  it('namespaces a second ChatGPT account under codex:<slug> and keeps the default entry', async () => {
+    // First, the plain (default) sign-in.
+    const first = await startCodex();
+    vi.stubGlobal('fetch', usageFetch());
+    await logged('/api/oauth/complete','POST',{provider:'codex',input:`http://localhost:1455/auth/callback?code=c1&state=${first.state}`},'session=test-session; '+first.cookie);
+    // Then a slugged second account.
+    const second = await startCodex();
+    vi.stubGlobal('fetch', usageFetch());
+    const res = await logged('/api/oauth/complete','POST',{provider:'codex',input:`http://localhost:1455/auth/callback?code=c2&state=${second.state}`,slug:'work'},'session=test-session; '+second.cookie);
+    expect(res.status).toBe(200);
+    const rows:any = (await db.prepare('SELECT id,provider_id,label FROM vault_entries ORDER BY id').all()).results;
+    expect(rows).toEqual([
+      {id:'codex',provider_id:'codex',label:'ChatGPT Plan'},
+      {id:'codex:work',provider_id:'codex:work',label:'ChatGPT Plan · work'},
+    ]);
+    // Both accounts get independent snapshots, keyed off the base fetcher.
+    expect(await snapshot('codex')).toMatchObject({status:'ok',remaining_percent:60});
+    expect(await snapshot('codex:work')).toMatchObject({status:'ok',remaining_percent:60});
+    vi.unstubAllGlobals();
+  });
+
+  it('honours a custom account label', async () => {
+    const {cookie, state} = await startCodex();
+    vi.stubGlobal('fetch', usageFetch());
+    await logged('/api/oauth/complete','POST',{provider:'codex',input:`http://localhost:1455/auth/callback?code=c&state=${state}`,slug:'client-a',label:'ChatGPT · Client A'},'session=test-session; '+cookie);
+    const row:any = await db.prepare("SELECT id,label FROM vault_entries WHERE id = 'codex:client-a'").first();
+    expect(row).toMatchObject({id:'codex:client-a',label:'ChatGPT · Client A'});
+    vi.unstubAllGlobals();
+  });
+
+  it('rejects an invalid account slug without writing a vault row', async () => {
+    const {cookie, state} = await startCodex();
+    vi.stubGlobal('fetch', usageFetch());
+    const res = await logged('/api/oauth/complete','POST',{provider:'codex',input:`http://localhost:1455/auth/callback?code=c&state=${state}`,slug:'Bad Slug!'},'session=test-session; '+cookie);
+    expect(res.status).toBe(400);
+    expect(await db.prepare('SELECT COUNT(*) AS n FROM vault_entries').first()).toMatchObject({n:0});
+    vi.unstubAllGlobals();
+  });
+});

@@ -12,7 +12,14 @@ export const REQUEST_TIMEOUT_MS = 8000;
 // Native providers served by the cloud refresh runner (no custom endpoint config needed).
 export const NATIVE_API_KEY_PROVIDERS = ['refuseless','openrouter','deepseek'] as const;
 // Console providers authenticated by a session Cookie header (vault kind stays `api_key`).
-export const NATIVE_SESSION_PROVIDERS = ['claudeplatform','commandcode','opencode','opendesign'] as const;
+export const NATIVE_SESSION_PROVIDERS = ['claudeplatform','commandcode','opencode','opendesign','typesafe'] as const;
+// Credit/balance providers added for multi-account usage tracking.
+export const NATIVE_CREDIT_PROVIDERS = ['tavily','apify','scrapecreators','serper','brightdata','exa','higgsfield','gemini'] as const;
+// Multi-account vault entries append `:<slug>` to the provider id (`openai:work`,
+// `refuseless:client-a`). Dispatch always keys off the base id so the same fetcher
+// serves every account, while snapshots persist under the full id so each account
+// gets its own dashboard card. No D1 migration: the column is free-form TEXT.
+export const baseProviderId = (id:string):string => id.split(':')[0];
 
 // Validates an outbound custom-endpoint URL. Blocks SSRF targets: credentials,
 // IP literals (v4/v6), localhost, private and link-local hostnames.
@@ -166,7 +173,9 @@ const microUSD = (value:unknown):number|null => { const n = credit(value); retur
 // GET /api/organizations -> [{uuid,capabilities}] ; prepaid/credits {amount(minor),currency,balance.credits.exponent} ;
 // optional current_spend {amount(minor)}. Mirrors CodexBar's `claudeplatform` plugin.
 const CLAUDE_PLATFORM = 'https://platform.claude.com';
-const CLAUDE_ADMIN_KEY_ERROR = 'Needs Organization key (sk-ant-usr-... / sk-ant-admin-...) or sessionKey';
+// `sk-ant-usr-...` keys are user-linked inference keys: they 401/403 on the
+// Admin Cost Report, so detect them up front instead of spending a request.
+const CLAUDE_ADMIN_KEY_ERROR = 'Needs sk-ant-admin-... from platform.claude.com/settings/admin-keys';
 // A bare sessionKey value carries no `=`, so it must be boxed into a Cookie pair.
 function claudePlatformCookie(secret:string):string {
   const trimmed = secret.trim();
@@ -218,9 +227,9 @@ async function claudePlatformSnapshot(config:Record<string,unknown>, s:Snapshot,
   // dashboard reading the old "Claude Platform" name for existing entries.
   if(s.display_name === 'claudeplatform' || s.display_name === 'Claude Platform') s.display_name = 'Anthropic';
   const secret = String(config.secret).trim();
-  // A project/plain API key cannot read Console billing; fail fast instead of spending a request.
-  if(secret.startsWith('sk-ant-api') && !secret.startsWith('sk-ant-admin')) throw new Error(CLAUDE_ADMIN_KEY_ERROR);
-  if(secret.startsWith('sk-ant-admin') || secret.startsWith('sk-ant-usr')) return claudeAdminSnapshot(config, s, now);
+  // A project/plain inference key cannot read Console billing; fail fast instead of spending a request.
+  if((secret.startsWith('sk-ant-api') || secret.startsWith('sk-ant-usr')) && !secret.startsWith('sk-ant-admin')) throw new Error(CLAUDE_ADMIN_KEY_ERROR);
+  if(secret.startsWith('sk-ant-admin')) return claudeAdminSnapshot(config, s, now);
   const headers = {Cookie:claudePlatformCookie(secret),Accept:'application/json'};
   const listed = await fetchJson(`${CLAUDE_PLATFORM}/api/organizations`,headers,'Anthropic organizations');
   if(!Array.isArray(listed)) throw new Error('Anthropic organizations were not a list');
@@ -574,20 +583,196 @@ async function grokSnapshot(config:Record<string,unknown>, s:Snapshot) {
   s.details_json = JSON.stringify({plan: typeof billing.subscriptionTier === 'string' ? billing.subscriptionTier : 'Grok', window: 'Weekly limit'});
 }
 
+// --- Credit/balance providers (multi-account usage tracking) -----------------
+// Tavily: GET /usage -> {account:{plan_usage,plan_limit,paygo_usage,paygo_limit},
+// key:{usage,limit}}. Tavily rate-limits aggressively, so a 429 is never retried
+// and the bulk runner enforces a long cooldown between refreshes.
+export const TAVILY_COOLDOWN_MS = 120_000;
+const tavilyFailed = (response:Response) => response.status === 429 ? new Error('Rate limited — retrying next cycle') : (response.status === 401 || response.status === 403) ? new Error('Tavily API key was rejected') : failed(response);
+async function tavilySnapshot(config:Record<string,unknown>, s:Snapshot) {
+  const response = await fetch('https://api.tavily.com/usage', bounded({headers:{Authorization:`Bearer ${String(config.secret)}`,Accept:'application/json'}}));
+  if(!response.ok) throw tavilyFailed(response);
+  const body = object(await response.json()) ?? {};
+  const account = object(body.account) ?? {};
+  const key = object(body.key) ?? {};
+  // Remaining/limit precedence: the account plan, then the account pay-as-you-go pool,
+  // then the individual key's own monthly allowance.
+  const planUsage = numeric(account.plan_usage), planLimit = numeric(account.plan_limit);
+  const paygoUsage = numeric(account.paygo_usage), paygoLimit = numeric(account.paygo_limit);
+  const keyUsage = numeric(key.usage), keyLimit = numeric(key.limit);
+  let used:number|null = null, limit:number|null = null, label = 'Credits';
+  if(planLimit !== null && planLimit > 0) { used = planUsage ?? 0; limit = planLimit; label = 'Plan credits'; }
+  else if(paygoLimit !== null && paygoLimit > 0) { used = paygoUsage ?? 0; limit = paygoLimit; label = 'Pay-as-you-go credits'; }
+  else if(keyLimit !== null && keyLimit > 0) { used = keyUsage ?? 0; limit = keyLimit; label = 'Key credits'; }
+  if(limit === null || used === null) throw new Error('Tavily usage response had no numeric credit counters');
+  const remaining = Math.max(0, limit - used);
+  s.remaining_percent = clampPercent(Math.min(used, limit), limit);
+  s.primary_label = `${label}: ${remaining} left`;
+  s.details_json = JSON.stringify({plan_usage:planUsage,plan_limit:planLimit,paygo_usage:paygoUsage,paygo_limit:paygoLimit,key_usage:keyUsage,key_limit:keyLimit,remaining_credits:remaining});
+}
+
+// Apify: GET /v2/users/me/limits -> {data:{current:{monthlyUsageUsd},
+// limits:{maxMonthlyUsageUsd}, monthlyUsageCycle:{endAt}}}.
+async function apifySnapshot(config:Record<string,unknown>, s:Snapshot) {
+  const body = object(await fetchJson('https://api.apify.com/v2/users/me/limits',{Authorization:`Bearer ${String(config.secret)}`,Accept:'application/json'},'Apify limits')) ?? {};
+  const data = object(body.data) ?? {};
+  const used = numeric(object(data.current)?.monthlyUsageUsd);
+  const limit = numeric(object(data.limits)?.maxMonthlyUsageUsd);
+  if(used === null || limit === null) throw new Error('Apify limits response had no monthly usage counters');
+  s.remaining_usd = Math.max(0, limit - used);
+  s.limit_usd = limit;
+  s.reset_at = isoDate(object(data.monthlyUsageCycle)?.endAt);
+  s.primary_label = 'Monthly usage';
+  s.details_json = JSON.stringify({used_usd:used,limit_usd:limit});
+}
+
+// ScrapeCreators: GET /v1/account/credit-balance -> {creditCount|credits|balance|remaining}.
+// Optional config.monthlyBudget turns a remaining credit count into a percentage.
+async function scrapeCreatorsSnapshot(config:Record<string,unknown>, s:Snapshot) {
+  const body = object(await fetchJson('https://api.scrapecreators.com/v1/account/credit-balance',{'x-api-key':String(config.secret),Accept:'application/json'},'ScrapeCreators credits')) ?? {};
+  const remaining = credit(body.creditCount) ?? credit(body.credits) ?? credit(body.balance) ?? credit(body.remaining);
+  if(remaining === null) throw new Error('ScrapeCreators balance response had no numeric credit count');
+  s.primary_label = `${remaining} credits`;
+  const budget = numeric(config.monthlyBudget);
+  if(budget !== null && budget > 0) { s.remaining_percent = clampPercent(Math.min(budget - remaining, budget), budget); s.details_json = JSON.stringify({remaining_credits:remaining,monthly_budget:budget}); }
+  else s.details_json = JSON.stringify({remaining_credits:remaining});
+}
+
+// Serper: GET /account -> {balance|credits}. `rateLimit` is enrichment only.
+async function serperSnapshot(config:Record<string,unknown>, s:Snapshot) {
+  const body = object(await fetchJson('https://google.serper.dev/account',{'X-API-KEY':String(config.secret),Accept:'application/json'},'Serper account')) ?? {};
+  const remaining = credit(body.balance) ?? credit(body.credits);
+  if(remaining === null) throw new Error('Serper account response had no numeric credit balance');
+  s.primary_label = `${remaining} credits`;
+  s.details_json = JSON.stringify({remaining_credits:remaining,rateLimit:body.rateLimit ?? null});
+}
+
+// Bright Data: GET /customer/balance -> {balance, credit, pending_costs}. A pending
+// cost is already committed spend, so subtract it from the reported balance.
+async function brightdataSnapshot(config:Record<string,unknown>, s:Snapshot) {
+  const body = object(await fetchJson('https://api.brightdata.com/customer/balance',{Authorization:`Bearer ${String(config.secret)}`,Accept:'application/json'},'Bright Data balance')) ?? {};
+  const balance = numeric(body.balance) ?? numeric(body.credit);
+  if(balance === null) throw new Error('Bright Data balance response had no numeric balance');
+  const pending = numeric(body.pending_costs) ?? 0;
+  s.remaining_usd = Math.max(0, balance - pending);
+  s.primary_label = 'Balance';
+  s.details_json = JSON.stringify({balance,pending_costs:pending});
+}
+
+// Exa: GET /team-management/api-keys/:id/usage over the billing cycle ->
+// {total_cost_usd}. Needs config.apiKeyId (the management key id) plus an
+// optional monthlyBudgetUSD / resetDayOfMonth.
+async function exaSnapshot(config:Record<string,unknown>, s:Snapshot, now:Date) {
+  const apiKeyId = typeof config.apiKeyId === 'string' ? config.apiKeyId.trim() : '';
+  if(!apiKeyId) throw new Error('Exa needs the management API key id (config.apiKeyId)');
+  const budget = numeric(config.monthlyBudgetUSD) ?? 100;
+  const resetDay = numeric(config.resetDayOfMonth) ?? 1;
+  const day = Number.isInteger(resetDay) && resetDay >= 1 && resetDay <= 31 ? resetDay : 1;
+  const cycle = billingCycle(day, now);
+  const earliest = new Date(now.getTime() - 31 * DAY_MS);
+  const start = cycle.start > earliest ? cycle.start : earliest;
+  const url = `https://admin-api.exa.ai/team-management/api-keys/${encodeURIComponent(apiKeyId)}/usage?start_date=${encodeURIComponent(start.toISOString())}&end_date=${encodeURIComponent(now.toISOString())}`;
+  const body = object(await fetchJson(url,{'x-api-key':String(config.secret),Accept:'application/json'},'Exa usage')) ?? {};
+  const cost = numeric(body.total_cost_usd);
+  if(cost === null) throw new Error('Exa usage response had no numeric total_cost_usd');
+  s.limit_usd = budget;
+  s.remaining_usd = Math.max(0, budget - cost);
+  s.reset_at = cycle.next.toISOString();
+  s.primary_label = 'Monthly budget';
+  s.details_json = JSON.stringify({spent_usd:cost,budget_usd:budget});
+}
+
+// TypeSafe (JEV): GET https://console.typesafe.ai/api/billing/overview with the
+// console Cookie header. Mirrors Sources/CodexBarCore/Resources/Plugins/typesafe.js:
+// the API refuses requests that do not look same-origin, so Origin/Referer are sent.
+const TYPESAFE = 'https://console.typesafe.ai';
+const TYPESAFE_BROWSER_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36';
+async function typesafeSnapshot(config:Record<string,unknown>, s:Snapshot) {
+  const secret = String(config.secret).trim();
+  const headers = {Cookie:secret,Accept:'application/json',Origin:TYPESAFE,Referer:`${TYPESAFE}/billing`,'Sec-Fetch-Site':'same-origin','Sec-Fetch-Mode':'cors','Sec-Fetch-Dest':'empty','User-Agent':TYPESAFE_BROWSER_UA};
+  const response = await fetchWithRetry(`${TYPESAFE}/api/billing/overview`,{headers});
+  if(response.status === 401 || response.status === 403) throw new Error('TypeSafe session expired — sign in again or paste a fresh Cookie header');
+  if(!response.ok) throw failed(response);
+  const body = object(await response.json()) ?? {};
+  const billing = object(body.billing);
+  if(!billing) throw new Error('TypeSafe billing overview response was missing billing');
+  const spent = numeric(billing.spent), balance = numeric(billing.balance);
+  if(spent === null || balance === null) throw new Error('TypeSafe billing overview had no numeric spent/balance');
+  s.remaining_usd = balance;
+  s.limit_usd = spent + balance > 0 ? spent + balance : null;
+  s.primary_label = 'Balance';
+  s.details_json = JSON.stringify({spent,balance,plan:typeof billing.plan === 'string' ? billing.plan : null,cycle_label:typeof billing.cycleLabel === 'string' ? billing.cycleLabel : null});
+}
+
+// Higgsfield: GET https://platform.higgsfield.ai/api/v1/balance with `Authorization:
+// Key <secret>` (or Bearer when the secret carries a `:`). A 404/unsupported response
+// falls back to a configured budget/credit balance rather than erroring out.
+const HIGGSFIELD = 'https://platform.higgsfield.ai';
+async function higgsfieldSnapshot(config:Record<string,unknown>, s:Snapshot) {
+  const secret = String(config.secret).trim();
+  const headers = {Authorization:(secret.includes(':') ? `Bearer ${secret}` : `Key ${secret}`),Accept:'application/json'};
+  const response = await fetch(`${HIGGSFIELD}/api/v1/balance`,bounded({headers}));
+  if(response.status === 401 || response.status === 403) throw new Error('Higgsfield credentials were rejected');
+  const budget = numeric(config.monthlyBudgetUSD), configured = numeric(config.creditBalance);
+  if(response.status === 404 || response.status === 405) {
+    if(configured === null && (budget === null || budget <= 0)) throw new Error('Higgsfield has no balance endpoint; set a credit balance or monthly budget');
+    if(configured !== null) { s.remaining_usd = configured; s.primary_label = 'Credit balance'; }
+    else { s.limit_usd = budget; s.remaining_usd = budget; s.primary_label = 'Monthly budget'; }
+    s.details_json = JSON.stringify({source:'configured'});
+    return;
+  }
+  if(!response.ok) throw failed(response);
+  const body = object(await response.json()) ?? {};
+  const balance = numeric(body.balance) ?? numeric(body.credits) ?? numeric(object(body.data)?.balance) ?? configured;
+  if(balance === null) throw new Error('Higgsfield balance response had no numeric balance');
+  s.remaining_usd = balance;
+  if(budget !== null && budget > 0) { s.limit_usd = budget; s.primary_label = 'Monthly budget'; }
+  else s.primary_label = 'Credit balance';
+  s.details_json = JSON.stringify({balance,source:'api'});
+}
+
+// Gemini (Generative Language API): a key/API-key entry is validated against
+// GET /v1beta/models?pageSize=1. A configured monthlyBudgetUSD is display-only
+// (the API exposes no spend), so the card shows the budget or "Active".
+const GEMINI = 'https://generativelanguage.googleapis.com';
+async function geminiSnapshot(config:Record<string,unknown>, s:Snapshot) {
+  const response = await fetch(`${GEMINI}/v1beta/models?pageSize=1`,bounded({headers:{'x-goog-api-key':String(config.secret),Accept:'application/json'}}));
+  if(response.status === 401 || response.status === 403) throw new Error('Gemini API key was rejected');
+  if(!response.ok) throw failed(response);
+  const body = object(await response.json()) ?? {};
+  if(!Array.isArray(body.models)) throw new Error('Gemini models response was not a list');
+  const budget = numeric(config.monthlyBudgetUSD);
+  if(budget !== null && budget > 0) { s.limit_usd = budget; s.remaining_usd = budget; s.primary_label = 'Monthly budget'; }
+  else s.primary_label = 'Active';
+  s.details_json = JSON.stringify({validated:true,model_count:(body.models as unknown[]).length});
+}
+
 async function cloudSnapshot(env:Env, e:Entry, existing:Snapshot|null, now:Date):Promise<Snapshot> {
   const s:Snapshot={provider_id:e.provider_id,display_name:e.label,source:'cloud',status:'ok',updated_at:now.toISOString()};
+  // Multi-account entries persist under the full id but dispatch by the base id, so
+  // `openai:work` runs the OpenAI fetcher and writes an `openai:work` snapshot.
+  const base = baseProviderId(e.provider_id);
   try { const config=await decrypt(env.VAULT_MASTER_KEY,e.encrypted_payload,e.iv); let response:Response;
-   if(e.kind==='api_key' && isOAuthConfig(config) && e.provider_id==='codex') await codexSnapshot(env,e,config,s);
-   else if(e.kind==='api_key' && isOAuthConfig(config) && e.provider_id==='claude') await claudePlanSnapshot(env,e,config,s);
-   else if(e.kind==='api_key' && e.provider_id==='grok') await grokSnapshot(config,s);
-   else if(e.provider_id==='refuseless' && e.kind==='api_key') { response=await fetchWithRetry('https://api.refuseless.com/v1/credits',{headers:{Authorization:`Bearer ${config.secret}`}}); if(!response.ok) throw failed(response); const data=await response.json() as Record<string,unknown>; s.details_json=JSON.stringify({balance:data.balance,reserved:data.reserved,key_spent:data.key_spent}); const available=numeric(data.available); if(available===null) { s.status='error'; s.details_json=mergeError(s.details_json,`Refuseless "available" was missing or non-numeric (${JSON.stringify(data.available ?? null)})`); } else { s.remaining_usd=available; s.limit_usd=numeric(data.key_limit); } }
-   else if(e.provider_id==='openrouter' && e.kind==='api_key') await openrouterSnapshot(config,s);
-   else if(e.provider_id==='deepseek' && e.kind==='api_key') await deepseekSnapshot(config,s);
-   else if(e.provider_id==='claudeplatform' && e.kind==='api_key') await claudePlatformSnapshot(config,s,now);
-   else if(e.provider_id==='commandcode' && e.kind==='api_key') await commandCodeSnapshot(config,s);
-   else if(e.provider_id==='opencode' && e.kind==='api_key') await openCodeSnapshot(config,s);
-   else if(e.provider_id==='opendesign' && e.kind==='api_key') await openDesignSnapshot(config,s);
-   else if(e.provider_id==='openai' && e.kind==='openai_budget') await openaiSnapshot(config,s,now);
+   if(e.kind==='api_key' && isOAuthConfig(config) && base==='codex') await codexSnapshot(env,e,config,s);
+   else if(e.kind==='api_key' && isOAuthConfig(config) && base==='claude') await claudePlanSnapshot(env,e,config,s);
+   else if(e.kind==='api_key' && base==='grok') await grokSnapshot(config,s);
+   else if(base==='refuseless' && e.kind==='api_key') { response=await fetchWithRetry('https://api.refuseless.com/v1/credits',{headers:{Authorization:`Bearer ${config.secret}`}}); if(!response.ok) throw failed(response); const data=await response.json() as Record<string,unknown>; s.details_json=JSON.stringify({balance:data.balance,reserved:data.reserved,key_spent:data.key_spent}); const available=numeric(data.available); if(available===null) { s.status='error'; s.details_json=mergeError(s.details_json,`Refuseless "available" was missing or non-numeric (${JSON.stringify(data.available ?? null)})`); } else { s.remaining_usd=available; s.limit_usd=numeric(data.key_limit); } }
+   else if(base==='openrouter' && e.kind==='api_key') await openrouterSnapshot(config,s);
+   else if(base==='deepseek' && e.kind==='api_key') await deepseekSnapshot(config,s);
+   else if(base==='claudeplatform' && e.kind==='api_key') await claudePlatformSnapshot(config,s,now);
+   else if(base==='commandcode' && e.kind==='api_key') await commandCodeSnapshot(config,s);
+   else if(base==='opencode' && e.kind==='api_key') await openCodeSnapshot(config,s);
+   else if(base==='opendesign' && e.kind==='api_key') await openDesignSnapshot(config,s);
+   else if(base==='typesafe' && e.kind==='api_key') await typesafeSnapshot(config,s);
+   else if(base==='tavily' && e.kind==='api_key') await tavilySnapshot(config,s);
+   else if(base==='apify' && e.kind==='api_key') await apifySnapshot(config,s);
+   else if(base==='scrapecreators' && e.kind==='api_key') await scrapeCreatorsSnapshot(config,s);
+   else if(base==='serper' && e.kind==='api_key') await serperSnapshot(config,s);
+   else if(base==='brightdata' && e.kind==='api_key') await brightdataSnapshot(config,s);
+   else if(base==='exa' && e.kind==='api_key') await exaSnapshot(config,s,now);
+   else if(base==='higgsfield' && e.kind==='api_key') await higgsfieldSnapshot(config,s);
+   else if(base==='gemini' && e.kind==='api_key') await geminiSnapshot(config,s);
+   else if(base==='openai' && e.kind==='openai_budget') await openaiSnapshot(config,s,now);
    else { const url=validateEndpointUrl(config.url); const header=validateAuthHeader(config.authHeader); const headers=new Headers(); if(header && config.secret) headers.set(header,`${config.authPrefix || ''}${config.authPrefix ? ' ' : ''}${config.secret}`); response=await fetch(url.toString(),bounded({headers,redirect:'error'})); if(!response.ok) throw failed(response); const data=await response.json(); const remaining=numeric(path(data,config.remainingPath)); if(remaining===null) { s.status='error'; s.details_json=mergeError(s.details_json,`custom_endpoint remainingPath "${String(config.remainingPath)}" did not resolve to a number`); } else { s.remaining_usd=remaining; s.limit_usd=numeric(path(data,config.limitPath)); const reset=path(data,config.resetAtPath); if(typeof reset==='string') s.reset_at=reset; } }
    if(s.status==='ok' && s.remaining_usd!=null && s.limit_usd!=null && s.limit_usd>0) s.remaining_percent=100*s.remaining_usd/s.limit_usd;
   } catch(error) { s.status='error'; s.details_json=mergeError(existing?.details_json ?? s.details_json,message(error)); }
@@ -595,7 +780,8 @@ async function cloudSnapshot(env:Env, e:Entry, existing:Snapshot|null, now:Date)
   return s;
 }
 
-const handles = (e:Entry) => (e.kind==='api_key' && (NATIVE_API_KEY_PROVIDERS as readonly string[]).includes(e.provider_id)) || (e.kind==='api_key' && (NATIVE_SESSION_PROVIDERS as readonly string[]).includes(e.provider_id)) || (e.kind==='api_key' && (OAUTH_PROVIDERS as readonly string[]).includes(e.provider_id)) || (e.kind==='api_key' && e.provider_id==='grok') || (e.provider_id==='openai' && e.kind==='openai_budget') || e.kind==='custom_endpoint';
+const includes = (list:readonly string[], id:string) => list.includes(baseProviderId(id));
+const handles = (e:Entry) => (e.kind==='api_key' && includes(NATIVE_API_KEY_PROVIDERS,e.provider_id)) || (e.kind==='api_key' && includes(NATIVE_SESSION_PROVIDERS,e.provider_id)) || (e.kind==='api_key' && includes(NATIVE_CREDIT_PROVIDERS,e.provider_id)) || (e.kind==='api_key' && includes(OAUTH_PROVIDERS,e.provider_id)) || (e.kind==='api_key' && baseProviderId(e.provider_id)==='grok') || (baseProviderId(e.provider_id)==='openai' && e.kind==='openai_budget') || e.kind==='custom_endpoint';
 
 // Refreshes one vault entry: compute the new snapshot and persist it. Never throws
 // for a provider failure — errors land in the snapshot so one failing provider
@@ -620,12 +806,22 @@ export async function refresh(env:Env, now=new Date(), only?:string) {
   // flight; the loser's token is already stale. A bulk refresh skips OAuth entries
   // whose snapshot is still fresh and healthy. A forced single-entry refresh never does.
   const FORCED_FRESH_MS = 25_000;
-  const canSkip = (e:Entry) => !only && (OAUTH_PROVIDERS as readonly string[]).includes(e.provider_id) && (() => {
+  // Per-provider cooldowns skip a bulk refresh when the last reading is still fresh:
+  // 25s for rotating OAuth tokens, and a long 120s window for Tavily, whose API
+  // rate-limits hard enough that back-to-back calls return 429.
+  const cooldownFor = (e:Entry):number =>
+    includes(OAUTH_PROVIDERS,e.provider_id) ? FORCED_FRESH_MS
+    : baseProviderId(e.provider_id) === 'tavily' ? TAVILY_COOLDOWN_MS
+    : 0;
+  const canSkip = (e:Entry) => {
+    if(only) return false;
+    const cooldown = cooldownFor(e);
+    if(cooldown === 0) return false;
     const row = existing.get(e.provider_id);
     if(!row || row.status !== 'ok') return false;
     const updated = Date.parse(row.updated_at);
-    return Number.isFinite(updated) && now.getTime() - updated < FORCED_FRESH_MS;
-  })();
+    return Number.isFinite(updated) && now.getTime() - updated < cooldown;
+  };
   // Fan out every provider at once; a rejection or hang is contained per entry.
   const results=await Promise.allSettled(targets.map(e=>canSkip(e) ? Promise.resolve(null) : refreshEntry(env,e,existing.get(e.provider_id) ?? null,now)));
   // A full refresh is the only place that can safely sweep: drop cloud snapshots whose

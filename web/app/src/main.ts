@@ -27,6 +27,8 @@ import { renderSummary } from './ui/components/summary';
 import { renderSettings } from './ui/components/settings';
 import { renderSecretDialog } from './ui/components/secrets-dialog';
 import {
+  accountEntryId,
+  accountLabel,
   parseTemplateForm,
   pasteLabel,
   renderConnectMac,
@@ -34,17 +36,21 @@ import {
   renderGrokToken,
   renderOAuth,
   renderTemplateForm,
+  renderTemplateList,
   renderTemplatesScreen,
   TEMPLATES,
   templateById,
+  templateForProvider,
   templateFormFor,
+  templateFormSheetTitle,
+  templateRoute,
   type TemplateFormState,
   type TemplateId,
 } from './ui/components/templates';
 import { renderSheetFrame } from './ui/components/sheet';
 import { renderScaffold } from './ui/components/shell';
 import { handleClick, type ClickHandlers } from './ui/actions';
-import { providerKey, providerMark } from './lib/providers';
+import { baseProviderId, providerKey, providerMark } from './lib/providers';
 
 export type { AppEvent, AppScreen, AppState } from './lib/state';
 
@@ -98,7 +104,7 @@ function renderDashboard(background = false): Html {
       ${state.dashboardError
         ? html`<p class="form-error" role="alert">${escapeHtml(state.dashboardError)}</p>`
         : null}
-      ${renderSummary(data.summary)}
+      ${renderSummary(data.summary, { offline: state.offline })}
       ${renderProviderList(data.snapshots, openDetails())}
     </main>
   `;
@@ -108,6 +114,26 @@ function renderDashboard(background = false): Html {
 let expandedProviders = new Set<string>();
 function openDetails(): Set<string> {
   return expandedProviders;
+}
+
+/**
+ * The Add account filter. View chrome, not screen data: it lives here so a
+ * keystroke can repaint the list without breaking the reducer's focus rules.
+ */
+let templateFilter = '';
+
+/** Live-filter the Add account list without re-rendering the focused input. */
+function setTemplateFilter(query: string): void {
+  templateFilter = query;
+  const list = document.querySelector<HTMLElement>('[data-template-list]');
+  if (!list) return;
+  list.innerHTML = renderTemplateList(query).value;
+}
+
+/** Keep the search box scroll position steady while a sheet is open. */
+function focusTemplateFilter(): void {
+  const input = document.getElementById('template-filter');
+  if (input instanceof HTMLInputElement) input.focus({ preventScroll: true });
 }
 
 function renderBody(screen: AppScreen): Html {
@@ -131,11 +157,11 @@ function renderBody(screen: AppScreen): Html {
       );
     case 'template-form':
       return renderSheetFrame(
-        { title: screen.template.title, badge: providerMark(screen.template.key, 20), brand: screen.template.key },
+        { title: templateFormSheetTitle(screen.form), badge: providerMark(screen.template.key, 20), brand: screen.template.key },
         html`${renderTemplateForm(screen.form)}`,
       );
     case 'templates':
-      return renderTemplatesScreen();
+      return renderTemplatesScreen(templateFilter);
     case 'error':
       return html`
         <main class="gate" id="main">
@@ -191,6 +217,7 @@ function render(): void {
   if (state.newSecret) openModal();
   if (sheet && lastFocus === null) focusSheet();
   restoreFocus();
+  if (sheet && screen.kind === 'templates') focusTemplateFilter();
 }
 
 /** Screens that paint over the dashboard in a bottom sheet. */
@@ -362,6 +389,7 @@ function openSettings(): void {
 
 /** The top-bar + is a doorway to the full grid from any shell screen. */
 function openTemplates(): void {
+  templateFilter = '';
   dispatch({ type: 'OPEN_TEMPLATES' });
   const first = document.querySelector<HTMLElement>('.template-card');
   first?.focus({ preventScroll: true });
@@ -373,9 +401,15 @@ function workerUrl(): string {
 }
 
 function startTemplate(id: TemplateId): void {
+  const route = templateRoute(id);
   dispatch({ type: 'PICK_TEMPLATE', id, workerUrl: workerUrl() });
+  if (state.screen.kind === 'connect-mac') {
+    /* Antigravity is Mac-only: land straight on the code it needs. */
+    focusFirstField();
+    return;
+  }
   /* The OAuth sheet must already hold its link before the user taps, see prefetchAuthorize(). */
-  if (state.screen.kind === 'oauth') {
+  if (route.view === 'oauth' && state.screen.kind === 'oauth') {
     void prefetchAuthorize();
     return;
   }
@@ -386,8 +420,14 @@ function startTemplate(id: TemplateId): void {
 function templateIdForEntry(entry: VaultEntry): TemplateId {
   if (entry.kind === 'custom_endpoint') return 'custom';
   if (entry.kind === 'openai_budget') return 'openai';
-  const match = TEMPLATES.find((template) => template.providerId === entry.provider_id && template.group === 'api');
+  const match = templateForProvider(entry.provider_id);
   return match ? match.id : 'refuseless';
+}
+
+/** The account name carried by an entry label ("OpenAI API · Work" -> "Work"). */
+function entryAccountName(entry: VaultEntry): string {
+  const dot = entry.label.indexOf(' · ');
+  return dot === -1 ? '' : entry.label.slice(dot + 3).trim();
 }
 
 function startEditEntry(id: string): void {
@@ -397,6 +437,11 @@ function startEditEntry(id: string): void {
   const template = templateById(templateId);
   if (!template) return;
   const form = templateFormFor(templateId, true);
+  /* Keep a keyed account's own name so an update never renames it. */
+  form.accountName = entryAccountName(entry);
+  /* Exa and Higgsfield carry extra config no other lookup surfaces. */
+  if (typeof entry.apiKeyId === 'string') form.apiKeyId = entry.apiKeyId;
+  if (typeof entry.creditBalance === 'number') form.creditBalance = String(entry.creditBalance);
   /* Any entry carrying a budget (OpenAI, or Anthropic's optional budget) pre-fills it. */
   if (entry.monthlyBudgetUSD !== undefined) form.budget = String(entry.monthlyBudgetUSD);
   if (entry.resetDayOfMonth !== undefined) form.resetDay = String(entry.resetDayOfMonth);
@@ -408,6 +453,11 @@ function startEditEntry(id: string): void {
   }
   dispatch({ type: 'EDIT_TEMPLATE', template, form, entry });
   focusFirstField();
+}
+
+/** Every vault id already in use, so a new account never overwrites a sibling. */
+function existingEntryIds(): string[] {
+  return state.settings.entries.map((entry) => entry.id);
 }
 
 function focusFirstField(): void {
@@ -431,7 +481,10 @@ async function submitTemplate(formElement: HTMLFormElement): Promise<void> {
   const values = templateValuesFromForm(formElement);
   const working: TemplateFormState = {
     ...form,
+    accountName: values.accountName ?? form.accountName,
     secret: values.secret ?? form.secret,
+    apiKeyId: values.apiKeyId ?? form.apiKeyId,
+    creditBalance: values.creditBalance ?? form.creditBalance,
     budget: values.budget ?? form.budget,
     resetDay: values.resetDay ?? form.resetDay,
     url: values.url ?? form.url,
@@ -447,7 +500,10 @@ async function submitTemplate(formElement: HTMLFormElement): Promise<void> {
     return;
   }
   dispatch({ type: 'SET_TEMPLATE_FORM', form: { ...working, busy: true, error: null } });
-  const id = screen.editing?.id ?? `${parsed.body.provider_id}-${Date.now().toString(36)}`;
+  /* An update keeps its exact id; a new account gets a fresh base or base:slug. */
+  const id = screen.editing
+    ? screen.editing.id
+    : accountEntryId(parsed.body.provider_id, working.accountName, existingEntryIds());
   try {
     await api.vault.save(id, parsed.body, true);
   } catch (error) {
@@ -463,7 +519,7 @@ async function submitTemplate(formElement: HTMLFormElement): Promise<void> {
   }
   dispatch({ type: 'CLOSE_FLOW' });
   state = { ...state, settingsLoaded: false };
-  announce(`${screen.template.title} saved.`);
+  announce(`${accountLabel(screen.template.title, working.accountName)} saved.`);
   await loadDashboard();
 }
 
@@ -491,16 +547,21 @@ async function deleteEntry(id: string): Promise<void> {
 
 /** The vault entry backing a dashboard card, if this provider is cloud-configured. */
 function entryForProvider(providerId: string): VaultEntry | undefined {
-  return state.settings.entries.find((item) => item.provider_id === providerId);
+  return (
+    state.settings.entries.find((item) => item.provider_id === providerId) ??
+    /* A Mac-synced card has no entry under its exact id; match its base id. */
+    state.settings.entries.find((item) => baseProviderId(item.provider_id) === baseProviderId(providerId))
+  );
 }
 
 /** Template id for a provider id that has no vault entry yet (e.g. a Mac-synced card). */
 function templateIdForProvider(providerId: string): TemplateId {
   const key = providerKey(providerId);
+  /* A base-id match covers `openai:work` and the base provider alike. */
+  const exact = templateForProvider(providerId);
+  if (exact) return exact.id;
   /* Only API templates take a key form; a plan card without an entry re-runs sign-in. */
-  const match = TEMPLATES.find(
-    (template) => template.group === 'api' && (template.providerId === providerId || template.key === key),
-  );
+  const match = TEMPLATES.find((template) => template.group === 'api' && template.key === key);
   if (match) return match.id;
   const plan = TEMPLATES.find((template) => template.group === 'plan' && template.key === key);
   return plan ? plan.id : 'custom';
@@ -669,6 +730,8 @@ async function completeOAuth(input: string): Promise<void> {
     signIn: { ...screen.signIn, input: trimmed, submitting: true, error: null },
   });
   try {
+    /* The worker owns OAuth vault ids (one entry per plan provider), so plan
+       sign-in stays single-account; key forms and Grok take an account name. */
     await api.oauth.complete(screen.template.providerId, trimmed);
   } catch (error) {
     if (isUnauthorized(error)) {
@@ -694,20 +757,31 @@ async function completeOAuth(input: string): Promise<void> {
 
 /* ---------- Grok token ---------- */
 
-async function submitGrokToken(input: string): Promise<void> {
+async function submitGrokToken(input: string, accountName: string): Promise<void> {
   if (state.screen.kind !== 'grok-token') return;
   const screen = state.screen;
   const token = input.trim();
+  const account = accountName.trim();
   if (screen.form.busy) return;
   if (!token) {
     dispatch({ type: 'SET_GROK_TOKEN', form: { ...screen.form, error: 'Enter a token.' } });
     return;
   }
-  dispatch({ type: 'SET_GROK_TOKEN', form: { ...screen.form, token, busy: true, error: null } });
+  dispatch({ type: 'SET_GROK_TOKEN', form: { ...screen.form, accountName: account, token, busy: true, error: null } });
+  /* A named or repeat Grok account saves as `grok:slug`; a first unnamed one
+     keeps the bare id the worker already reads. */
+  const providerId = account
+    ? accountEntryId(screen.template.providerId, account, existingEntryIds())
+    : screen.template.providerId;
   try {
     await api.vault.save(
-      screen.template.providerId,
-      { provider_id: screen.template.providerId, label: screen.template.title, kind: 'api_key', config: { secret: token } },
+      providerId,
+      {
+        provider_id: providerId,
+        label: accountLabel(screen.template.title, account),
+        kind: 'api_key',
+        config: { secret: token },
+      },
       true,
     );
   } catch (error) {
@@ -884,8 +958,16 @@ document.addEventListener('submit', (event) => {
   if (kind === 'grok') {
     event.preventDefault();
     const data = new FormData(formElement);
-    void submitGrokToken(String(data.get('token') ?? ''));
+    void submitGrokToken(String(data.get('token') ?? ''), String(data.get('accountName') ?? ''));
   }
+});
+
+/* The Add account filter: live narrowing on each keystroke, no re-render, no
+   lost focus. `search` fires on the iOS clear button; `input` covers typing. */
+document.addEventListener('input', (event) => {
+  const target = event.target;
+  if (!(target instanceof HTMLInputElement) || target.dataset.filter !== 'templates') return;
+  setTemplateFilter(target.value);
 });
 
 document.addEventListener('visibilitychange', () => {

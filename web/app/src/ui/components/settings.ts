@@ -116,6 +116,9 @@ export function renderSettings(state: SettingsState): Html {
           : state.entries.length === 0
             ? html`<div class="card empty">${icons.plus()}<p>Tap Add to connect a provider.</p></div>`
             : html`<ul class="stack">${state.entries.map(renderEntry)}</ul>`}
+        <button type="button" class="section-action" data-action="add-entry">
+          ${icons.plus()}Add another account
+        </button>
       </section>
 
       <section class="section">

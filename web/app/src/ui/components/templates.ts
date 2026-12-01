@@ -1,17 +1,27 @@
 import { attr, html, type Html } from '../../lib/html';
 import { icons } from '../../lib/icons';
-import { brandFor, providerMark, type ProviderKey } from '../../lib/providers';
+import { accountIdSlug, brandFor, providerMark, type ProviderKey } from '../../lib/providers';
 import { renderSheetFrame, renderSheetLink, renderSheetRow } from './sheet';
 
 export type TemplateId =
   | 'codex'
   | 'claude'
   | 'grok'
+  | 'antigravity'
+  | 'gemini'
   | 'openai'
   | 'claudeplatform'
   | 'refuseless'
   | 'openrouter'
   | 'deepseek'
+  | 'tavily'
+  | 'exa'
+  | 'apify'
+  | 'scrapecreators'
+  | 'serper'
+  | 'brightdata'
+  | 'typesafe'
+  | 'higgsfield'
   | 'commandcode'
   | 'opencode'
   | 'opendesign'
@@ -19,14 +29,25 @@ export type TemplateId =
 
 export type TemplateGroup = 'plan' | 'api';
 
+/** `gemini` is a hybrid: a Plan row that saves through the API key path. */
+export type TemplateKind = 'api_key' | 'openai_budget' | 'custom_endpoint' | 'mac_plan' | 'gemini_key';
+
 export interface ProviderTemplate {
   id: TemplateId;
   key: ProviderKey;
   title: string;
   group: TemplateGroup;
-  kind: 'api_key' | 'openai_budget' | 'custom_endpoint' | 'mac_plan';
+  kind: TemplateKind;
   providerId: string;
   defaults: Record<string, string>;
+  /** True when the provider can also arrive by Mac sync, not just a key. */
+  sync?: boolean;
+  /** The secret field's label when it is not a plain "API Key". */
+  keyLabel?: string;
+  /** Inline note under the key field (what to paste and from where). */
+  keyHint?: string;
+  /** Words the search filter also matches beyond the title. */
+  aliases?: string[];
 }
 
 export const TEMPLATES: ProviderTemplate[] = [
@@ -38,6 +59,8 @@ export const TEMPLATES: ProviderTemplate[] = [
     kind: 'mac_plan',
     providerId: 'codex',
     defaults: {},
+    sync: true,
+    aliases: ['openai', 'chatgpt', 'codex'],
   },
   {
     id: 'claude',
@@ -47,6 +70,8 @@ export const TEMPLATES: ProviderTemplate[] = [
     kind: 'mac_plan',
     providerId: 'claude',
     defaults: {},
+    sync: true,
+    aliases: ['anthropic', 'claude'],
   },
   {
     id: 'grok',
@@ -56,6 +81,30 @@ export const TEMPLATES: ProviderTemplate[] = [
     kind: 'mac_plan',
     providerId: 'grok',
     defaults: {},
+    sync: true,
+    aliases: ['xai', 'x.ai'],
+  },
+  {
+    id: 'antigravity',
+    key: 'antigravity',
+    title: 'Antigravity',
+    group: 'plan',
+    kind: 'mac_plan',
+    providerId: 'antigravity',
+    defaults: {},
+    sync: true,
+    aliases: ['google', 'devin'],
+  },
+  {
+    id: 'gemini',
+    key: 'gemini',
+    title: 'Gemini',
+    group: 'plan',
+    kind: 'gemini_key',
+    providerId: 'gemini',
+    defaults: {},
+    sync: true,
+    aliases: ['google', 'vertex', 'ai studio'],
   },
   {
     id: 'openai',
@@ -65,6 +114,7 @@ export const TEMPLATES: ProviderTemplate[] = [
     kind: 'openai_budget',
     providerId: 'openai',
     defaults: { monthlyBudgetUSD: '100', resetDayOfMonth: '1' },
+    aliases: ['chatgpt'],
   },
   {
     id: 'claudeplatform',
@@ -74,6 +124,7 @@ export const TEMPLATES: ProviderTemplate[] = [
     kind: 'api_key',
     providerId: 'claudeplatform',
     defaults: { monthlyBudgetUSD: '100', resetDayOfMonth: '1' },
+    aliases: ['claude', 'console', 'admin'],
   },
   {
     id: 'refuseless',
@@ -92,6 +143,7 @@ export const TEMPLATES: ProviderTemplate[] = [
     kind: 'api_key',
     providerId: 'openrouter',
     defaults: {},
+    aliases: ['router'],
   },
   {
     id: 'deepseek',
@@ -101,6 +153,88 @@ export const TEMPLATES: ProviderTemplate[] = [
     kind: 'api_key',
     providerId: 'deepseek',
     defaults: {},
+  },
+  {
+    id: 'tavily',
+    key: 'tavily',
+    title: 'Tavily',
+    group: 'api',
+    kind: 'api_key',
+    providerId: 'tavily',
+    defaults: {},
+    aliases: ['search'],
+  },
+  {
+    id: 'exa',
+    key: 'exa',
+    title: 'Exa',
+    group: 'api',
+    kind: 'api_key',
+    providerId: 'exa',
+    defaults: { monthlyBudgetUSD: '100', resetDayOfMonth: '1' },
+    keyLabel: 'Service Key (x-api-key)',
+    keyHint: 'Service key plus its Key ID, from dashboard.exa.ai.',
+    aliases: ['search', 'exa.ai'],
+  },
+  {
+    id: 'apify',
+    key: 'apify',
+    title: 'Apify',
+    group: 'api',
+    kind: 'api_key',
+    providerId: 'apify',
+    defaults: {},
+    aliases: ['scraping', 'actors'],
+  },
+  {
+    id: 'scrapecreators',
+    key: 'scrapecreators',
+    title: 'ScrapeCreators',
+    group: 'api',
+    kind: 'api_key',
+    providerId: 'scrapecreators',
+    defaults: {},
+    aliases: ['scraping', 'social'],
+  },
+  {
+    id: 'serper',
+    key: 'serper',
+    title: 'Serper API',
+    group: 'api',
+    kind: 'api_key',
+    providerId: 'serper',
+    defaults: {},
+    aliases: ['search', 'google'],
+  },
+  {
+    id: 'brightdata',
+    key: 'brightdata',
+    title: 'Bright Data',
+    group: 'api',
+    kind: 'api_key',
+    providerId: 'brightdata',
+    defaults: {},
+    aliases: ['proxy', 'scraping'],
+  },
+  {
+    id: 'typesafe',
+    key: 'typesafe',
+    title: 'JEV (TypeSafe)',
+    group: 'api',
+    kind: 'api_key',
+    providerId: 'typesafe',
+    defaults: {},
+    aliases: ['jev'],
+  },
+  {
+    id: 'higgsfield',
+    key: 'higgsfield',
+    title: 'Higgsfield API',
+    group: 'api',
+    kind: 'api_key',
+    providerId: 'higgsfield',
+    defaults: {},
+    aliases: ['video', 'image'],
   },
   {
     id: 'commandcode',
@@ -128,6 +262,8 @@ export const TEMPLATES: ProviderTemplate[] = [
     kind: 'api_key',
     providerId: 'opendesign',
     defaults: {},
+    sync: true,
+    aliases: ['design'],
   },
   {
     id: 'custom',
@@ -137,6 +273,7 @@ export const TEMPLATES: ProviderTemplate[] = [
     kind: 'custom_endpoint',
     providerId: 'custom',
     defaults: { authHeader: 'Authorization', authPrefix: 'Bearer' },
+    aliases: ['endpoint'],
   },
 ];
 
@@ -145,6 +282,42 @@ export const API_TEMPLATES = TEMPLATES.filter((template) => template.group === '
 
 export function templateById(id: string): ProviderTemplate | null {
   return TEMPLATES.find((template) => template.id === id) ?? null;
+}
+
+/** The API template an entry's provider id maps to, ignoring `:account`. */
+export function templateForProvider(providerId: string): ProviderTemplate | null {
+  const base = providerId.split(':')[0] ?? providerId;
+  return (
+    TEMPLATES.find((template) => template.id === base) ??
+    TEMPLATES.find((template) => template.providerId === base) ??
+    null
+  );
+}
+
+const normalizeQuery = (query: string): string =>
+  query
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+
+/** True when a template matches the Add account filter (title, id, aliases). */
+export function templateMatches(template: ProviderTemplate, query: string): boolean {
+  const needle = normalizeQuery(query);
+  if (!needle) return true;
+  const haystack = [
+    template.title,
+    template.id,
+    template.key,
+    ...(template.aliases ?? []),
+  ]
+    .join(' ')
+    .toLowerCase();
+  return needle.split(' ').every((token) => haystack.includes(token));
+}
+
+/** Templates a search query keeps, in catalog order. */
+export function filterTemplates(query: string): ProviderTemplate[] {
+  return TEMPLATES.filter((template) => templateMatches(template, query));
 }
 
 /**
@@ -200,7 +373,9 @@ export function renderEmptyDashboard(): Html {
 export function addAccountAction(template: ProviderTemplate): string {
   if (template.id === 'grok') return 'Token';
   if (template.id === 'opendesign') return 'Cookie';
-  if (template.group === 'plan') return 'Sign in';
+  if (template.id === 'antigravity') return 'Mac';
+  if (template.id === 'gemini') return 'API key';
+  if (template.kind === 'mac_plan' || template.kind === 'gemini_key') return 'Sign in';
   return 'API key';
 }
 
@@ -217,42 +392,125 @@ function addAccountRow(template: ProviderTemplate): Html {
   });
 }
 
+/** One grouped section of rows, or nothing when the filter excludes all of it. */
+function groupSection(group: 'plan' | 'api', label: string, id: string, rows: ProviderTemplate[]): Html {
+  if (rows.length === 0) return html``;
+  return html`
+    <h3 class="sheet-group-title" id="${id}" data-group="${group}">${label}</h3>
+    <div class="sheet-rows" role="list" aria-labelledby="${id}">
+      ${rows.map((template) => html`<div role="listitem" data-group="${group}">${addAccountRow(template)}</div>`)}
+    </div>
+  `;
+}
+
 /**
- * The + sheet: one clean list, plans first. Tapping a row replaces this sheet
- * with that provider's sign-in or key form, which always keeps Cancel.
+ * The + sheet: one clean list, plans first. A live filter at the top narrows
+ * the list on each keystroke without closing the sheet or losing focus
+ * (`main.ts` re-renders only this list body). Tapping a row replaces this
+ * sheet with that provider's sign-in or key form, which always keeps Cancel.
  */
-export function renderTemplatesScreen(): Html {
-  const rows = [...PLAN_TEMPLATES, ...API_TEMPLATES];
+export function renderTemplatesScreen(query = ''): Html {
   return renderSheetFrame(
     { title: 'Add account' },
     html`
-      <div class="sheet-groups">
-        <h3 class="sheet-group-title" id="add-account-plans">Plans</h3>
-        <div class="sheet-rows" role="list" aria-labelledby="add-account-plans">
-          ${PLAN_TEMPLATES.map((template) => html`<div role="listitem">${addAccountRow(template)}</div>`)}
-        </div>
-        <h3 class="sheet-group-title" id="add-account-apis">APIs</h3>
-        <div class="sheet-rows" role="list" aria-labelledby="add-account-apis">
-          ${API_TEMPLATES.map((template) => html`<div role="listitem">${addAccountRow(template)}</div>`)}
-        </div>
+      <div class="template-search">
+        <label class="sr-only" for="template-filter">Filter providers</label>
+        <input
+          class="input template-filter"
+          id="template-filter"
+          type="search"
+          name="template-filter"
+          placeholder="Filter providers..."
+          value="${query}"
+          autocomplete="off"
+          autocapitalize="off"
+          autocorrect="off"
+          spellcheck="false"
+          data-filter="templates"
+        />
       </div>
-      <p class="sr-only">${rows.length} providers</p>
+      <div class="template-list" data-template-list>${renderTemplateList(query)}</div>
     `,
   );
+}
+
+/** The filterable list body alone, so `main.ts` can swap it without the input. */
+export function renderTemplateList(query = ''): Html {
+  const matches = filterTemplates(query);
+  const plans = matches.filter((template) => template.group === 'plan');
+  const apis = matches.filter((template) => template.group === 'api');
+  if (matches.length === 0) {
+    return html`
+      <p class="template-empty" role="status">No providers match “${query.trim()}”.</p>
+      <p class="sr-only">0 providers</p>
+    `;
+  }
+  return html`
+    <div class="sheet-groups">
+      ${groupSection('plan', 'Plans', 'add-account-plans', plans)}
+      ${groupSection('api', 'APIs', 'add-account-apis', apis)}
+    </div>
+    <p class="sr-only">${matches.length} providers</p>
+  `;
 }
 
 export type TemplateRoute =
   | { view: 'oauth'; templateId: TemplateId }
   | { view: 'grok-token'; templateId: TemplateId }
+  | { view: 'connect-mac'; templateId: TemplateId }
   | { view: 'template-form'; form: TemplateFormState };
 
-/** Where a row tap lands: plans sign in on the phone, Grok takes a token, APIs take a key. */
+/**
+ * Where a row tap lands: OAuth plans sign in on the phone, Grok takes a token,
+ * Mac-only plans (Antigravity) open Connect Mac, everything else takes a key.
+ * Gemini is tagged as a plan but takes a key form, with Mac sync alongside.
+ */
 export function templateRoute(id: TemplateId): TemplateRoute {
   const template = templateById(id);
-  if (template && template.group === 'plan') {
-    return template.id === 'grok' ? { view: 'grok-token', templateId: id } : { view: 'oauth', templateId: id };
+  if (template) {
+    if (template.id === 'grok') return { view: 'grok-token', templateId: id };
+    if (template.id === 'antigravity') return { view: 'connect-mac', templateId: id };
+    if (template.kind === 'mac_plan' && template.group === 'plan' && template.id !== 'gemini') {
+      return { view: 'oauth', templateId: id };
+    }
   }
   return { view: 'template-form', form: templateFormFor(id) };
+}
+
+/** True when this template's form should also offer Connect Mac beneath Save. */
+export function templateAllowsMacSync(template: ProviderTemplate): boolean {
+  return template.id === 'opendesign' || template.id === 'gemini';
+}
+
+/** "ChatGPT Plan · Work" from a base title and an optional account name. */
+export function accountLabel(title: string, accountName: string | null | undefined): string {
+  const name = (accountName ?? '').trim();
+  return name ? `${title} · ${name}` : title;
+}
+
+/**
+ * The vault entry id for a new account. The first account keeps the bare base
+ * id (so it never overwrites a sibling); a named account, or any account after
+ * the first, gains a `:slug` suffix. Blank name after the first uses `2`, `3`…
+ */
+export function accountEntryId(baseId: string, accountName: string | null | undefined, existingIds: string[] = []): string {
+  const name = (accountName ?? '').trim();
+  const base = baseId.split(':')[0] ?? baseId;
+  const taken = new Set(existingIds);
+  if (!taken.has(base) && !name) return base;
+  let slug = accountIdSlug(name);
+  if (!slug) {
+    let index = 2;
+    while (taken.has(`${base}:${index}`)) index += 1;
+    slug = String(index);
+  }
+  let candidate = `${base}:${slug}`;
+  let suffix = 2;
+  while (taken.has(candidate)) {
+    candidate = `${base}:${slug}-${suffix}`;
+    suffix += 1;
+  }
+  return candidate;
 }
 
 /* ---------- API key forms ---------- */
@@ -260,9 +518,15 @@ export function templateRoute(id: TemplateId): TemplateRoute {
 export interface TemplateFormState {
   templateId: TemplateId;
   editing: boolean;
+  /** Optional label for this account ("Work", "Personal"); blank = default. */
+  accountName: string;
   secret: string;
   budget: string;
   resetDay: string;
+  /** Exa management key id, paired with its service key. */
+  apiKeyId: string;
+  /** Higgsfield configured credit balance when the API has no live figure. */
+  creditBalance: string;
   url: string;
   path: string;
   limitPath: string;
@@ -276,9 +540,41 @@ export function templateFormTitle(state: TemplateFormState): string {
   return template ? template.title : 'Provider';
 }
 
+/** The sheet title, with the account tag appended when known ("· Work"). */
+export function templateFormSheetTitle(state: TemplateFormState): string {
+  const template = templateById(state.templateId);
+  return accountLabel(template ? template.title : 'Provider', state.accountName);
+}
+
+/** The optional Account name field, shared by every form and the OAuth sheet. */
+export function accountNameField(value: string): Html {
+  return html`
+    <div class="field">
+      <label for="field-accountName">Account name <span class="field-optional">Optional</span></label>
+      <input
+        class="input"
+        id="field-accountName"
+        name="accountName"
+        type="text"
+        value="${value}"
+        placeholder="Personal, Work..."
+        autocomplete="off"
+        autocapitalize="words"
+        autocorrect="off"
+        spellcheck="false"
+      />
+    </div>
+  `;
+}
+
+/** True for the templates whose main surface is a credential key form. */
+function isKeyForm(template: ProviderTemplate): boolean {
+  return template.kind !== 'mac_plan';
+}
+
 export function renderTemplateForm(state: TemplateFormState): Html {
   const template = templateById(state.templateId);
-  if (!template || template.group !== 'api') return html``;
+  if (!template || !isKeyForm(template)) return html``;
   const brand = brandFor(template.providerId);
 
   const field = (
@@ -322,6 +618,12 @@ export function renderTemplateForm(state: TemplateFormState): Html {
       required: true,
     });
 
+  /* A template's own key label (e.g. Exa's "Service Key") beats the generic one. */
+  const templateKeyField = (): Html => html`
+    ${keyField(template.keyLabel ?? 'API Key', '')}
+    ${template.keyHint ? html`<p class="field-hint">${template.keyHint}</p>` : null}
+  `;
+
   /* The OpenAI form needs an org Admin key; a project key (sk-proj-…) cannot read org costs. */
   const adminKeyField = (): Html => html`
     ${field('secret', 'Admin Key (sk-admin-...)', state.secret, {
@@ -363,6 +665,18 @@ export function renderTemplateForm(state: TemplateFormState): Html {
 
   return html`
     <form class="form-grid template-form" data-form="template" novalidate style="--accent:${brand.accent}">
+      ${accountNameField(state.accountName)}
+
+      ${
+        state.templateId === 'gemini'
+          ? html`
+              ${keyField('API Key', 'AIza...')}
+              ${optionalBudgetRow()}
+              <p class="field-hint">A Gemini API key. Budget is display-only; the API exposes no spend.</p>
+            `
+          : null
+      }
+
       ${
         state.templateId === 'openai'
           ? html`
@@ -395,6 +709,19 @@ export function renderTemplateForm(state: TemplateFormState): Html {
       }
 
       ${
+        state.templateId === 'exa'
+          ? html`
+              ${templateKeyField()}
+              ${field('apiKeyId', 'API Key ID', state.apiKeyId, {
+                placeholder: 'Key ID from dashboard.exa.ai',
+                required: true,
+              })}
+              ${optionalBudgetRow()}
+            `
+          : null
+      }
+
+      ${
         state.templateId === 'opendesign'
           ? field('secret', 'Session cookie', state.secret, {
               type: 'password',
@@ -406,12 +733,43 @@ export function renderTemplateForm(state: TemplateFormState): Html {
       }
 
       ${
-        state.templateId === 'refuseless' ||
-        state.templateId === 'openrouter' ||
-        state.templateId === 'deepseek' ||
-        state.templateId === 'commandcode' ||
-        state.templateId === 'opencode'
-          ? keyField('API Key', '')
+        templateKeyed(
+          state.templateId,
+          'refuseless',
+          'openrouter',
+          'deepseek',
+          'tavily',
+          'apify',
+          'scrapecreators',
+          'serper',
+          'brightdata',
+          'commandcode',
+          'opencode',
+        )
+          ? templateKeyField()
+          : null
+      }
+
+      ${
+        state.templateId === 'typesafe'
+          ? html`
+              ${keyField('Session Cookie', 'Paste the console Cookie header')}
+              <p class="field-hint">From console.typesafe.ai; copy the Cookie request header.</p>
+            `
+          : null
+      }
+
+      ${
+        state.templateId === 'higgsfield'
+          ? html`
+              ${keyField('API Key', '')}
+              ${field('creditBalance', 'Credit balance (USD)', state.creditBalance, {
+                type: 'number',
+                inputmode: 'decimal',
+                min: '0',
+                placeholder: 'Optional',
+              })}
+            `
           : null
       }
 
@@ -451,12 +809,17 @@ export function renderTemplateForm(state: TemplateFormState): Html {
       </div>
 
       ${
-        state.templateId === 'opendesign'
+        templateAllowsMacSync(template)
           ? renderSheetLink('open-mac-sync', 'Or sync from Mac')
           : null
       }
     </form>
   `;
+}
+
+/** True when `id` is any of the named templates (one key field, no extras). */
+function templateKeyed(id: TemplateId, ...ids: TemplateId[]): boolean {
+  return ids.includes(id);
 }
 
 /* ---------- Connect Mac (plan) sheet ---------- */
@@ -622,13 +985,14 @@ export function renderOAuth(state: OAuthState): Html {
 
 export interface GrokTokenState {
   templateId: TemplateId;
+  accountName: string;
   token: string;
   busy: boolean;
   error: string | null;
 }
 
 export function grokTokenFor(templateId: TemplateId): GrokTokenState {
-  return { templateId, token: '', busy: false, error: null };
+  return { templateId, accountName: '', token: '', busy: false, error: null };
 }
 
 export function renderGrokToken(state: GrokTokenState): Html {
@@ -639,6 +1003,7 @@ export function renderGrokToken(state: GrokTokenState): Html {
   return html`
     <div class="connect-sheet" style="--accent:${brand.accent}">
       <form class="form-grid" data-form="grok" novalidate>
+        ${accountNameField(state.accountName)}
         <div class="field">
           <label for="field-grok-token">Paste token</label>
           <input
@@ -742,7 +1107,7 @@ export type TemplateParse = { ok: true; body: TemplatePayload } | { ok: false; m
 export function parseTemplateForm(state: TemplateFormState): TemplateParse {
   const template = templateById(state.templateId);
   if (!template) return { ok: false, message: 'Pick a provider.', field: 'secret' };
-  if (template.group !== 'api') return { ok: false, message: 'Use Connect Mac.', field: 'secret' };
+  if (!isKeyForm(template)) return { ok: false, message: 'Use Connect Mac.', field: 'secret' };
   const secret = state.secret.trim();
 
   if (template.kind === 'openai_budget') {
@@ -759,14 +1124,14 @@ export function parseTemplateForm(state: TemplateFormState): TemplateParse {
       ok: true,
       body: {
         provider_id: template.providerId,
-        label: template.title,
+        label: accountLabel(template.title, state.accountName),
         kind: 'openai_budget',
         config: { monthlyBudgetUSD: budget, resetDayOfMonth: day, adminApiKey: secret },
       },
     };
   }
 
-  if (template.kind === 'api_key') {
+  if (template.kind === 'api_key' || template.kind === 'gemini_key') {
     if (!secret) {
       const label = template.id === 'opendesign' ? 'Session cookie' : 'API Key';
       return { ok: false, message: `${label} is required.`, field: 'secret' };
@@ -800,7 +1165,77 @@ export function parseTemplateForm(state: TemplateFormState): TemplateParse {
         ok: true,
         body: {
           provider_id: template.providerId,
-          label: template.title,
+          label: accountLabel(template.title, state.accountName),
+          kind: 'api_key',
+          config,
+        },
+      };
+    }
+    /* Optional spend-vs-budget pair shared by Exa and Gemini: blank budget
+       writes neither field, a budget with a blank day settles on day 1. */
+    const budgetFields = (): { error: TemplateParse } | { fields: Record<string, unknown> } => {
+      const budget = state.budget.trim();
+      const resetDay = state.resetDay.trim();
+      if (!budget) {
+        if (resetDay) return { error: { ok: false, message: 'Enter a monthly budget first.', field: 'budget' } };
+        return { fields: {} };
+      }
+      const amount = Number(budget);
+      if (!Number.isFinite(amount) || amount <= 0) {
+        return { error: { ok: false, message: 'Enter an amount above 0.', field: 'budget' } };
+      }
+      const day = resetDay ? Number(resetDay) : 1;
+      if (!Number.isInteger(day) || day < 1 || day > 31) {
+        return { error: { ok: false, message: 'Reset day must be 1 to 31.', field: 'resetDay' } };
+      }
+      return { fields: { monthlyBudgetUSD: amount, resetDayOfMonth: day } };
+    };
+
+    if (template.id === 'exa') {
+      const apiKeyId = state.apiKeyId.trim();
+      if (!apiKeyId) return { ok: false, message: 'API Key ID is required.', field: 'apiKeyId' };
+      const budget = budgetFields();
+      if ('error' in budget) return budget.error;
+      return {
+        ok: true,
+        body: {
+          provider_id: template.providerId,
+          label: accountLabel(template.title, state.accountName),
+          kind: 'api_key',
+          config: { secret, apiKeyId, ...budget.fields },
+        },
+      };
+    }
+
+    if (template.id === 'gemini') {
+      const budget = budgetFields();
+      if ('error' in budget) return budget.error;
+      return {
+        ok: true,
+        body: {
+          provider_id: template.providerId,
+          label: accountLabel(template.title, state.accountName),
+          kind: 'api_key',
+          config: { secret, ...budget.fields },
+        },
+      };
+    }
+
+    if (template.id === 'higgsfield') {
+      const config: Record<string, unknown> = { secret };
+      const balance = state.creditBalance.trim();
+      if (balance) {
+        const value = Number(balance);
+        if (!Number.isFinite(value) || value < 0) {
+          return { ok: false, message: 'Enter a balance of 0 or more.', field: 'creditBalance' };
+        }
+        config.creditBalance = value;
+      }
+      return {
+        ok: true,
+        body: {
+          provider_id: template.providerId,
+          label: accountLabel(template.title, state.accountName),
           kind: 'api_key',
           config,
         },
@@ -810,7 +1245,7 @@ export function parseTemplateForm(state: TemplateFormState): TemplateParse {
       ok: true,
       body: {
         provider_id: template.providerId,
-        label: template.title,
+        label: accountLabel(template.title, state.accountName),
         kind: 'api_key',
         config: { secret },
       },
@@ -832,7 +1267,7 @@ export function parseTemplateForm(state: TemplateFormState): TemplateParse {
     ok: true,
     body: {
       provider_id: template.providerId,
-      label: template.title,
+      label: accountLabel(template.title, state.accountName),
       kind: 'custom_endpoint',
       config: {
         url,
@@ -852,9 +1287,12 @@ export function templateFormFor(id: TemplateId, editing = false): TemplateFormSt
   return {
     templateId: id,
     editing,
+    accountName: '',
     secret: '',
     budget: template?.defaults.monthlyBudgetUSD ?? '100',
     resetDay: template?.defaults.resetDayOfMonth ?? '1',
+    apiKeyId: '',
+    creditBalance: '',
     url: '',
     path: '',
     limitPath: '',

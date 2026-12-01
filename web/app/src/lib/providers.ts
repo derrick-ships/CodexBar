@@ -14,6 +14,15 @@ export type ProviderKey =
   | 'cursor'
   | 'grok'
   | 'gemini'
+  | 'antigravity'
+  | 'tavily'
+  | 'exa'
+  | 'apify'
+  | 'scrapecreators'
+  | 'serper'
+  | 'brightdata'
+  | 'typesafe'
+  | 'higgsfield'
   | 'custom';
 
 export interface ProviderBrand {
@@ -38,6 +47,15 @@ const BRANDS: Record<ProviderKey, ProviderBrand> = {
   cursor: { key: 'cursor', name: 'Cursor', accent: '#0EA5E9' },
   grok: { key: 'grok', name: 'Grok', accent: '#F59E0B' },
   gemini: { key: 'gemini', name: 'Gemini', accent: '#4285F4' },
+  antigravity: { key: 'antigravity', name: 'Antigravity', accent: '#7C3AED' },
+  tavily: { key: 'tavily', name: 'Tavily', accent: '#0EA5E9' },
+  exa: { key: 'exa', name: 'Exa', accent: '#1D4ED8' },
+  apify: { key: 'apify', name: 'Apify', accent: '#00B37E' },
+  scrapecreators: { key: 'scrapecreators', name: 'ScrapeCreators', accent: '#F97316' },
+  serper: { key: 'serper', name: 'Serper API', accent: '#16A34A' },
+  brightdata: { key: 'brightdata', name: 'Bright Data', accent: '#2563EB' },
+  typesafe: { key: 'typesafe', name: 'JEV (TypeSafe)', accent: '#14B8A6' },
+  higgsfield: { key: 'higgsfield', name: 'Higgsfield API', accent: '#E11D48' },
   custom: { key: 'custom', name: 'Custom', accent: FOREST },
 };
 
@@ -62,18 +80,56 @@ const ALIASES: Record<string, ProviderKey> = {
   google: 'gemini',
   vertexai: 'gemini',
   'vertex-ai': 'gemini',
+  antigravity: 'antigravity',
+  tavily: 'tavily',
+  exa: 'exa',
+  apify: 'apify',
+  scrapecreators: 'scrapecreators',
+  serper: 'serper',
+  brightdata: 'brightdata',
+  'bright-data': 'brightdata',
+  typesafe: 'typesafe',
+  jev: 'typesafe',
+  higgsfield: 'higgsfield',
   custom: 'custom',
   customendpoint: 'custom',
   'custom-endpoint': 'custom',
   custom_endpoint: 'custom',
 };
 
+/**
+ * Multi-account ids: `openai:work` / `codex:2` inherit the logo, accent and
+ * template of `openai` / `codex`. The base id is everything before the first
+ * colon; an id without one is its own base.
+ */
+export function baseProviderId(id: string): string {
+  return id.split(':')[0] ?? id;
+}
+
+/** The account slug after the colon (`openai:work` -> `work`), or null. */
+export function accountSlug(id: string): string | null {
+  const index = id.indexOf(':');
+  if (index === -1) return null;
+  const slug = id.slice(index + 1).trim();
+  return slug || null;
+}
+
+/** `/a slug/`-style key for an account name: lowercase, dashes, no empties. */
+export function accountIdSlug(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
 function normalize(id: string): string {
   return id.trim().toLowerCase().replace(/_/g, '-');
 }
 
+/** The brand key for a provider id, ignoring any `:account` suffix. */
 export function providerKey(id: string): ProviderKey {
-  const key = normalize(id);
+  const key = normalize(baseProviderId(id));
   return ALIASES[key] ?? ALIASES[key.replace(/-/g, '')] ?? 'custom';
 }
 
@@ -90,8 +146,9 @@ function pretty(id: string): string {
 export function brandFor(id: string): ProviderBrand {
   const key = providerKey(id);
   const brand = BRANDS[key];
-  if (key === 'custom' && normalize(id) !== 'custom' && normalize(id) !== 'custom-endpoint' && normalize(id) !== 'customendpoint' && normalize(id) !== 'custom_endpoint') {
-    return { ...brand, name: pretty(id) };
+  const base = normalize(baseProviderId(id));
+  if (key === 'custom' && base !== 'custom' && base !== 'custom-endpoint' && base !== 'customendpoint' && base !== 'custom_endpoint') {
+    return { ...brand, name: pretty(baseProviderId(id)) };
   }
   return brand;
 }
@@ -148,6 +205,44 @@ const OPENDESIGN_ARROW =
 
 const CUSTOM =
   'M8.5 3.5 3 12l5.5 8.5h3L6 12l5.5-8.5h-3Zm7 0L21 12l-5.5 8.5h3L24 12l-5.5-8.5h-3Z';
+
+/* ---------- Added provider marks (search, scraping, agent clusters) ---------- */
+
+/* Tavily: a search ring around a four-point spark, drawn as strokes. */
+const TAVILY =
+  'M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13Zm5.6 10.1 5 5M10.5 7.6l1.1 2.9 2.9 1.1-2.9 1.1-1.1 2.9-1.1-2.9L7.6 11.6l2.9-1.1Z';
+
+/* Exa: three ascending bars rising from a base line, filled. */
+const EXA =
+  'M4 19V13.6a1 1 0 0 1 1-1h1.6a1 1 0 0 1 1 1V19Zm6.2 0V9.6a1 1 0 0 1 1-1h1.6a1 1 0 0 1 1 1V19Zm6.2 0V5.6a1 1 0 0 1 1-1H19a1 1 0 0 1 1 1V19Z';
+
+/* Apify: a hexagon shell with an inner chevron, filled. */
+const APIFY =
+  'M12 2.6 20.6 7.3v9.4L12 21.4 3.4 16.7V7.3Zm0 4.1L7.4 14.9h3.1l1.5-2.7 1.5 2.7h3.1Z';
+
+/* ScrapeCreators: three stacked plates, offset, filled. */
+const SCRAPECREATORS =
+  'M12 3 21 7.4l-9 4.4-9-4.4Zm0 6.2 6.4 3.1L21 11l-9 4.4L3 11l2.6-1.7Zm0 5.4 6.4 3.1L21 16.4l-9 4.4-9-4.4 2.6-1.3Z';
+
+/* Serper: a magnifier over a small plus, strokes. */
+const SERPER =
+  'M10.5 3.8a6.7 6.7 0 1 0 0 13.4 6.7 6.7 0 0 0 0-13.4Zm5.7 10.4 4.9 4.9M10.5 7.2v6.6M7.2 10.5h6.6';
+
+/* Bright Data: a globe with a signal dot, strokes. */
+const BRIGHTDATA =
+  'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 0c3 3.2 3 14.8 0 18M12 3c-3 3.2-3 14.8 0 18M3.4 12h17.2M4.6 7.4h14.8M4.6 16.6h14.8';
+
+/* JEV (TypeSafe): a shield with a check, strokes. */
+const TYPESAFE =
+  'M12 3 5 5.8v5c0 4.3 2.9 8.2 7 9.4 4.1-1.2 7-5.1 7-9.4v-5ZM8.6 12l2.4 2.4 4.4-4.6';
+
+/* Higgsfield: a three-line field with a rising pulse, strokes. */
+const HIGGSFIELD =
+  'M3 9.2c1.8 0 1.8-2 3.6-2s1.8 2 3.6 2 1.8-2 3.6-2 1.8 2 3.6 2 1.8-2 3.6-2M3 14.8c1.8 0 1.8-2 3.6-2s1.8 2 3.6 2 1.8-2 3.6-2 1.8 2 3.6 2 1.8-2 3.6-2M12 3.4v3.6';
+
+/* Antigravity: an upward chevron with a floating dot beneath, strokes. */
+const ANTIGRAVITY =
+  'M5 13.5 12 6.5l7 7M12 10.5v7.5';
 
 function markSvg(
   body: string,
@@ -219,6 +314,24 @@ export function providerMark(key: ProviderKey, size = 20): Html {
         size,
         '100 100 385 385',
       );
+    case 'antigravity':
+      return strokeMark(`<path d="${ANTIGRAVITY}"/>`, size, { strokeWidth: 2.4 });
+    case 'tavily':
+      return strokeMark(`<path d="${TAVILY}"/>`, size, { strokeWidth: 2.1 });
+    case 'exa':
+      return fillMark(`<path fill-rule="evenodd" clip-rule="evenodd" d="${EXA}"/>`, size);
+    case 'apify':
+      return fillMark(`<path fill-rule="evenodd" clip-rule="evenodd" d="${APIFY}"/>`, size);
+    case 'scrapecreators':
+      return fillMark(`<path d="${SCRAPECREATORS}"/>`, size);
+    case 'serper':
+      return strokeMark(`<path d="${SERPER}"/>`, size, { strokeWidth: 2.1 });
+    case 'brightdata':
+      return strokeMark(`<path d="${BRIGHTDATA}"/>`, size, { strokeWidth: 1.8 });
+    case 'typesafe':
+      return strokeMark(`<path d="${TYPESAFE}"/>`, size, { strokeWidth: 2 });
+    case 'higgsfield':
+      return strokeMark(`<path d="${HIGGSFIELD}"/>`, size, { strokeWidth: 2 });
     case 'custom':
       return fillMark(`<path fill-rule="evenodd" clip-rule="evenodd" d="${CUSTOM}"/><circle cx="12" cy="12" r="1.75"/>`, size);
     default:

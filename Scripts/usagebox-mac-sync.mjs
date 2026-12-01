@@ -10,14 +10,25 @@
 // This script never prints a token, cookie, or header. The only stdout line names
 // each provider and whether it synced.
 import {execFileSync} from 'node:child_process';
-import {existsSync, readFileSync} from 'node:fs';
+import {accessSync, chmodSync, constants as fsConstants, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync} from 'node:fs';
 import {homedir} from 'node:os';
-import {join} from 'node:path';
+import {delimiter as pathDelimiter, dirname, join} from 'node:path';
 
 const DEFAULT_WORKER_URL = 'https://codexbar-web.derrickserna-ca.workers.dev';
 const DEFAULT_TOKEN_FILE = '~/.config/usagebox/sync-token';
 const DEFAULT_CONFIG_FILE = '~/.config/usagebox/sync.json';
 const TIMEOUT_MS = 15_000;
+
+// Claude Plan OAuth — refresh when the access token is expired/expiring, or when the
+// usage endpoint answers 401. Refreshed tokens live in our own 0600 cache file so a
+// 24/7 launchd sync never has to modify Claude Code's Keychain entry.
+const CLAUDE_KEYCHAIN_SERVICE = 'Claude Code-credentials';
+const CLAUDE_OAUTH_CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e';
+const CLAUDE_TOKEN_URL = 'https://platform.claude.com/v1/oauth/token';
+const CLAUDE_USAGE_URL = 'https://api.anthropic.com/api/oauth/usage';
+const CLAUDE_CACHE_FILE = '~/.config/usagebox/claude-oauth.json';
+const CLAUDE_EXPIRY_SKEW_MS = 5 * 60 * 1000;
+const MAX_RETRIES = 2;
 
 const expandHome = (value) => value.startsWith('~/') ? join(homedir(), value.slice(2)) : value;
 const readJson = (file) => JSON.parse(readFileSync(expandHome(file), 'utf8'));
@@ -93,26 +104,132 @@ async function collectCodex() {
   };
 }
 
-// Claude Plan — macOS Keychain "Claude Code-credentials" (or ~/.claude/.credentials.json).
-function claudeAccessToken() {
+// Claude Plan — macOS Keychain "Claude Code-credentials" (or ~/.claude/.credentials.json),
+// plus our own refreshed-token cache. Only the matching {accessToken, refreshToken,
+// expiresAt} fields are ever read or returned; nothing here is logged.
+const claudeOauth = (root) => {
+  const oauth = object(object(root)?.claudeAiOauth);
+  if(!oauth) return null;
+  return {
+    accessToken: typeof oauth.accessToken === 'string' ? oauth.accessToken : '',
+    refreshToken: typeof oauth.refreshToken === 'string' ? oauth.refreshToken : '',
+    expiresAt: Number.isFinite(Number(oauth.expiresAt)) ? Number(oauth.expiresAt) : 0,
+    refreshTokenExpiresAt: Number.isFinite(Number(oauth.refreshTokenExpiresAt)) ? Number(oauth.refreshTokenExpiresAt) : 0,
+  };
+};
+
+function readClaudeKeychain() {
   try {
-    const raw = execFileSync('security', ['find-generic-password', '-s', 'Claude Code-credentials', '-w'], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']});
-    const token = object(object(JSON.parse(raw))?.claudeAiOauth)?.accessToken;
-    if(typeof token === 'string' && token) return token;
-  } catch { /* fall through to the credentials file */ }
-  const fallback = object(readJson('~/.claude/.credentials.json'));
-  const token = object(fallback?.claudeAiOauth)?.accessToken;
-  if(typeof token === 'string' && token) return token;
-  throw new Error('no Claude credentials in Keychain or ~/.claude/.credentials.json');
+    const raw = execFileSync('security', ['find-generic-password', '-s', CLAUDE_KEYCHAIN_SERVICE, '-w'], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']});
+    return claudeOauth(JSON.parse(raw));
+  } catch { return null; }
+}
+
+function readClaudeCache() {
+  try { return claudeOauth(readJson(CLAUDE_CACHE_FILE)); } catch { return null; }
+}
+
+// Persist refreshed tokens atomically to a 0600 file. This never touches the Keychain.
+function writeClaudeCache(oauth) {
+  const file = expandHome(CLAUDE_CACHE_FILE);
+  const payload = JSON.stringify({claudeAiOauth: {
+    accessToken: oauth.accessToken,
+    refreshToken: oauth.refreshToken,
+    expiresAt: oauth.expiresAt,
+    ...(oauth.refreshTokenExpiresAt ? {refreshTokenExpiresAt: oauth.refreshTokenExpiresAt} : {}),
+  }});
+  mkdirSync(dirname(file), {recursive: true, mode: 0o700});
+  const temp = `${file}.${process.pid}.tmp`;
+  writeFileSync(temp, payload, {mode: 0o600});
+  chmodSync(temp, 0o600);
+  renameSync(temp, file);
+  try { chmodSync(file, 0o600); } catch { /* best effort */ }
+}
+
+// Prefer whichever token set is further from expiry: an expired cache must never
+// shadow a still-valid Keychain token, and a cache refreshed by this script must
+// beat a Keychain entry that Claude Code has not rewritten yet.
+const laterExpiry = (a, b) => (a && b ? (a.expiresAt >= b.expiresAt ? a : b) : a ?? b);
+
+function readClaudeCredentialsFile() {
+  try { return claudeOauth(readJson('~/.claude/.credentials.json')); } catch { return null; }
+}
+
+// Candidates in preference order; the first still-valid one wins, so a stale cache
+// with a bogus future `expiresAt` can never shadow a fresh Keychain token. Only when
+// nothing is still valid do we fall back to the candidate that expires latest (its
+// refresh_token is the best hope).
+function claudeCredentials() {
+  const candidates = [readClaudeKeychain(), readClaudeCache(), readClaudeCredentialsFile()].filter((candidate) => candidate?.accessToken);
+  const now = Date.now();
+  const credentials = candidates.find((candidate) => !candidate.expiresAt || candidate.expiresAt > now)
+    ?? candidates.reduce((best, candidate) => laterExpiry(best, candidate), null);
+  if(!credentials || !credentials.accessToken) {
+    throw new Error('no Claude credentials in Keychain, ~/.config/usagebox/claude-oauth.json, or ~/.claude/.credentials.json');
+  }
+  return credentials;
+}
+
+async function refreshClaudeToken(credentials) {
+  const refreshToken = credentials.refreshToken;
+  if(!refreshToken) throw new Error('Claude access token expired and no refresh_token is available — run `claude login`');
+  if(credentials.refreshTokenExpiresAt && credentials.refreshTokenExpiresAt <= Date.now()) {
+    throw new Error('Claude refresh_token expired — run `claude login`');
+  }
+  const form = new URLSearchParams({grant_type: 'refresh_token', refresh_token: refreshToken, client_id: CLAUDE_OAUTH_CLIENT_ID});
+  const response = await fetch(CLAUDE_TOKEN_URL, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json'},
+    body: form.toString(),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+  if(!response.ok) throw new Error(`Claude token refresh failed (HTTP ${response.status})`);
+  let body;
+  try { body = object(await response.json()); } catch { throw new Error('Claude token refresh was not JSON'); }
+  const accessToken = typeof body?.access_token === 'string' ? body.access_token : '';
+  if(!accessToken) throw new Error('Claude token refresh had no access_token');
+  const expiresIn = Number(body.expires_in);
+  const next = {
+    accessToken,
+    refreshToken: typeof body.refresh_token === 'string' && body.refresh_token ? body.refresh_token : refreshToken,
+    expiresAt: Number.isFinite(expiresIn) && expiresIn > 0 ? Date.now() + expiresIn * 1000 : Date.now() + 8 * 60 * 60 * 1000,
+    refreshTokenExpiresAt: typeof body.refresh_token_expires_in === 'number' && body.refresh_token_expires_in > 0 ? Date.now() + body.refresh_token_expires_in * 1000 : credentials.refreshTokenExpiresAt,
+  };
+  try { writeClaudeCache(next); } catch { /* sync still works with the in-memory token */ }
+  return next;
+}
+
+async function fetchClaudeUsage(accessToken) {
+  const response = await fetch(CLAUDE_USAGE_URL, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'anthropic-beta': 'oauth-2025-04-20',
+      'User-Agent': 'claude-cli/2.1 (external, cli)',
+      Accept: 'application/json',
+    },
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+  return response;
 }
 
 async function collectClaude() {
-  const root = object(await getJson('https://api.anthropic.com/api/oauth/usage', {
-    Authorization: `Bearer ${claudeAccessToken()}`,
-    'anthropic-beta': 'oauth-2025-04-20',
-    'User-Agent': 'claude-cli/2.1 (external, cli)',
-    Accept: 'application/json',
-  }, 'Claude usage')) ?? {};
+  let credentials = claudeCredentials();
+  // Refresh up-front only when the token is already expired/expiring; a 401 below
+  // still triggers a refresh, so clock skew cannot strand the sync.
+  if(credentials.refreshToken && credentials.expiresAt && credentials.expiresAt - CLAUDE_EXPIRY_SKEW_MS <= Date.now()) {
+    credentials = await refreshClaudeToken(credentials);
+  }
+  let response = await fetchClaudeUsage(credentials.accessToken);
+  let attempts = 0;
+  while(response.status === 401 && credentials.refreshToken && attempts < MAX_RETRIES) {
+    attempts += 1;
+    credentials = await refreshClaudeToken(credentials);
+    response = await fetchClaudeUsage(credentials.accessToken);
+  }
+  if(!response.ok) throw new Error(`Claude usage: HTTP ${response.status}`);
+  let root;
+  try { root = object(await response.json()) ?? {}; }
+  catch { throw new Error('Claude usage: response was not JSON'); }
   const fiveHour = object(root.five_hour), sevenDay = object(root.seven_day);
   const window = sevenDay ?? fiveHour;
   const used = window ? Number(window.utilization) : NaN;
@@ -157,8 +274,19 @@ async function collectGrok() {
     Accept: 'application/json',
   }, 'Grok billing')) ?? {};
   const billing = object(body.config) ?? body;
-  const used = Number(billing.creditUsagePercent);
-  if(!Number.isFinite(used)) throw new Error('Grok billing had no creditUsagePercent');
+  // An expired local credential is the common cause of a silent drop: surface it as
+  // an actionable status instead of a bare "no creditUsagePercent".
+  const expires = isoDate(billing.expires_at ?? billing.expiresAt ?? object(billing.token)?.expires_at);
+  if(expires && Date.parse(expires) <= Date.now()) throw new Error('expired — run grok login');
+  const percentUsed = Number(billing.creditUsagePercent);
+  let used = Number.isFinite(percentUsed) ? percentUsed : null;
+  // Newer payloads report on-demand usage as a used/cap pair instead of a percentage.
+  if(used === null) {
+    const onDemandUsed = Number(object(billing.onDemandUsed)?.val);
+    const onDemandCap = Number(object(billing.onDemandCap)?.val);
+    if(Number.isFinite(onDemandUsed) && Number.isFinite(onDemandCap) && onDemandCap > 0) used = (onDemandUsed / onDemandCap) * 100;
+  }
+  if(used === null) throw new Error('no creditUsagePercent or onDemandUsed/onDemandCap');
   const percent = percentLeft(used);
   return {
     provider_id: 'grok',
@@ -170,14 +298,166 @@ async function collectGrok() {
     details_json: JSON.stringify({
       plan: typeof billing.subscriptionTier === 'string' ? billing.subscriptionTier : 'Grok',
       window: 'Weekly limit',
+      ...(expires ? {expires_at: expires} : {}),
     }),
   };
 }
 
+// Antigravity — `agy -p /usage --output-format json`. Auto-update is disabled so a
+// background upgrade can never hang or re-exec the CLI mid-collection. Fail soft.
+// launchd runs with a minimal PATH, so probe the usual install dirs directly rather
+// than trusting `agy` to resolve.
+const isExecutable = (file) => {
+  try { accessSync(file, fsConstants.X_OK); return true; }
+  catch { return false; }
+};
+
+function findAgy() {
+  const home = homedir();
+  const candidates = [
+    ...String(process.env.PATH ?? '').split(pathDelimiter).filter(Boolean).map((dir) => join(dir, 'agy')),
+    '/opt/homebrew/bin/agy',
+    '/usr/local/bin/agy',
+    join(home, '.local/bin/agy'),
+    join(home, '.antigravity/bin/agy'),
+  ];
+  return candidates.find(isExecutable) ?? null;
+}
+
+// `agy` occasionally stalls for >10s on a cold start (observed ETIMEDOUT under
+// concurrent spawn), so allow a longer window and retry at most MAX_RETRIES times.
+function runAgy(agy) {
+  let lastError = null;
+  for(let attempt = 0; attempt <= MAX_RETRIES; attempt += 1) {
+    try {
+      return execFileSync(agy, ['-p', '/usage', '--output-format', 'json'], {
+        encoding: 'utf8',
+        timeout: 25_000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        env: {...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true'},
+      });
+    } catch(error) {
+      lastError = error;
+      // A non-zero exit with output means the CLI answered and refused; only
+      // transient spawn/timeout failures are worth another attempt.
+      const transient = typeof error?.signal === 'string' || error?.code === 'ETIMEDOUT' || error?.code === 'ETXTBSY' || error?.code === 'EAGAIN';
+      if(!transient) break;
+    }
+  }
+  throw new Error(`agy unavailable (${lastError instanceof Error ? lastError.message : 'failed'})`);
+}
+
+async function collectAntigravity() {
+  const agy = findAgy();
+  if(!agy) throw new Error('agy not found in PATH or /opt/homebrew/bin, /usr/local/bin, ~/.local/bin, ~/.antigravity/bin');
+  const raw = runAgy(agy);
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch { throw new Error('agy usage was not JSON'); }
+  const root = object(parsed) ?? {};
+  // Tolerate both a top-level shape and a `usage` wrapper; prefer a remaining %.
+  const usage = object(root.usage) ?? root;
+  const remainingDirect = Number(usage.remaining_percent ?? usage.remainingPercent ?? root.remaining_percent);
+  const usedPercent = Number(usage.used_percent ?? usage.usedPercent ?? usage.percent_used);
+  let percent = Number.isFinite(remainingDirect) ? Math.min(100, Math.max(0, remainingDirect)) : Number.isFinite(usedPercent) ? percentLeft(usedPercent) : null;
+  let resetAt = isoDate(usage.reset_at ?? usage.resets_at ?? root.reset_at);
+  // Live `agy` shape: command.data.groups[].buckets[] with a 0..1 `remaining_fraction`.
+  // Report the tightest bucket so the widget reflects the most-constrained quota.
+  let groups = null;
+  if(percent === null) {
+    const rawGroups = Array.isArray(object(root.command)?.data?.groups) ? root.command.data.groups.map(object).filter(Boolean) : [];
+    const buckets = rawGroups.flatMap((group) => (Array.isArray(group.buckets) ? group.buckets : []).map((bucket) => ({group: group.name, ...(object(bucket) ?? {})})));
+    let worst = null;
+    for(const bucket of buckets) {
+      const fraction = Number(bucket.remaining_fraction ?? bucket.remainingFraction);
+      if(!Number.isFinite(fraction)) continue;
+      const left = Math.min(100, Math.max(0, fraction * 100));
+      if(worst === null || left < worst.percent) worst = {percent: left, reset_at: isoDate(bucket.reset_time ?? bucket.reset_at), group: bucket.group, window: bucket.window};
+    }
+    if(worst) {
+      percent = worst.percent;
+      resetAt = worst.reset_at ?? resetAt;
+      groups = buckets.map((bucket) => ({group: bucket.group ?? null, window: bucket.window ?? null, remaining_percent: Number.isFinite(Number(bucket.remaining_fraction)) ? Math.round(Number(bucket.remaining_fraction) * 1000) / 10 : null}));
+    }
+  }
+  if(percent === null) throw new Error('agy usage had no remaining/used percent');
+  return {
+    provider_id: 'antigravity',
+    display_name: 'Antigravity',
+    status: 'ok',
+    primary_label: leftLabel(percent),
+    remaining_percent: percent,
+    reset_at: resetAt,
+    details_json: JSON.stringify({source: 'agy', ...(groups ? {groups} : {})}),
+  };
+}
+
+// Gemini CLI — ~/.gemini/oauth_creds.json access token, refreshed through
+// oauth2.googleapis.com when only a refresh_token + client_id are present.
+const GEMINI_QUOTA_URL = 'https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota';
+function geminiAccessToken() {
+  const file = expandHome('~/.gemini/oauth_creds.json');
+  if(!existsSync(file)) throw new Error('not signed in (~/.gemini/oauth_creds.json missing)');
+  const creds = object(readJson(file));
+  if(!creds) throw new Error('~/.gemini/oauth_creds.json was not an object');
+  const access = typeof creds.access_token === 'string' ? creds.access_token : '';
+  const expires = Number(creds.expiry_date ?? creds.expires_at);
+  const fresh = access && (!Number.isFinite(expires) || expires > Date.now());
+  if(fresh) return {token: access, creds};
+  return {token: '', creds}; // caller refreshes synchronously
+}
+async function refreshGeminiToken(creds) {
+  const refreshToken = typeof creds.refresh_token === 'string' ? creds.refresh_token : '';
+  const clientId = typeof creds.client_id === 'string' ? creds.client_id : '';
+  const clientSecret = typeof creds.client_secret === 'string' ? creds.client_secret : '';
+  if(!refreshToken || !clientId) throw new Error('Gemini creds need refresh_token + client_id');
+  const form = new URLSearchParams({grant_type: 'refresh_token', refresh_token: refreshToken, client_id: clientId, ...(clientSecret ? {client_secret: clientSecret} : {})});
+  const response = await fetch('https://oauth2.googleapis.com/token', {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: form.toString(), signal: AbortSignal.timeout(TIMEOUT_MS)});
+  if(!response.ok) throw new Error(`Gemini token refresh failed (HTTP ${response.status})`);
+  const body = object(await response.json());
+  const token = typeof body?.access_token === 'string' ? body.access_token : '';
+  if(!token) throw new Error('Gemini token refresh had no access_token');
+  return token;
+}
+async function collectGemini() {
+  const {token, creds} = geminiAccessToken();
+  const accessToken = token || await refreshGeminiToken(creds);
+  // retrieveUserQuota is a POST in the Cloud Code Assist API (empty JSON body).
+  const response = await fetch(GEMINI_QUOTA_URL, {method: 'POST', headers: {Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json', Accept: 'application/json'}, body: '{}', signal: AbortSignal.timeout(TIMEOUT_MS)});
+  if(!response.ok) throw new Error(`Gemini quota: HTTP ${response.status}`);
+  const body = object(await response.json()) ?? {};
+  // Quota buckets list {remaining, limit} per model tier; use the tightest bucket.
+  const buckets = Array.isArray(body.buckets) ? body.buckets.map(object).filter(Boolean) : [];
+  let worst = null;
+  for(const bucket of buckets) {
+    const limit = Number(bucket.limit), remaining = Number(bucket.remaining);
+    if(!Number.isFinite(limit) || !Number.isFinite(remaining) || limit <= 0) continue;
+    const percent = Math.min(100, Math.max(0, (remaining / limit) * 100));
+    if(worst === null || percent < worst.percent) worst = {percent, reset_at: isoDate(bucket.resetTime ?? bucket.reset_at)};
+  }
+  if(worst === null) {
+    const remainingDirect = Number(body.remaining_percent ?? body.remainingPercent);
+    if(Number.isFinite(remainingDirect)) worst = {percent: Math.min(100, Math.max(0, remainingDirect)), reset_at: isoDate(body.reset_at)};
+  }
+  if(worst === null) throw new Error('Gemini quota had no usable bucket');
+  return {
+    provider_id: 'gemini',
+    display_name: 'Gemini',
+    status: 'ok',
+    primary_label: leftLabel(worst.percent),
+    remaining_percent: worst.percent,
+    reset_at: worst.reset_at,
+    details_json: JSON.stringify({source: 'gemini-cli', buckets: buckets.length}),
+  };
+}
+
+// `optional` collectors (Antigravity, Gemini) fail soft to a clear status line when
+// the local CLI/credential is absent, so a laptop without them still syncs the rest.
 const COLLECTORS = [
   ['codex', collectCodex],
   ['claude', collectClaude],
   ['grok', collectGrok],
+  ['antigravity', collectAntigravity],
+  ['gemini', collectGemini],
 ];
 
 async function main() {
@@ -197,7 +477,9 @@ async function main() {
     });
     if(!response.ok) throw new Error(`POST /api/sync failed (HTTP ${response.status})`);
   }
-  const summary = results.map((r) => r.snapshot ? `${r.id} (ok)` : `${r.id} (error: ${String(r.error).slice(0, 120)})`).join(', ');
+  // One clear clause per provider; a dropped provider names its reason (e.g.
+  // `grok (expired — run grok login)`) instead of vanishing from the summary.
+  const summary = results.map((r) => r.snapshot ? `${r.id} (ok)` : `${r.id} (${String(r.error).slice(0, 120)})`).join(', ');
   console.log(`Synced ${snapshots.length} provider${snapshots.length === 1 ? '' : 's'}: ${summary}`);
 }
 

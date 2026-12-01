@@ -44,6 +44,10 @@ export interface VaultEntry {
   decrypt_error?: boolean;
   monthlyBudgetUSD?: number;
   resetDayOfMonth?: number;
+  /** Exa management key id, paired with its service key. */
+  apiKeyId?: string;
+  /** Higgsfield configured credit balance when no live figure exists. */
+  creditBalance?: number;
   url?: string;
   authHeader?: string;
   authPrefix?: string;
@@ -57,6 +61,8 @@ export interface VaultConfig {
   adminApiKey?: string;
   monthlyBudgetUSD?: number;
   resetDayOfMonth?: number;
+  apiKeyId?: string;
+  creditBalance?: number;
   url?: string;
   authHeader?: string;
   authPrefix?: string;

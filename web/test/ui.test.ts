@@ -11,8 +11,19 @@ import {
   providerName,
   updatedAgo,
 } from '../app/src/lib/format';
-import { brandFor, providerDisplayName, providerKey, providerMark } from '../app/src/lib/providers';
 import {
+  accountIdSlug,
+  accountSlug,
+  baseProviderId,
+  brandFor,
+  providerDisplayName,
+  providerKey,
+  providerMark,
+  type ProviderKey,
+} from '../app/src/lib/providers';
+import {
+  accountTag,
+  baseCardName,
   cardError,
   credentialActionLabel,
   detailRows,
@@ -29,8 +40,11 @@ import {
   API_TEMPLATES,
   PLAN_TEMPLATES,
   TEMPLATES,
+  accountEntryId,
+  accountLabel,
   addAccountAction,
   connectMacFor,
+  filterTemplates,
   grokTokenFor,
   oauthFor,
   parseTemplateForm,
@@ -42,10 +56,15 @@ import {
   renderOAuth,
   renderTemplateForm,
   renderTemplateGrid,
+  renderTemplateList,
   renderTemplatesScreen,
   signInLabel,
+  templateAllowsMacSync,
   templateById,
+  templateForProvider,
   templateFormFor,
+  templateFormSheetTitle,
+  templateMatches,
   templateRoute,
   type TemplateId,
 } from '../app/src/ui/components/templates';
@@ -191,7 +210,60 @@ describe('provider branding', () => {
     expect(brandFor('grok').accent).toBe('#F59E0B');
     expect(brandFor('cursor').accent).toBe('#0EA5E9');
     expect(brandFor('gemini').accent).toBe('#4285F4');
+    expect(brandFor('antigravity').accent).toBe('#7C3AED');
+    expect(brandFor('tavily').accent).toBe('#0EA5E9');
+    expect(brandFor('exa').accent).toBe('#1D4ED8');
+    expect(brandFor('apify').accent).toBe('#00B37E');
+    expect(brandFor('scrapecreators').accent).toBe('#F97316');
+    expect(brandFor('serper').accent).toBe('#16A34A');
+    expect(brandFor('brightdata').accent).toBe('#2563EB');
+    expect(brandFor('typesafe').accent).toBe('#14B8A6');
+    expect(brandFor('higgsfield').accent).toBe('#E11D48');
     expect(brandFor('custom').accent).toBe('#255429');
+  });
+
+  it('resolves a multi-account id to its base provider logo, accent and name', () => {
+    expect(baseProviderId('openai:work')).toBe('openai');
+    expect(baseProviderId('refuseless:client')).toBe('refuseless');
+    expect(baseProviderId('codex:2')).toBe('codex');
+    expect(baseProviderId('openai')).toBe('openai');
+    expect(accountSlug('openai:work')).toBe('work');
+    expect(accountSlug('openai')).toBeNull();
+
+    for (const id of ['openai:work', 'openai:personal', 'openai:2']) {
+      expect(providerKey(id)).toBe('openai');
+      expect(brandFor(id)).toEqual(brandFor('openai'));
+      expect(str(providerMark(providerKey(id), 20))).toBe(str(providerMark('openai', 20)));
+    }
+    expect(brandFor('claudeplatform:team').name).toBe('Anthropic');
+    expect(brandFor('claudeplatform:team').accent).toBe('#D97757');
+
+    /* A slug never leaks into a custom provider's pretty name. */
+    expect(brandFor('mything:work').name).toBe('Mything');
+  });
+
+  it('slugs an account name into a stable id suffix', () => {
+    expect(accountIdSlug('Work')).toBe('work');
+    expect(accountIdSlug('  Client A  ')).toBe('client-a');
+    expect(accountIdSlug('Personal / Main')).toBe('personal-main');
+    expect(accountIdSlug('')).toBe('');
+  });
+
+  it('generates unique account ids without overwriting the default', () => {
+    /* First unnamed account keeps the bare id. */
+    expect(accountEntryId('openai', '')).toBe('openai');
+    expect(accountEntryId('openai', 'Work')).toBe('openai:work');
+    expect(accountEntryId('openai', 'personal')).toBe('openai:personal');
+
+    /* A second account with a blank name falls to `:2`, then `:3`. */
+    expect(accountEntryId('openai', '', ['openai'])).toBe('openai:2');
+    expect(accountEntryId('openai', '', ['openai', 'openai:2'])).toBe('openai:3');
+
+    /* A repeated name never collides. */
+    expect(accountEntryId('openai', 'Work', ['openai', 'openai:work'])).toBe('openai:work-2');
+
+    /* The base id is stripped of any stray suffix before rebuilding. */
+    expect(accountEntryId('openai:old', 'Work')).toBe('openai:work');
   });
 
   it('names the claudeplatform API surface Anthropic, keeping its provider key', () => {
@@ -259,6 +331,15 @@ describe('provider branding', () => {
       'cursor',
       'grok',
       'gemini',
+      'antigravity',
+      'tavily',
+      'exa',
+      'apify',
+      'scrapecreators',
+      'serper',
+      'brightdata',
+      'typesafe',
+      'higgsfield',
       'custom',
     ] as const) {
       const out = str(providerMark(key, 20));
@@ -365,10 +446,16 @@ describe('provider card', () => {
     expect(out).toContain('<svg class="mark"');
   });
 
-  it('shows a status dot for live and error states', () => {
-    expect(str(renderProviderCard(snapshot(), 0, false))).toContain('data-status="ok"');
+  it('marks only an unhealthy card with a written status tag', () => {
+    const ok = str(renderProviderCard(snapshot(), 0, false));
+    expect(ok).toContain('data-status="ok"');
+    expect(ok).not.toContain('class="status-tag"');
     const err = str(renderProviderCard(snapshot({ status: 'error' }), 0, false));
-    expect(err).toContain('class="status-dot" data-status="error"');
+    expect(err).toContain('class="status-tag" data-status="error"');
+    expect(err).toContain('>Error<');
+    const stale = str(renderProviderCard(snapshot({ status: 'stale' }), 0, false));
+    expect(stale).toContain('class="status-tag" data-status="stale"');
+    expect(stale).toContain('>Stale<');
   });
 
   it('reads connecting-provider errors straight off the card, before any tap', () => {
@@ -504,6 +591,29 @@ describe('provider card', () => {
     expect(out).toContain('&lt;img');
   });
 
+  it('shows a clean account tag and the base provider name on a multi-account card', () => {
+    /* `openai:work` with an "OpenAI API · Work" label reads base name + tag. */
+    const labeled = snapshot({ provider_id: 'openai:work', display_name: 'OpenAI API · Work' });
+    expect(baseCardName(labeled)).toBe('OpenAI API');
+    expect(accountTag(labeled)).toBe('Work');
+    const out = str(renderProviderCard(labeled, 0, false));
+    expect(out).toContain('class="account-tag">Work<');
+    expect(out).toContain('class="provider-name">OpenAI API<');
+    /* The account card still inherits the base brand accent and mark. */
+    expect(out).toContain('style="--accent:#10A37F"');
+    expect(out).toContain('data-brand="openai"');
+    expect(out).toContain('data-provider="openai:work"');
+
+    /* A bare `codex:2` slug with no ` · ` label still gets a readable tag. */
+    const slugOnly = snapshot({ provider_id: 'codex:2', display_name: '' });
+    expect(accountTag(slugOnly)).toBe('2');
+    expect(str(renderProviderCard(slugOnly, 0, false))).toContain('class="account-tag">2<');
+
+    /* An ordinary single-account card carries no tag at all. */
+    expect(accountTag(snapshot())).toBeNull();
+    expect(str(renderProviderCard(snapshot(), 0, false))).not.toContain('account-tag');
+  });
+
   it('flattens details_json into readable rows', () => {
     expect(detailRows('{"spent":30.5,"keySpent":20,"ok":true,"none":null}')).toEqual([
       { key: 'Spent', value: '30.50' },
@@ -534,7 +644,19 @@ describe('summary and gate', () => {
     const out = str(renderSummary(summary));
     expect(out).toContain('$1,234.50');
     expect(out).toContain('Remaining');
+    expect(out).toContain('2 active');
     expect(out).not.toContain('provider');
+  });
+
+  it('pairs the total with an active count and a written sync state', () => {
+    const out = str(renderSummary({ ...summary, last_cloud_refresh_at: '2025-11-29T11:58:00.000Z' }));
+    expect(out).toContain('class="summary-meta" data-sync="live"');
+    expect(out).toContain('2 active');
+    /* No bare dot: the state is text, and only the offline case tints. */
+    expect(out).not.toContain('summary-sync');
+    const offline = str(renderSummary(summary, { offline: true }));
+    expect(offline).toContain('data-sync="offline"');
+    expect(offline).toContain('Offline');
   });
 
   it('renders the UsageBox gate with one Continue button', () => {
@@ -568,40 +690,41 @@ describe('summary and gate', () => {
 });
 
 describe('provider templates', () => {
-  const PLAN_IDS = ['codex', 'claude', 'grok'];
-  const API_IDS = [
+  const PLAN_IDS: TemplateId[] = ['codex', 'claude', 'grok', 'antigravity', 'gemini'];
+  const API_IDS: TemplateId[] = [
     'openai',
     'claudeplatform',
     'refuseless',
     'openrouter',
     'deepseek',
+    'tavily',
+    'exa',
+    'apify',
+    'scrapecreators',
+    'serper',
+    'brightdata',
+    'typesafe',
+    'higgsfield',
     'commandcode',
     'opencode',
     'opendesign',
     'custom',
   ];
 
-  it('ships all twelve templates split into plans and APIs', () => {
+  it('ships all 22 templates split into plans and APIs', () => {
     const ids = TEMPLATES.map((template) => template.id);
-    expect(ids).toEqual([
-      'codex',
-      'claude',
-      'grok',
-      'openai',
-      'claudeplatform',
-      'refuseless',
-      'openrouter',
-      'deepseek',
-      'commandcode',
-      'opencode',
-      'opendesign',
-      'custom',
-    ]);
+    expect(ids).toEqual([...PLAN_IDS, ...API_IDS]);
+    expect(TEMPLATES).toHaveLength(22);
     expect(PLAN_TEMPLATES.map((template) => template.id)).toEqual(PLAN_IDS);
     expect(API_TEMPLATES.map((template) => template.id)).toEqual(API_IDS);
-    for (const id of PLAN_IDS) expect(templateById(id)).toMatchObject({ kind: 'mac_plan', group: 'plan' });
+    /* Four Mac-sync plans; Gemini, a plan row, saves through the key path. */
+    for (const id of ['codex', 'claude', 'grok', 'antigravity'] as const) {
+      expect(templateById(id)).toMatchObject({ kind: 'mac_plan', group: 'plan' });
+    }
+    expect(templateById('gemini')).toMatchObject({ kind: 'gemini_key', group: 'plan' });
     expect(templateById('openai')).toMatchObject({ kind: 'openai_budget', providerId: 'openai' });
     expect(templateById('claudeplatform')).toMatchObject({ kind: 'api_key', providerId: 'claudeplatform' });
+    expect(templateById('exa')).toMatchObject({ kind: 'api_key', providerId: 'exa' });
     expect(templateById('custom')).toMatchObject({ kind: 'custom_endpoint' });
   });
 
@@ -611,18 +734,29 @@ describe('provider templates', () => {
       expect(mark).toContain('<svg class="mark"');
       expect(mark).toContain(template.key === 'claudeplatform' ? 'fill="#FFFFFF"' : 'currentColor');
     }
+    /* Each template draws its own path geometry, not a shared placeholder. */
     const marks = new Set(TEMPLATES.map((template) => str(providerMark(template.key, 22))));
     expect(marks.size).toBe(TEMPLATES.length);
 
-    const expected: Record<string, string> = {
+    const expected: Record<TemplateId, string> = {
       codex: '#10A37F',
       claude: '#D97757',
       grok: '#F59E0B',
+      antigravity: '#7C3AED',
+      gemini: '#4285F4',
       openai: '#10A37F',
       claudeplatform: '#D97757',
       refuseless: '#DC2626',
       openrouter: '#6366F1',
       deepseek: '#4D6BFE',
+      tavily: '#0EA5E9',
+      exa: '#1D4ED8',
+      apify: '#00B37E',
+      scrapecreators: '#F97316',
+      serper: '#16A34A',
+      brightdata: '#2563EB',
+      typesafe: '#14B8A6',
+      higgsfield: '#E11D48',
       commandcode: '#0EA5E9',
       opencode: '#8B5CF6',
       opendesign: '#EC4899',
@@ -635,7 +769,7 @@ describe('provider templates', () => {
     const out = str(renderEmptyDashboard());
     expect(out).toContain('class="thumb-deck"');
     expect(out).toContain('data-action="pick-template"');
-    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(12);
+    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(22);
     expect(out).toContain('Plans');
     expect(out).toContain('APIs');
     expect(out).not.toContain('Tap Add');
@@ -643,30 +777,37 @@ describe('provider templates', () => {
 
   it('renders the template grid with real logos and accent tints', () => {
     const out = str(renderTemplateGrid());
-    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(12);
+    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(22);
     expect(out).toContain('data-group="plan"');
     expect(out).toContain('data-group="api"');
     expect(out).toContain('ChatGPT Plan');
     expect(out).toContain('OpenAI API');
     expect(out).toContain('Anthropic');
+    expect(out).toContain('Antigravity');
     expect(out).toContain('Command Code');
     expect(out).toContain('OpenCode');
     expect(out).toContain('Open Design');
+    expect(out).toContain('Tavily');
+    expect(out).toContain('JEV (TypeSafe)');
     expect(out).toContain('style="--accent:#DC2626"');
     expect(out).toContain('style="--accent:#EC4899"');
+    expect(out).toContain('style="--accent:#7C3AED"');
     expect(out).toContain('<svg class="mark"');
   });
 
-  it('renders the + sheet as a list with Cancel, rows and chevrons', () => {
+  it('renders the + sheet as a filterable list with Cancel, rows and chevrons', () => {
     const out = str(renderTemplatesScreen());
     expect(out).toContain('data-sheet');
     expect(out).toContain('class="sheet-backdrop" data-action="close-sheet"');
     expect(out).toContain('data-action="close-sheet">Cancel<');
     expect(out).toContain('id="sheet-title">Add account<');
-    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(12);
-    expect((out.match(/class="sheet-row-chevron"/g) ?? []).length).toBe(12);
+    expect(out).toContain('data-filter="templates"');
+    expect(out).toContain('placeholder="Filter providers..."');
+    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(22);
+    expect((out.match(/class="sheet-row-chevron"/g) ?? []).length).toBe(22);
     expect(out).toContain('class="sheet-row-hint">Sign in<');
     expect(out).toContain('class="sheet-row-hint">Token<');
+    expect(out).toContain('class="sheet-row-hint">Mac<');
     expect(out).toContain('class="sheet-row-hint">API key<');
     expect(out).toContain('class="sheet-row-hint">Cookie<');
     expect(out).toContain('ChatGPT Plan');
@@ -674,11 +815,48 @@ describe('provider templates', () => {
     expect(out).not.toContain('Generate Mac Code');
   });
 
-  it('routes plans to mobile sign-in and Grok to a token field', () => {
+  it('narrows the Add account list on a keystroke without dropping the input', () => {
+    /* The typed filter matches titles, ids and aliases. */
+    expect(filterTemplates('tav').map((t) => t.id)).toEqual(['tavily']);
+    expect(filterTemplates('gem').map((t) => t.id)).toEqual(['gemini']);
+    expect(filterTemplates('type').map((t) => t.id)).toEqual(['typesafe']);
+    /* "search" is an alias shared by the search APIs. */
+    expect(filterTemplates('search').map((t) => t.id)).toEqual(['tavily', 'exa', 'serper']);
+    /* Case and spacing are ignored; an empty query keeps everything. */
+    expect(filterTemplates('  ANTHROPIC ').map((t) => t.id)).toEqual(['claude', 'claudeplatform']);
+    expect(filterTemplates('')).toHaveLength(22);
+    expect(filterTemplates('zzz')).toHaveLength(0);
+    expect(templateMatches(templateById('openai')!, 'chatgpt')).toBe(true);
+
+    /* The full sheet keeps its search input while only rows are re-rendered. */
+    const narrowed = str(renderTemplateList('tav'));
+    expect(narrowed).toContain('data-id="tavily"');
+    expect(narrowed).not.toContain('data-id="openai"');
+    expect(narrowed).not.toContain('data-filter="templates"');
+    const none = str(renderTemplateList('zzz'));
+    expect(none).toContain('No providers match');
+    expect(none).not.toContain('data-action="pick-template"');
+  });
+
+  it('routes plans to mobile sign-in, Antigravity to Mac, Grok to a token', () => {
     expect(templateRoute('codex')).toEqual({ view: 'oauth', templateId: 'codex' });
     expect(templateRoute('claude')).toEqual({ view: 'oauth', templateId: 'claude' });
     expect(templateRoute('grok')).toEqual({ view: 'grok-token', templateId: 'grok' });
+    expect(templateRoute('antigravity')).toEqual({ view: 'connect-mac', templateId: 'antigravity' });
+    expect(templateRoute('gemini').view).toBe('template-form');
     expect(templateRoute('deepseek').view).toBe('template-form');
+    expect(templateAllowsMacSync(templateById('gemini')!)).toBe(true);
+    expect(templateAllowsMacSync(templateById('opendesign')!)).toBe(true);
+    expect(templateAllowsMacSync(templateById('tavily')!)).toBe(false);
+    expect(addAccountAction(templateById('antigravity')!)).toBe('Mac');
+  });
+
+  it('builds account labels and sheet titles with the account tag', () => {
+    expect(accountLabel('OpenAI API', '')).toBe('OpenAI API');
+    expect(accountLabel('OpenAI API', '  Work ')).toBe('OpenAI API · Work');
+    const form = { ...templateFormFor('openai'), accountName: 'Work' };
+    expect(templateFormSheetTitle(form)).toBe('OpenAI API · Work');
+    expect(templateFormSheetTitle(templateFormFor('openai'))).toBe('OpenAI API');
   });
 
   it('opens ChatGPT Plan as direct sign-in, not a Mac code', () => {
@@ -751,11 +929,13 @@ describe('provider templates', () => {
     expect(out).toContain('sk-proj-');
   });
 
-  it('gives Grok Plan one token field and the Mac fallback', () => {
+  it('gives Grok Plan a token field, an account name, and the Mac fallback', () => {
     const out = str(renderGrokToken(grokTokenFor('grok')));
     expect(out).toContain('data-form="grok"');
     expect(out).toContain('name="token"');
-    expect((out.match(/<input/g) ?? []).length).toBe(1);
+    expect(out).toContain('name="accountName"');
+    /* The token field plus the shared, optional account-name field. */
+    expect((out.match(/<input/g) ?? []).length).toBe(2);
     expect(out).toContain('data-action="open-mac-sync">Or sync from Mac<');
   });
 
@@ -767,21 +947,124 @@ describe('provider templates', () => {
     expect(out).toContain('data-action="copy-endpoint"');
   });
 
+  it('opens Antigravity as the Mac sync sheet and Gemini as a key form with Mac fallback', () => {
+    const antigravity = reduceState(initialAppState('dark', false), {
+      type: 'PICK_TEMPLATE',
+      id: 'antigravity',
+      workerUrl: 'https://box.example.com/api',
+    });
+    expect(antigravity.screen.kind).toBe('connect-mac');
+
+    const gemini = reduceState(initialAppState('dark', false), {
+      type: 'PICK_TEMPLATE',
+      id: 'gemini',
+      workerUrl: 'https://box.example.com/api',
+    });
+    expect(gemini.screen.kind).toBe('template-form');
+    const sheet = str(renderTemplateForm(templateFormFor('gemini')));
+    expect(sheet).toContain('API Key');
+    expect(sheet).toContain('data-action="open-mac-sync">Or sync from Mac<');
+  });
+
   it('shows the code and copy control once a Mac code exists', () => {
     const out = str(renderConnectMac({ ...connectMacFor('claude', 'https://box.example.com/api'), token: 'tok_mac' }));
     expect(out).toContain('tok_mac');
     expect(out).toContain('data-action="copy-mac-code"');
   });
 
-  it('routes an API tap to a one-field key form', () => {
-    for (const id of API_IDS as TemplateId[]) {
+  it('routes an API tap to a key form carrying the account-name field', () => {
+    for (const id of API_IDS) {
       expect(templateRoute(id).view).toBe('template-form');
     }
-    for (const id of ['refuseless', 'openrouter', 'deepseek', 'commandcode', 'opencode'] as const) {
+    for (const id of [
+      'refuseless',
+      'openrouter',
+      'deepseek',
+      'tavily',
+      'apify',
+      'scrapecreators',
+      'serper',
+      'brightdata',
+      'typesafe',
+      'commandcode',
+      'opencode',
+    ] as const) {
       const out = str(renderTemplateForm(templateFormFor(id)));
-      expect((out.match(/<input/g) ?? []).length).toBe(1);
-      expect(out).toContain('API Key');
+      /* One key field plus the shared, optional account-name field. */
+      expect((out.match(/<input/g) ?? []).length).toBe(2);
+      expect(out).toContain('name="accountName"');
+      expect(out).toContain('placeholder="Personal, Work..."');
+      expect(out).toContain('name="secret"');
     }
+    /* Exa adds a mandatory management Key ID beside its service key. */
+    const exa = str(renderTemplateForm(templateFormFor('exa')));
+    expect((exa.match(/<input/g) ?? []).length).toBe(5);
+    expect(exa).toContain('name="apiKeyId"');
+  });
+
+  it('labels the Exa key field as a x-api-key service key and takes an ID plus budget', () => {
+    const out = str(renderTemplateForm(templateFormFor('exa')));
+    expect(out).toContain('Service Key (x-api-key)');
+    expect(out).toContain('name="apiKeyId"');
+    expect(out).toContain('API Key ID');
+    expect(out).toContain('Monthly budget (USD)');
+    expect(out).toContain('Reset day (1-31)');
+    const form = parseTemplateForm({
+      ...templateFormFor('exa'),
+      secret: 'sk-x',
+      apiKeyId: 'key-123',
+      budget: '200',
+      resetDay: '5',
+    });
+    expect(form.ok).toBe(true);
+    if (form.ok) {
+      expect(form.body).toMatchObject({ provider_id: 'exa', kind: 'api_key' });
+      expect(form.body.config).toEqual({ secret: 'sk-x', apiKeyId: 'key-123', monthlyBudgetUSD: 200, resetDayOfMonth: 5 });
+    }
+    const noBudget = parseTemplateForm({ ...templateFormFor('exa'), secret: 'sk-x', apiKeyId: 'key-123', budget: '', resetDay: '' });
+    if (noBudget.ok) expect(noBudget.body.config).toEqual({ secret: 'sk-x', apiKeyId: 'key-123' });
+    /* The key id is mandatory: the usage endpoint needs it. */
+    const missingId = parseTemplateForm({ ...templateFormFor('exa'), secret: 'sk-x' });
+    expect(missingId.ok).toBe(false);
+    if (!missingId.ok) expect(missingId.field).toBe('apiKeyId');
+  });
+
+  it('gives TypeSafe a cookie field and Higgsfield a key plus credit balance', () => {
+    const typesafe = str(renderTemplateForm(templateFormFor('typesafe')));
+    expect(typesafe).toContain('Session Cookie');
+    expect(typesafe).toContain('console.typesafe.ai');
+
+    const higgs = str(renderTemplateForm(templateFormFor('higgsfield')));
+    expect(higgs).toContain('Credit balance (USD)');
+    const withBalance = parseTemplateForm({ ...templateFormFor('higgsfield'), secret: 'hf-1', creditBalance: '40' });
+    if (withBalance.ok) expect(withBalance.body.config).toEqual({ secret: 'hf-1', creditBalance: 40 });
+    const plain = parseTemplateForm({ ...templateFormFor('higgsfield'), secret: 'hf-1' });
+    if (plain.ok) expect(plain.body.config).toEqual({ secret: 'hf-1' });
+    const badBalance = parseTemplateForm({ ...templateFormFor('higgsfield'), secret: 'hf-1', creditBalance: '-1' });
+    expect(badBalance.ok).toBe(false);
+  });
+
+  it('saves a Gemini key with an optional display-only budget', () => {
+    const withBudget = parseTemplateForm({ ...templateFormFor('gemini'), secret: 'AIza-1', budget: '50', resetDay: '3' });
+    expect(withBudget.ok).toBe(true);
+    if (withBudget.ok) expect(withBudget.body.config).toEqual({ secret: 'AIza-1', monthlyBudgetUSD: 50, resetDayOfMonth: 3 });
+    const noBudget = parseTemplateForm({ ...templateFormFor('gemini'), secret: 'AIza-1', budget: '', resetDay: '' });
+    if (noBudget.ok) expect(noBudget.body.config).toEqual({ secret: 'AIza-1' });
+  });
+
+  it('resolves a new-account label into the payload', () => {
+    const work = parseTemplateForm({ ...templateFormFor('tavily'), secret: 'tvly-1', accountName: 'Work' });
+    expect(work.ok).toBe(true);
+    if (work.ok) expect(work.body.label).toBe('Tavily · Work');
+    const plain = parseTemplateForm({ ...templateFormFor('tavily'), secret: 'tvly-1' });
+    if (plain.ok) expect(plain.body.label).toBe('Tavily');
+  });
+
+  it('maps a multi-account provider id back to its base template', () => {
+    expect(templateForProvider('openai:work')?.id).toBe('openai');
+    expect(templateForProvider('codex:2')?.id).toBe('codex');
+    expect(templateForProvider('exa:client')?.id).toBe('exa');
+    expect(templateForProvider('nope:1')).toBeNull();
   });
 
   it('asks Anthropic for an admin key or sessionKey plus an optional budget', () => {
@@ -836,7 +1119,8 @@ describe('provider templates', () => {
     const out = str(renderTemplateForm(templateFormFor('opendesign')));
     expect(out).toContain('Session cookie');
     expect(out).not.toContain('API Key');
-    expect((out.match(/<input/g) ?? []).length).toBe(1);
+    /* The cookie field plus the shared, optional account-name field. */
+    expect((out.match(/<input/g) ?? []).length).toBe(2);
     expect(out).toContain('name="secret"');
     expect(addAccountAction(templateById('opendesign')!)).toBe('Cookie');
 
@@ -930,6 +1214,15 @@ describe('settings drawer', () => {
     expect(out).toContain('aria-label="Edit OpenAI Credits"');
     expect(out).toContain('data-action="delete-entry"');
     expect(out).toContain('aria-label="Remove OpenAI Credits"');
+  });
+
+  it('offers Add another account from the Connected Providers section', () => {
+    const withEntries = str(renderSettings({ ...defaultSettingsState(), entries: [entry] }));
+    expect(withEntries).toContain('Add another account');
+    expect(withEntries).toMatch(/data-action="add-entry"[\s\S]*Add another account/);
+    /* The action is present even in the empty state, so a second account is one tap. */
+    const empty = str(renderSettings(defaultSettingsState()));
+    expect(empty).toContain('Add another account');
   });
 
   it('shows the Re-enter key alert on decrypt errors', () => {
@@ -1076,6 +1369,21 @@ describe('single-request boot', () => {
   it('saves templates with refresh=1 and returns to the dashboard', () => {
     expect(main).toContain('api.vault.save(id, parsed.body, true)');
     expect(main).toContain("type: 'CLOSE_FLOW'");
+  });
+
+  it('filters the Add account list live without re-rendering the input', () => {
+    /* The filter repaints only the list body, so the focused input survives. */
+    expect(main).toContain("document.querySelector<HTMLElement>('[data-template-list]')");
+    expect(main).toContain('renderTemplateList(query)');
+    expect(main).toContain("target.dataset.filter !== 'templates'");
+    expect(main).toContain("document.addEventListener('input'");
+    expect(main).not.toContain('innerHTML = renderTemplatesScreen');
+  });
+
+  it('derives a new account id and keeps an edited entry id', () => {
+    expect(main).toMatch(/screen\.editing\s*\?\s*screen\.editing\.id\s*:/);
+    expect(main).toContain('accountEntryId(parsed.body.provider_id, working.accountName, existingEntryIds())');
+    expect(main).toContain('templateFormSheetTitle(screen.form)');
   });
 });
 
@@ -1286,7 +1594,8 @@ describe('app shell state machine (SM-A)', () => {
 
   it('renders the Add account sheet over a dismissible backdrop from +', () => {
     const out = str(renderTemplatesScreen());
-    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(12);
+    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(22);
+    expect(out).toContain('placeholder="Filter providers..."');
     expect(out).toContain('data-action="close-sheet">Cancel<');
     expect(out).toContain('class="sheet-backdrop" data-action="close-sheet"');
     expect(out).toContain('Add account');
@@ -1393,6 +1702,38 @@ describe('iOS horizontal clipping', () => {
     const text = rule('.card-error-text');
     expect(text).not.toContain('white-space: nowrap');
     expect(text).toContain('overflow-wrap: anywhere');
+  });
+
+  it('keeps the summary band, account tag and filter row inside 375px', () => {
+    const blockFor = (selector: string): string => {
+      for (const match of css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        if (match[1].split(',').map((s) => s.trim()).includes(selector)) return `{${match[2]}}`;
+      }
+      throw new Error(`no rule for ${selector}`);
+    };
+    /* Each new flex/grid row can shrink; none forces the card wider. */
+    for (const selector of ['.summary', '.summary-head', '.summary-value', '.summary-meta', '.provider-title', '.account-tag', '.field', '.input']) {
+      const row = blockFor(selector);
+      expect(row, selector).toContain('min-width: 0');
+    }
+    /* The summary value scales with the viewport, never a fixed 3rem that clips. */
+    expect(blockFor('.summary-value')).toContain('clamp(');
+    /* The account tag truncates rather than pushing the status dot off-screen. */
+    expect(blockFor('.account-tag')).toContain('text-overflow: ellipsis');
+    expect(blockFor('.account-tag')).toContain('max-width: 7rem');
+    /* The filter input is a full-width control that cannot overflow the sheet. */
+    expect(blockFor('.input')).toContain('width: 100%');
+  });
+
+  it('guards the account-name field and its tap target', () => {
+    const field = rule('.field');
+    expect(field).toContain('min-width: 0');
+    const input = rule('.input');
+    expect(input).toContain('min-height: var(--tap)');
+    expect(input).toContain('width: 100%');
+    /* Settings' Add another account is a 48px row, not an inline link. */
+    const action = rule('.section-action');
+    expect(action).toContain('min-height: var(--tap)');
   });
 
   it('lets every card row shrink instead of pushing the card right', () => {
@@ -1638,20 +1979,7 @@ describe('Add account sheet taps (parsed DOM + routing)', () => {
     const ids = root
       .findAll((element) => element.attrs.get('data-action') === 'pick-template')
       .map((element) => element.dataset.id);
-    expect(ids).toEqual([
-      'codex',
-      'claude',
-      'grok',
-      'openai',
-      'claudeplatform',
-      'refuseless',
-      'openrouter',
-      'deepseek',
-      'commandcode',
-      'opencode',
-      'opendesign',
-      'custom',
-    ]);
+    expect(ids).toEqual(TEMPLATES.map((template) => template.id));
     for (const id of ids) expect(templateById(id!)).not.toBeNull();
   });
 
@@ -1681,7 +2009,7 @@ describe('Add account sheet taps (parsed DOM + routing)', () => {
     const app = root.findAll((element) => element.classes.has('app'))[0]!;
     expect(app.attrs.has('inert')).toBe(true);
     expect(rowFor(root, 'claude').blocked()).toBe(false);
-    expect(root.findAll((element) => element.classes.has('sheet-row'))).toHaveLength(12);
+    expect(root.findAll((element) => element.classes.has('sheet-row'))).toHaveLength(22);
 
     /* Nested inside the shell instead, every row tap would be dead on iOS. */
     const trapped = parseDom(
@@ -1699,7 +2027,17 @@ describe('Add account sheet taps (parsed DOM + routing)', () => {
       expect(events).toEqual([{ type: 'PICK_TEMPLATE', id: template.id, workerUrl: 'https://box.example.com/api' }]);
 
       const after = reduceState(before, events[0]!);
-      const expected = template.group === 'plan' ? (template.id === 'grok' ? 'grok-token' : 'oauth') : 'template-form';
+      /* Antigravity is Mac-only; Gemini, a plan, opens a key form. */
+      const expected =
+        template.id === 'antigravity'
+          ? 'connect-mac'
+          : template.id === 'gemini'
+            ? 'template-form'
+            : template.group === 'plan'
+              ? template.id === 'grok'
+                ? 'grok-token'
+                : 'oauth'
+              : 'template-form';
       expect(after.screen.kind).toBe(expected);
       if (after.screen.kind !== 'templates') {
         expect(after.screen).toMatchObject({ kind: expected, template: { id: template.id } });
@@ -1748,10 +2086,11 @@ describe('Add account sheet taps (parsed DOM + routing)', () => {
     const sheet = str(renderSheetFrame({ title: screen.template.title }, renderGrokToken(screen.form)));
     expect(sheet).toContain('data-form="grok"');
     expect(sheet).toContain('name="token"');
-    expect((sheet.match(/<input/g) ?? []).length).toBe(1);
+    expect(sheet).toContain('name="accountName"');
+    expect((sheet.match(/<input/g) ?? []).length).toBe(2);
   });
 
-  it('opens a one-field API key form for every API row', () => {
+  it('opens a key form with the account-name field for every API row', () => {
     for (const template of API_TEMPLATES) {
       const root = sheetDom();
       const events: AppEvent[] = [];
@@ -1761,8 +2100,9 @@ describe('Add account sheet taps (parsed DOM + routing)', () => {
       const sheet = str(renderSheetFrame({ title: screen.template.title }, renderTemplateForm(screen.form)));
       expect(sheet).toContain('data-form="template"');
       expect(sheet).toContain('name="secret"');
+      expect(sheet).toContain('name="accountName"');
       /* Every form names what its secret field wants, in plain words. */
-      expect(sheet).toMatch(/API Key|Admin [Kk]ey|Session cookie/);
+      expect(sheet).toMatch(/API Key|Admin [Kk]ey|Service Key|Session [Cc]ookie/);
     }
   });
 

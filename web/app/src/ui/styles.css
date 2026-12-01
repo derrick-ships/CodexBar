@@ -11,23 +11,29 @@
   --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
 }
 
+/*
+ * Color: OKLCH, every neutral tinted toward the forest hue (hue 142) so no
+ * surface is raw black or white. Light is a warm sage paper (#F6F7F4), dark is
+ * a near-black forest (#0B100C); the chrome stays restrained so each provider's
+ * signature accent is the only saturated thing on a card.
+ */
 [data-theme="light"] {
   color-scheme: light;
-  --bg: #f6f7f4;
-  --surface: #ffffff;
-  --surface-raised: #f2f4ef;
-  --border: #dfe4d8;
-  --border-strong: #bcc6b0;
-  --text: #111812;
-  --muted: #465040;
+  --bg: oklch(0.975 0.006 142);
+  --surface: oklch(0.997 0.003 142);
+  --surface-raised: oklch(0.958 0.008 142);
+  --border: oklch(0.906 0.012 142);
+  --border-strong: oklch(0.822 0.02 142);
+  --text: oklch(0.24 0.02 150);
+  --muted: oklch(0.46 0.022 148);
   --accent: #255429;
-  --accent-ink: #ffffff;
+  --accent-ink: oklch(0.995 0.002 142);
   --lime: #a8f240;
   --lime-ink: #16220a;
-  --track: #c8d3bc;
-  --bad: #8a1c10;
-  --bad-soft: #fbe9e6;
-  --shadow: 0 1px 2px rgb(17 24 18 / 0.05), 0 14px 34px rgb(17 24 18 / 0.07);
+  --track: oklch(0.86 0.028 138);
+  --bad: oklch(0.48 0.16 27);
+  --bad-soft: oklch(0.945 0.03 27);
+  --shadow: 0 1px 2px oklch(0.24 0.02 150 / 0.06), 0 14px 34px oklch(0.24 0.02 150 / 0.08);
   /* Backgroundless UsageBox mark: three tile tones, no plate behind them. */
   --mark-dark: #255429;
   --mark-mid: #c8d3bc;
@@ -36,23 +42,23 @@
 
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg: #0b100c;
-  --surface: #131a14;
-  --surface-raised: #1a231b;
-  --border: #263328;
-  --border-strong: #3a4a3c;
-  --text: #f1f5f0;
-  --muted: #a9b8a6;
+  --bg: oklch(0.185 0.016 145);
+  --surface: oklch(0.238 0.018 145);
+  --surface-raised: oklch(0.282 0.02 145);
+  --border: oklch(0.32 0.022 145);
+  --border-strong: oklch(0.42 0.03 145);
+  --text: oklch(0.955 0.008 142);
+  --muted: oklch(0.76 0.02 145);
   --accent: #a8f240;
   --accent-ink: #101a06;
   --lime: #a8f240;
   --lime-ink: #101a06;
-  --track: #263328;
-  --bad: #ff9c8e;
-  --bad-soft: #2c1512;
-  --shadow: 0 1px 2px rgb(0 0 0 / 0.5), 0 18px 40px rgb(0 0 0 / 0.4);
+  --track: oklch(0.32 0.022 145);
+  --bad: oklch(0.78 0.14 25);
+  --bad-soft: oklch(0.27 0.06 25);
+  --shadow: 0 1px 2px oklch(0.1 0.01 145 / 0.5), 0 18px 40px oklch(0.1 0.01 145 / 0.4);
   /* Dark: deeper forest green keeps depth without a white plate, and the
-     muted tiles brighten so all nine squares read against #0B100C. */
+     muted tiles brighten so all nine squares read against near-black. */
   --mark-dark: #2e6b34;
   --mark-mid: #9fb393;
   --mark-lime: #a8f240;
@@ -208,8 +214,7 @@ svg.mark {
   min-height: var(--tap);
   margin: 0 0 1rem;
   padding: 0.25rem 0;
-  background: color-mix(in srgb, var(--bg) 90%, transparent);
-  backdrop-filter: blur(14px);
+  background: var(--bg);
 }
 
 .brand {
@@ -365,27 +370,63 @@ svg.mark {
   box-shadow: var(--shadow);
 }
 
-/* ---------- Summary ---------- */
+/* ---------- Summary ----------
+   One glanceable band: total remaining, active count and sync dot share a
+   baseline, so the dashboard opens on one crisp figure, not a stack of stats. */
 
 .summary {
-  padding: 1.35rem 1.4rem 1.3rem;
   display: flex;
   flex-direction: column;
-  gap: 0.15rem;
+  gap: 0.1rem;
+  min-width: 0;
+  padding: 1.05rem 1.3rem 1.1rem;
+}
+
+/* Label left, live meta right on one quiet line; the total owns its own row. */
+.summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-width: 0;
 }
 
 .summary-label {
-  font-size: 0.95rem;
+  min-width: 0;
+  font-size: 0.88rem;
   font-weight: 650;
+  letter-spacing: 0.01em;
   color: var(--muted);
+  white-space: nowrap;
 }
 
 .summary-value {
-  font-size: 3rem;
+  min-width: 0;
+  font-size: clamp(2rem, 8.5vw, 2.9rem);
   font-weight: 780;
-  line-height: 1.02;
-  letter-spacing: -0.04em;
+  line-height: 1;
+  letter-spacing: -0.035em;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.summary-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.86rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* The label beside the age says "Offline" outright; the tint only reinforces it. */
+.summary-meta[data-sync="offline"] {
+  color: var(--bad);
 }
 
 /* ---------- Provider grid ---------- */
@@ -481,12 +522,20 @@ svg.mark {
 /* The Anthropic mark is pure white by design, so its badge is a dark plate in
    both themes: a white A\ stays legible on near-black and on the light surface. */
 .provider-badge[data-brand="claudeplatform"] {
-  background: #1f1f1f;
-  color: #ffffff;
+  background: oklch(0.24 0.004 145);
+  color: oklch(0.995 0 0);
+}
+
+.provider-title {
+  display: flex;
+  align-items: baseline;
+  gap: 0.45rem;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .provider-name {
-  flex: 1;
   min-width: 0;
   font-size: 1.02rem;
   font-weight: 650;
@@ -496,20 +545,47 @@ svg.mark {
   white-space: nowrap;
 }
 
-.status-dot {
+/* The account pill: base provider name beside it, a quiet `Work` / `Personal`
+   tag in the accent. Shrinks and ellipses before the name row can overflow. */
+.account-tag {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 7rem;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  /* Accent tint carries identity; the text stays --text so every provider's
+     accent clears WCAG AA (>=11:1 measured) against its own tint in both themes. */
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+  color: var(--text);
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Status is a word, not a bare dot: it only appears when it needs attention. */
+.status-tag {
   flex: none;
-  width: 0.6rem;
-  height: 0.6rem;
-  border-radius: 50%;
-  background: var(--accent);
+  padding: 0.1rem 0.45rem;
+  border: 1px solid color-mix(in srgb, var(--muted) 40%, transparent);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
 }
 
-.status-dot[data-status="error"] {
-  background: var(--bad);
+.status-tag[data-status="error"] {
+  border-color: color-mix(in srgb, var(--bad) 45%, transparent);
+  background: var(--bad-soft);
+  color: var(--bad);
 }
 
-.status-dot[data-status="stale"] {
-  background: color-mix(in srgb, var(--accent) 45%, var(--muted));
+.status-tag[data-status="stale"] {
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  color: var(--text);
 }
 
 .hero {
@@ -589,12 +665,8 @@ svg.mark {
   white-space: nowrap;
 }
 
-.foot-dot {
+.foot-sep {
   flex: none;
-  width: 3px;
-  height: 3px;
-  border-radius: 50%;
-  background: currentColor;
 }
 
 .hero-muted {
@@ -637,6 +709,28 @@ svg.mark {
   overflow-wrap: anywhere;
   word-break: break-word;
   white-space: normal;
+}
+
+/* Secondary card action, e.g. the settings pane's "Add another account". */
+.section-action {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: var(--tap);
+  padding: 0 0.25rem;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 0.94rem;
+  font-weight: 700;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.section-action:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .bar {
@@ -892,11 +986,45 @@ svg.mark {
 
 .sheet-group-title {
   padding: 0.65rem 0.35rem 0.25rem;
-  font-size: 0.78rem;
-  font-weight: 750;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+/* Sticky filter header: typing narrows the list below without moving the input. */
+.template-search {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  min-width: 0;
+  padding: 0.25rem 0 0.7rem;
+  background: linear-gradient(var(--surface) 78%, transparent);
+}
+
+.template-filter {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.template-filter::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.template-empty {
+  padding: 2rem 0.5rem;
   color: var(--muted);
+  font-size: 0.95rem;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+/* Account name's quiet "Optional" cue and the Exa budget pair reuse .field. */
+.field-optional {
+  margin-left: 0.35rem;
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 600;
 }
 
 .sheet-rows {
@@ -1037,11 +1165,9 @@ svg.mark {
 }
 
 .template-section-title {
-  font-size: 0.82rem;
-  font-weight: 750;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--muted);
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--text);
 }
 
 .template-grid {
@@ -1115,6 +1241,7 @@ svg.mark {
   display: flex;
   flex-direction: column;
   gap: 0.4rem;
+  min-width: 0;
 }
 
 .field label {
@@ -1124,6 +1251,7 @@ svg.mark {
 
 .input {
   width: 100%;
+  min-width: 0;
   min-height: var(--tap);
   padding: 0.7rem 0.95rem;
   border: 1px solid var(--border-strong);
@@ -1307,7 +1435,6 @@ svg.mark {
 
 .modal::backdrop {
   background: rgb(6 10 7 / 0.62);
-  backdrop-filter: blur(3px);
 }
 
 .modal-inner {

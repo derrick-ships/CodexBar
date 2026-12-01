@@ -97,12 +97,21 @@ export async function complete(r:Request, env:Env, now=new Date()):Promise<Respo
   const expiresAt = tokens.expires_in ? new Date(now.getTime() + tokens.expires_in * 1000).toISOString() : null;
   const config = {oauth:true,access_token:tokens.access_token,refresh_token:tokens.refresh_token ?? null,expires_at:expiresAt,account_id:tokens.account_id ?? null};
   const encrypted = await encrypt(env.VAULT_MASTER_KEY, config);
-  const label = provider === 'codex' ? 'ChatGPT Plan' : 'Claude Plan';
+  // Multi-account: an optional slug namespaces the entry so a user can hold several
+  // ChatGPT/Claude accounts at once (`codex:personal`, `codex:work`). The id AND
+  // provider_id both carry the slug so the dashboard keeps one card per account;
+  // refresh.ts dispatches on baseProviderId() so the same fetcher still runs.
+  const slug = typeof body.slug === 'string' ? body.slug.trim().toLowerCase() : '';
+  if(slug && !/^[a-z0-9][a-z0-9._-]{0,40}$/.test(slug)) return bad('Invalid account slug');
+  const id = slug ? `${provider}:${slug}` : provider;
+  const provided = typeof body.label === 'string' ? body.label.trim() : '';
+  const defaultLabel = provider === 'codex' ? 'ChatGPT Plan' : 'Claude Plan';
+  const label = provided && provided.length <= 80 ? provided : (slug ? `${defaultLabel} · ${slug}` : defaultLabel);
   // `kind` is constrained to api_key/openai_budget/custom_endpoint by 0001_init.sql,
   // so OAuth entries ride in as api_key with an `{oauth:true}` config payload —
   // no D1 migration required.
-  await env.DB.prepare('INSERT INTO vault_entries (id,provider_id,label,kind,encrypted_payload,iv,updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET provider_id=excluded.provider_id,label=excluded.label,kind=excluded.kind,encrypted_payload=excluded.encrypted_payload,iv=excluded.iv,updated_at=excluded.updated_at').bind(provider, provider, label, 'api_key', encrypted.encrypted_payload, encrypted.iv, now.toISOString()).run();
+  await env.DB.prepare('INSERT INTO vault_entries (id,provider_id,label,kind,encrypted_payload,iv,updated_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET provider_id=excluded.provider_id,label=excluded.label,kind=excluded.kind,encrypted_payload=excluded.encrypted_payload,iv=excluded.iv,updated_at=excluded.updated_at').bind(id, id, label, 'api_key', encrypted.encrypted_payload, encrypted.iv, now.toISOString()).run();
   let snapshot:Snapshot|null = null;
-  try { await refresh(env, now, provider); snapshot = await env.DB.prepare('SELECT * FROM snapshots WHERE provider_id = ?').bind(provider).first<Snapshot>(); } catch { /* sign-in succeeded; usage refresh can retry later */ }
+  try { await refresh(env, now, id); snapshot = await env.DB.prepare('SELECT * FROM snapshots WHERE provider_id = ?').bind(id).first<Snapshot>(); } catch { /* sign-in succeeded; usage refresh can retry later */ }
   return Response.json({ok:true,...(snapshot ? {snapshot} : {})},{headers:clear});
 }

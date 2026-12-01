@@ -232,12 +232,17 @@ export function reduceState(state: AppState, event: AppEvent): AppState {
     case 'PICK_TEMPLATE': {
       const template = templateById(event.id);
       if (!template) return state;
-      if (template.group !== 'plan') {
-        return { ...state, screen: formScreen(template, templateFormFor(event.id)) };
+      /* Mac-only plans (Antigravity) skip straight to a sync code. */
+      if (template.id === 'antigravity') {
+        return { ...state, screen: connectScreen(template, connectMacFor(template.id, event.workerUrl)) };
       }
-      /* Plan taps go straight to mobile sign-in: the Mac is never required. */
-      if (template.id === 'grok') return { ...state, screen: grokTokenScreen(template) };
-      return { ...state, screen: oauthScreen(template) };
+      /* Gemini, tagged as a plan, takes the API key form with Mac sync alongside. */
+      if (template.group === 'plan' && template.id !== 'gemini') {
+        /* Plan taps go straight to mobile sign-in: the Mac is never required. */
+        if (template.id === 'grok') return { ...state, screen: grokTokenScreen(template) };
+        return { ...state, screen: oauthScreen(template) };
+      }
+      return { ...state, screen: formScreen(template, templateFormFor(event.id)) };
     }
 
     case 'EDIT_TEMPLATE':
@@ -260,11 +265,13 @@ export function reduceState(state: AppState, event: AppEvent): AppState {
       return { ...state, screen: { ...state.screen, form: event.form } };
 
     case 'OPEN_MAC_SYNC': {
-      /* Open Design's cookie form carries the same Mac fallback as a plan sheet. */
+      /* Open Design's cookie form and Gemini's key form carry the same Mac
+         fallback a plan sheet has; other API forms ignore the unrendered link. */
       const template =
-        state.screen.kind === 'oauth' || state.screen.kind === 'grok-token'
+        state.screen.kind === 'oauth' || state.screen.kind === 'grok-token' || state.screen.kind === 'connect-mac'
           ? state.screen.template
-          : state.screen.kind === 'template-form' && state.screen.template.id === 'opendesign'
+          : state.screen.kind === 'template-form' &&
+              (state.screen.template.id === 'opendesign' || state.screen.template.id === 'gemini')
             ? state.screen.template
             : null;
       if (!template) return state;

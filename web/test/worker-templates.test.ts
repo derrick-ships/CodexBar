@@ -385,7 +385,18 @@ describe('native claudeplatform template', () => {
     expect(spy).not.toHaveBeenCalled();
     const row=await snapshot('claudeplatform');
     expect(row.status).toBe('error');
-    expect(JSON.parse(row.details_json).error).toBe('Needs Organization key (sk-ant-usr-... / sk-ant-admin-...) or sessionKey');
+    expect(JSON.parse(row.details_json).error).toBe('Needs sk-ant-admin-... from platform.claude.com/settings/admin-keys');
+    vi.unstubAllGlobals();
+  });
+  it('guides an sk-ant-usr user key toward an admin key without a request', async () => {
+    await seedVault('claudeplatform','claudeplatform','api_key',{secret:'sk-ant-usr-abc'});
+    const spy=vi.fn(async()=>Response.json({}));
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    expect(spy).not.toHaveBeenCalled();
+    const row=await snapshot('claudeplatform');
+    expect(row.status).toBe('error');
+    expect(JSON.parse(row.details_json).error).toBe('Needs sk-ant-admin-... from platform.claude.com/settings/admin-keys');
     vi.unstubAllGlobals();
   });
   it('errors when no organization carries Console API billing', async () => {
@@ -701,6 +712,279 @@ describe('PUT /api/vault/:id?refresh=1', () => {
     expect(body).toEqual({id:'deepseek'});
     expect(spy).not.toHaveBeenCalled();
     expect(await snapshot('deepseek')).toBeFalsy();
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('multi-account vault entries (baseProviderId dispatch)', () => {
+  it('refreshes two accounts of the same provider under full ids with independent labels', async () => {
+    await seedVault('openai:work','openai:work','openai_budget',{adminApiKey:'sk-admin-ok',monthlyBudgetUSD:100,resetDayOfMonth:1},'OpenAI API · Work');
+    await seedVault('openai:personal','openai:personal','openai_budget',{adminApiKey:'sk-admin-ok',monthlyBudgetUSD:50,resetDayOfMonth:1},'OpenAI API · Personal');
+    vi.stubGlobal('fetch', vi.fn(async()=>Response.json({data:[{results:[{amount:{value:10}}]}]})));
+    await refresh(env, new Date('2025-03-15T12:00:00Z'));
+    const work=await snapshot('openai:work'), personal=await snapshot('openai:personal');
+    expect(work.status).toBe('ok');
+    expect(work.display_name).toBe('OpenAI API · Work');
+    expect(work.remaining_usd).toBe(90);
+    expect(personal.status).toBe('ok');
+    expect(personal.display_name).toBe('OpenAI API · Personal');
+    expect(personal.remaining_usd).toBe(40);
+    vi.unstubAllGlobals();
+  });
+  it('dispatches a credit provider by base id while persisting the slashed id', async () => {
+    await seedVault('refuseless:b','refuseless:b','api_key',{secret:'r'},'Refuseless · B');
+    vi.stubGlobal('fetch', providerFetch({'refuseless':()=>Response.json({available:12,balance:20,reserved:8,key_limit:40})}));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('refuseless:b');
+    expect(row.status).toBe('ok');
+    expect(row.remaining_usd).toBe(12);
+    expect(row.limit_usd).toBe(40);
+    vi.unstubAllGlobals();
+  });
+  it('deletes one account without touching the other', async () => {
+    await seedVault('refuseless:a','refuseless:a','api_key',{secret:'r'},'A');
+    await seedVault('refuseless:b','refuseless:b','api_key',{secret:'r'},'B');
+    vi.stubGlobal('fetch', providerFetch({'refuseless':()=>Response.json({available:5,key_limit:10})}));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    expect((await logged('/api/vault/refuseless:a','DELETE')).status).toBe(204);
+    expect(await snapshot('refuseless:a')).toBeNull();
+    expect(await snapshot('refuseless:b')).not.toBeNull();
+    vi.unstubAllGlobals();
+  });
+  it('rejects a provider id with an out-of-range suffix', async () => {
+    const res=await logged('/api/vault/x','PUT',{provider_id:'openai:work with space',label:'X',kind:'api_key',config:{secret:'s'}});
+    expect(res.status).toBe(400);
+  });
+});
+
+describe('native tavily template (429 never retried, 120s cooldown)', () => {
+  it('computes remaining credits from the account plan counters', async () => {
+    await seedVault('tavily','tavily','api_key',{secret:'tvly'});
+    const spy=vi.fn(async()=>Response.json({account:{plan_usage:200,plan_limit:1000,paygo_usage:0,paygo_limit:0},key:{usage:5,limit:100}}));
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('tavily');
+    expect(row.status).toBe('ok');
+    expect(row.remaining_percent).toBe(80);
+    expect(row.primary_label).toBe('Plan credits: 800 left');
+    const headers=(spy.mock.calls[0][1] as RequestInit).headers as Record<string,string>;
+    expect(headers.Authorization).toBe('Bearer tvly');
+    vi.unstubAllGlobals();
+  });
+  it('falls back to the key allowance when no plan pool is set', async () => {
+    await seedVault('tavily','tavily','api_key',{secret:'tvly'});
+    vi.stubGlobal('fetch', vi.fn(async()=>Response.json({account:{plan_limit:0},key:{usage:25,limit:100}})));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('tavily');
+    expect(row.status).toBe('ok');
+    expect(row.primary_label).toBe('Key credits: 75 left');
+    vi.unstubAllGlobals();
+  });
+  it('does not retry a 429 (single request) and reports rate limited', async () => {
+    await seedVault('tavily','tavily','api_key',{secret:'tvly'});
+    const spy=vi.fn(async()=>new Response('slow down',{status:429,headers:{'Retry-After':'0'}}));
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('tavily');
+    expect(row.status).toBe('error');
+    expect(JSON.parse(row.details_json).error).toMatch(/Rate limited/);
+    expect(spy).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
+  });
+  it('skips a bulk refresh when the last reading is under the 120s cooldown', async () => {
+    await db.prepare("INSERT INTO snapshots (provider_id,display_name,source,status,remaining_percent,updated_at) VALUES ('tavily','Tavily','cloud','ok',90,?)").bind(new Date(Date.now()-60_000).toISOString()).run();
+    await seedVault('tavily','tavily','api_key',{secret:'tvly'});
+    const spy=vi.fn(async()=>Response.json({account:{plan_limit:1000,plan_usage:100}}));
+    vi.stubGlobal('fetch', spy);
+    await refresh(env);
+    expect(spy).not.toHaveBeenCalled();
+    // beyond the cooldown it refreshes again
+    await db.prepare("UPDATE snapshots SET updated_at = ? WHERE provider_id = 'tavily'").bind(new Date(Date.now()-130_000).toISOString()).run();
+    await refresh(env);
+    expect(spy).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('native apify template', () => {
+  it('computes remaining USD from the monthly usage limit and cycle end', async () => {
+    await seedVault('apify','apify','api_key',{secret:'apify'});
+    const spy=vi.fn(async()=>Response.json({data:{current:{monthlyUsageUsd:35},limits:{maxMonthlyUsageUsd:200},monthlyUsageCycle:{endAt:'2025-04-01T00:00:00.000Z'}}}));
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date('2025-03-15T12:00:00Z'));
+    const row=await snapshot('apify');
+    expect(row.status).toBe('ok');
+    expect(row.remaining_usd).toBe(165);
+    expect(row.limit_usd).toBe(200);
+    expect(row.reset_at).toBe('2025-04-01T00:00:00.000Z');
+    expect((spy.mock.calls[0][1] as RequestInit).headers).toMatchObject({Authorization:'Bearer apify'});
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('native scrapecreators template', () => {
+  it('reads the remaining credit count into the label', async () => {
+    await seedVault('scrapecreators','scrapecreators','api_key',{secret:'sc'});
+    const spy=vi.fn(async()=>Response.json({creditCount:4820}));
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('scrapecreators');
+    expect(row.status).toBe('ok');
+    expect(row.primary_label).toBe('4820 credits');
+    expect((spy.mock.calls[0][1] as RequestInit).headers).toMatchObject({'x-api-key':'sc'});
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('native serper template', () => {
+  it('reads the balance and keeps rateLimit in details', async () => {
+    await seedVault('serper','serper','api_key',{secret:'ser'});
+    const spy=vi.fn(async()=>Response.json({balance:2500,rateLimit:{limit:2500,used:0}}));
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('serper');
+    expect(row.status).toBe('ok');
+    expect(row.primary_label).toBe('2500 credits');
+    expect(JSON.parse(row.details_json).rateLimit).toEqual({limit:2500,used:0});
+    expect((spy.mock.calls[0][1] as RequestInit).headers).toMatchObject({'X-API-KEY':'ser'});
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('native brightdata template', () => {
+  it('subtracts pending costs from the balance', async () => {
+    await seedVault('brightdata','brightdata','api_key',{secret:'bd'});
+    vi.stubGlobal('fetch', vi.fn(async()=>Response.json({balance:120,credit:120,pending_costs:20})));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('brightdata');
+    expect(row.status).toBe('ok');
+    expect(row.remaining_usd).toBe(100);
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('native exa template', () => {
+  it('computes remaining USD from the cycle cost against the budget', async () => {
+    await seedVault('exa','exa','api_key',{secret:'exa',apiKeyId:'key-123',monthlyBudgetUSD:100,resetDayOfMonth:1});
+    const spy=vi.fn(async()=>Response.json({total_cost_usd:30}));
+    vi.stubGlobal('fetch', spy);
+    const now=new Date('2025-03-15T12:00:00Z');
+    await refresh(env, now);
+    const row=await snapshot('exa');
+    expect(row.status).toBe('ok');
+    expect(row.remaining_usd).toBe(70);
+    expect(row.limit_usd).toBe(100);
+    expect(row.reset_at).toBe('2025-04-01T00:00:00.000Z');
+    const url=new URL(String(spy.mock.calls[0][0]));
+    expect(url.pathname).toBe('/team-management/api-keys/key-123/usage');
+    expect(url.searchParams.get('start_date')).toBeTruthy();
+    vi.unstubAllGlobals();
+  });
+  it('requires the management key id', async () => {
+    await seedVault('exa','exa','api_key',{secret:'exa'});
+    const spy=vi.fn(async()=>Response.json({}));
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    expect(spy).not.toHaveBeenCalled();
+    expect(JSON.parse((await snapshot('exa')).details_json).error).toMatch(/apiKeyId/);
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('native typesafe template', () => {
+  it('reads the billing overview with same-origin headers', async () => {
+    await seedVault('typesafe','typesafe','api_key',{secret:'session=abc'});
+    const spy=vi.fn(async()=>Response.json({billing:{spent:20,balance:80,plan:'pro',cycleLabel:'March'}}));
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('typesafe');
+    expect(row.status).toBe('ok');
+    expect(row.remaining_usd).toBe(80);
+    expect(row.limit_usd).toBe(100);
+    const url=String(spy.mock.calls[0][0]);
+    expect(url).toBe('https://console.typesafe.ai/api/billing/overview');
+    const headers=(spy.mock.calls[0][1] as RequestInit).headers as Record<string,string>;
+    expect(headers.Cookie).toBe('session=abc');
+    expect(headers.Origin).toBe('https://console.typesafe.ai');
+    vi.unstubAllGlobals();
+  });
+  it('maps a 401 to a sign-in-again message', async () => {
+    await seedVault('typesafe','typesafe','api_key',{secret:'session=expired'});
+    vi.stubGlobal('fetch', vi.fn(async()=>new Response('no',{status:401})));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    expect(JSON.parse((await snapshot('typesafe')).details_json).error).toMatch(/sign in again/i);
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('native higgsfield template', () => {
+  it('sends Key auth without a colon and reads the balance', async () => {
+    await seedVault('higgsfield','higgsfield','api_key',{secret:'hfkey'});
+    const spy=vi.fn(async()=>Response.json({balance:75}));
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('higgsfield');
+    expect(row.status).toBe('ok');
+    expect(row.remaining_usd).toBe(75);
+    expect((spy.mock.calls[0][1] as RequestInit).headers).toMatchObject({Authorization:'Key hfkey'});
+    vi.unstubAllGlobals();
+  });
+  it('sends Bearer auth when the secret carries a colon', async () => {
+    await seedVault('higgsfield','higgsfield','api_key',{secret:'id:secret'});
+    const spy=vi.fn(async()=>Response.json({balance:50}));
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    expect((spy.mock.calls[0][1] as RequestInit).headers).toMatchObject({Authorization:'Bearer id:secret'});
+    vi.unstubAllGlobals();
+  });
+  it('falls back to a configured balance when the endpoint is unsupported', async () => {
+    await seedVault('higgsfield','higgsfield','api_key',{secret:'hfkey',creditBalance:120});
+    vi.stubGlobal('fetch', vi.fn(async()=>new Response('not found',{status:404})));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('higgsfield');
+    expect(row.status).toBe('ok');
+    expect(row.remaining_usd).toBe(120);
+    expect(row.primary_label).toBe('Credit balance');
+    vi.unstubAllGlobals();
+  });
+  it('shows a clear auth error on 401', async () => {
+    await seedVault('higgsfield','higgsfield','api_key',{secret:'hfkey'});
+    vi.stubGlobal('fetch', vi.fn(async()=>new Response('no',{status:401})));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    expect(JSON.parse((await snapshot('higgsfield')).details_json).error).toMatch(/rejected/i);
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('native gemini template', () => {
+  it('validates an API key against the models endpoint', async () => {
+    await seedVault('gemini','gemini','api_key',{secret:'g-key'});
+    const spy=vi.fn(async()=>Response.json({models:[{name:'gemini-2.0'}]}));
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('gemini');
+    expect(row.status).toBe('ok');
+    expect(row.primary_label).toBe('Active');
+    const url=String(spy.mock.calls[0][0]);
+    expect(url).toContain('/v1beta/models');
+    expect((spy.mock.calls[0][1] as RequestInit).headers).toMatchObject({'x-goog-api-key':'g-key'});
+    vi.unstubAllGlobals();
+  });
+  it('shows a monthly budget when configured', async () => {
+    await seedVault('gemini','gemini','api_key',{secret:'g-key',monthlyBudgetUSD:100});
+    vi.stubGlobal('fetch', vi.fn(async()=>Response.json({models:[{name:'gemini-2.0'}]})));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('gemini');
+    expect(row.status).toBe('ok');
+    expect(row.primary_label).toBe('Monthly budget');
+    expect(row.limit_usd).toBe(100);
+    vi.unstubAllGlobals();
+  });
+  it('maps a 403 to a rejected-key message', async () => {
+    await seedVault('gemini','gemini','api_key',{secret:'g-key'});
+    vi.stubGlobal('fetch', vi.fn(async()=>new Response('no',{status:403})));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    expect(JSON.parse((await snapshot('gemini')).details_json).error).toMatch(/rejected/i);
     vi.unstubAllGlobals();
   });
 });
