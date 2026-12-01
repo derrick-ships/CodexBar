@@ -13,6 +13,7 @@ import {
 } from '../app/src/lib/format';
 import { brandFor, providerKey, providerMark } from '../app/src/lib/providers';
 import {
+  cardError,
   detailRows,
   limitLabel,
   renderProviderCard,
@@ -27,6 +28,7 @@ import {
   API_TEMPLATES,
   PLAN_TEMPLATES,
   TEMPLATES,
+  addAccountAction,
   connectMacFor,
   grokTokenFor,
   oauthFor,
@@ -318,6 +320,44 @@ describe('provider card', () => {
     expect(err).toContain('class="status-dot" data-status="error"');
   });
 
+  it('reads connecting-provider errors straight off the card, before any tap', () => {
+    const err = snapshot({
+      provider_id: 'openai',
+      status: 'error',
+      remaining_usd: null,
+      remaining_percent: null,
+      details_json: JSON.stringify({ error: 'Needs OpenAI Admin key (sk-admin-...)' }),
+    });
+    expect(cardError(err)).toBe('Needs OpenAI Admin key (sk-admin-...)');
+    const collapsed = str(renderProviderCard(err, 0, false));
+    expect(collapsed).toContain('class="card-error"');
+    expect(collapsed).toContain('Needs OpenAI Admin key (sk-admin-...)');
+    /* The reason is visible in the collapsed card, not buried in the panel. */
+    expect(collapsed.slice(0, collapsed.indexOf('class="details"'))).toContain('Needs OpenAI Admin key');
+
+    const cookie = snapshot({
+      provider_id: 'opendesign',
+      status: 'error',
+      details_json: JSON.stringify({ error: 'Needs Open Design browser cookie' }),
+    });
+    expect(str(renderProviderCard(cookie, 1, false))).toContain('Needs Open Design browser cookie');
+
+    /* Collapses whitespace so a wrapped server message stays one crisp line. */
+    const wrapped = snapshot({ status: 'error', details_json: JSON.stringify({ error: 'Needs  OpenAI\nAdmin key' }) });
+    expect(cardError(wrapped)).toBe('Needs OpenAI Admin key');
+  });
+
+  it('shows no error pill on a healthy or errorless snapshot', () => {
+    expect(cardError(snapshot())).toBeNull();
+    expect(str(renderProviderCard(snapshot(), 0, false))).not.toContain('card-error');
+    /* Error status without a message must not render an empty pill. */
+    const bare = snapshot({ status: 'error', details_json: JSON.stringify({ spent: 1 }) });
+    expect(cardError(bare)).toBeNull();
+    expect(str(renderProviderCard(bare, 0, false))).not.toContain('class="card-error"');
+    /* A stale card never shows an error pill even if an old error lingers. */
+    expect(cardError(snapshot({ status: 'stale', details_json: JSON.stringify({ error: 'old' }) }))).toBeNull();
+  });
+
   it('falls back to a plain footer when there is no reset time', () => {
     const out = str(renderProviderCard(snapshot({ reset_at: null }), 0, false));
     expect(out).toContain('No reset');
@@ -539,6 +579,7 @@ describe('provider templates', () => {
     expect(out).toContain('class="sheet-row-hint">Sign in<');
     expect(out).toContain('class="sheet-row-hint">Token<');
     expect(out).toContain('class="sheet-row-hint">API key<');
+    expect(out).toContain('class="sheet-row-hint">Cookie<');
     expect(out).toContain('ChatGPT Plan');
     expect(out).toContain('Grok Plan');
     expect(out).not.toContain('Generate Mac Code');
@@ -647,11 +688,80 @@ describe('provider templates', () => {
     for (const id of API_IDS as TemplateId[]) {
       expect(templateRoute(id).view).toBe('template-form');
     }
-    for (const id of ['claudeplatform', 'refuseless', 'openrouter', 'deepseek', 'commandcode', 'opencode', 'opendesign'] as const) {
+    for (const id of ['refuseless', 'openrouter', 'deepseek', 'commandcode', 'opencode'] as const) {
       const out = str(renderTemplateForm(templateFormFor(id)));
       expect((out.match(/<input/g) ?? []).length).toBe(1);
       expect(out).toContain('API Key');
     }
+  });
+
+  it('asks Claude Platform for an admin key or sessionKey plus an optional budget', () => {
+    const form = templateFormFor('claudeplatform');
+    expect(form.budget).toBe('100');
+    expect(form.resetDay).toBe('1');
+    expect(templateById('claudeplatform')?.kind).toBe('api_key');
+
+    const out = str(renderTemplateForm(form));
+    expect(out).toContain('Admin key (sk-ant-admin-...) or sessionKey');
+    expect(out).toContain('name="secret"');
+    expect(out).toContain('Monthly budget (USD)');
+    expect(out).toContain('Reset day (1-31)');
+    expect(out).toContain('value="100"');
+    expect(out).not.toContain('api_key');
+
+    /* Budget fields are optional: no aria-required on either. */
+    const budgetInput = out.slice(out.indexOf('name="budget"'), out.indexOf('/>', out.indexOf('name="budget"')));
+    expect(budgetInput).not.toContain('required');
+  });
+
+  it('saves the Claude Platform budget into config while keeping kind api_key', () => {
+    const withBudget = parseTemplateForm({ ...templateFormFor('claudeplatform'), secret: 'sk-ant-admin-1', budget: '250', resetDay: '15' });
+    expect(withBudget.ok).toBe(true);
+    if (withBudget.ok) {
+      expect(withBudget.body).toMatchObject({ provider_id: 'claudeplatform', kind: 'api_key' });
+      expect(withBudget.body.config).toEqual({ secret: 'sk-ant-admin-1', monthlyBudgetUSD: 250, resetDayOfMonth: 15 });
+    }
+
+    /* Blank budget means prepaid credits only: neither config field is written. */
+    const noBudget = parseTemplateForm({ ...templateFormFor('claudeplatform'), secret: 'sessionKey=abc', budget: '', resetDay: '' });
+    expect(noBudget.ok).toBe(true);
+    if (noBudget.ok) expect(noBudget.body.config).toEqual({ secret: 'sessionKey=abc' });
+
+    /* Budget with a blank reset day still settles on day 1. */
+    const defaultDay = parseTemplateForm({ ...templateFormFor('claudeplatform'), secret: 'k', budget: '50', resetDay: '' });
+    expect(defaultDay.ok).toBe(true);
+    if (defaultDay.ok) expect(defaultDay.body.config).toEqual({ secret: 'k', monthlyBudgetUSD: 50, resetDayOfMonth: 1 });
+
+    const badBudget = parseTemplateForm({ ...templateFormFor('claudeplatform'), secret: 'k', budget: '0', resetDay: '1' });
+    expect(badBudget.ok).toBe(false);
+    if (!badBudget.ok) expect(badBudget.field).toBe('budget');
+    const badDay = parseTemplateForm({ ...templateFormFor('claudeplatform'), secret: 'k', budget: '50', resetDay: '32' });
+    expect(badDay.ok).toBe(false);
+    if (!badDay.ok) expect(badDay.field).toBe('resetDay');
+    const noKey = parseTemplateForm({ ...templateFormFor('claudeplatform'), secret: '', budget: '', resetDay: '' });
+    expect(noKey.ok).toBe(false);
+    if (!noKey.ok) expect(noKey.field).toBe('secret');
+  });
+
+  it('asks Open Design for a browser session cookie, not an API key', () => {
+    const out = str(renderTemplateForm(templateFormFor('opendesign')));
+    expect(out).toContain('Session cookie');
+    expect(out).not.toContain('API Key');
+    expect((out.match(/<input/g) ?? []).length).toBe(1);
+    expect(out).toContain('name="secret"');
+    expect(addAccountAction(templateById('opendesign')!)).toBe('Cookie');
+
+    /* Same Mac fallback as Grok, right under the Save button. */
+    expect(out).toContain('data-action="open-mac-sync">Or sync from Mac<');
+    const other = str(renderTemplateForm(templateFormFor('deepseek')));
+    expect(other).not.toContain('open-mac-sync');
+
+    const missing = parseTemplateForm(templateFormFor('opendesign'));
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) expect(missing.message).toBe('Session cookie is required.');
+    const ok = parseTemplateForm({ ...templateFormFor('opendesign'), secret: 'session=xyz' });
+    expect(ok.ok).toBe(true);
+    if (ok.ok) expect(ok.body.config).toEqual({ secret: 'session=xyz' });
   });
 
   it('pre-fills the OpenAI template with $100 and day 1', () => {
@@ -1044,6 +1154,20 @@ describe('app shell state machine (SM-A)', () => {
     expect(grokState.screen.kind).toBe('grok-token');
     expect(reduceState(grokState, { type: 'OPEN_MAC_SYNC', workerUrl: 'u' }).screen.kind).toBe('connect-mac');
     expect(grok.form.templateId).toBe('grok');
+  });
+
+  it('lets the Open Design cookie form fall back to Mac sync', () => {
+    const formState = reduceState(dash, { type: 'PICK_TEMPLATE', id: 'opendesign', workerUrl: '' });
+    expect(formState.screen.kind).toBe('template-form');
+    const mac = reduceState(formState, { type: 'OPEN_MAC_SYNC', workerUrl: 'https://box.example.com/api' });
+    expect(mac.screen.kind).toBe('connect-mac');
+    if (mac.screen.kind !== 'connect-mac') throw new Error('expected connect-mac');
+    expect(mac.screen.template.id).toBe('opendesign');
+    expect(mac.screen.connect.workerUrl).toBe('https://box.example.com/api');
+
+    /* Every other API form ignores the Mac link it does not render. */
+    const deepseek = reduceState(dash, { type: 'PICK_TEMPLATE', id: 'deepseek', workerUrl: '' });
+    expect(reduceState(deepseek, { type: 'OPEN_MAC_SYNC', workerUrl: 'u' }).screen.kind).toBe('template-form');
   });
 
   it('resets everything to the gate on a 401 and on sign-out', () => {
@@ -1513,8 +1637,8 @@ describe('Add account sheet taps (parsed DOM + routing)', () => {
       const sheet = str(renderSheetFrame({ title: screen.template.title }, renderTemplateForm(screen.form)));
       expect(sheet).toContain('data-form="template"');
       expect(sheet).toContain('name="secret"');
-      /* OpenAI's budget form names the key field Admin Key; the rest say API Key. */
-      expect(sheet).toMatch(/API Key|Admin Key/);
+      /* Every form names what its secret field wants, in plain words. */
+      expect(sheet).toMatch(/API Key|Admin [Kk]ey|Session cookie/);
     }
   });
 

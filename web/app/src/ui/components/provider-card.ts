@@ -118,6 +118,17 @@ function detailString(details: Record<string, unknown> | null, key: string): str
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
+/**
+ * The one-line reason a provider is failing, read from `details_json.error`.
+ * Shown on the card itself so a broken connection is legible without opening
+ * the panel; null unless the snapshot is actually in the error state.
+ */
+export function cardError(snapshot: Snapshot): string | null {
+  if (snapshot.status !== 'error') return null;
+  const error = detailString(parsedDetails(snapshot), 'error');
+  return error ? error.replace(/\s+/g, ' ') : null;
+}
+
 /** Rounded tier pill: the plan name when the server sent one, else source/type. */
 export function tierLabel(snapshot: Snapshot): string {
   const details = parsedDetails(snapshot);
@@ -155,6 +166,7 @@ export function renderProviderCard(snapshot: Snapshot, index: number, openDetail
   const resets = resetLine(snapshot.reset_at);
   const updated = updatedAgo(snapshot.updated_at);
   const hasPanel = snapshot.status !== 'ok' || detailRows(snapshot.details_json).length > 0;
+  const error = cardError(snapshot);
 
   return html`
     <article
@@ -189,6 +201,16 @@ export function renderProviderCard(snapshot: Snapshot, index: number, openDetail
             ? html`<span class="hero metric">${metric}</span>`
             : html`<span class="hero metric hero-muted" aria-hidden="true">—</span>`}
         </span>
+
+        ${
+          error
+            ? html`
+                <span class="card-error">
+                  ${icons.warning()}<span class="card-error-text">${error}</span>
+                </span>
+              `
+            : null
+        }
 
         ${
           showBar

@@ -260,8 +260,13 @@ export function reduceState(state: AppState, event: AppEvent): AppState {
       return { ...state, screen: { ...state.screen, form: event.form } };
 
     case 'OPEN_MAC_SYNC': {
+      /* Open Design's cookie form carries the same Mac fallback as a plan sheet. */
       const template =
-        state.screen.kind === 'oauth' || state.screen.kind === 'grok-token' ? state.screen.template : null;
+        state.screen.kind === 'oauth' || state.screen.kind === 'grok-token'
+          ? state.screen.template
+          : state.screen.kind === 'template-form' && state.screen.template.id === 'opendesign'
+            ? state.screen.template
+            : null;
       if (!template) return state;
       return { ...state, screen: connectScreen(template, connectMacFor(template.id, event.workerUrl)) };
     }

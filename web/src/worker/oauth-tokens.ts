@@ -10,7 +10,12 @@ export interface TokenSet { access_token:string; refresh_token?:string; expires_
 export const CODEX_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann';
 export const CODEX_REDIRECT_URI = 'http://localhost:1455/auth/callback';
 export const CLAUDE_CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e';
-export const CLAUDE_REDIRECT_URI = 'https://console.anthropic.com/oauth/code/callback';
+// The OAuth client only registers the platform.claude.com callback; any other
+// redirect_uri (e.g. the older console.anthropic.com one) is rejected upstream as
+// "Invalid request format". Used by BOTH the authorize URL and the token exchange.
+export const CLAUDE_REDIRECT_URI = 'https://platform.claude.com/oauth/code/callback';
+export const CLAUDE_AUTHORIZE_URL = 'https://claude.com/cai/oauth/authorize';
+export const CLAUDE_SCOPE = 'user:profile user:inference user:sessions:claude_code';
 
 const b64url = (data:ArrayBuffer|Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(data))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 const random = (bytes:number) => b64url(crypto.getRandomValues(new Uint8Array(bytes)));

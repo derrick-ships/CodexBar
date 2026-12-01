@@ -109,6 +109,72 @@ describe('native openai budget template', () => {
     expect(row.remaining_percent).toBe(57.5);
     vi.unstubAllGlobals();
   });
+  it('sends the full CodexBar cost query params', async () => {
+    await seedVault('openai','openai','openai_budget',{adminApiKey:'sk-admin-ok',monthlyBudgetUSD:100,resetDayOfMonth:1});
+    const spy=providerFetch({'/v1/organization/costs':()=>Response.json({data:[]})});
+    vi.stubGlobal('fetch', spy);
+    const now=new Date('2025-03-15T12:00:00Z');
+    await refresh(env, now);
+    const url=new URL(String(spy.mock.calls[0][0]));
+    expect(url.pathname).toBe('/v1/organization/costs');
+    expect(url.searchParams.get('start_time')).toBe(String(Math.floor(new Date('2025-03-01T00:00:00Z').getTime()/1000)));
+    expect(url.searchParams.get('end_time')).toBe(String(Math.floor(now.getTime()/1000)));
+    expect(url.searchParams.get('bucket_width')).toBe('1d');
+    expect(url.searchParams.get('limit')).toBe('31');
+    vi.unstubAllGlobals();
+  });
+  it('paginates via has_more/next_page (page=) and sums every bucket', async () => {
+    await seedVault('openai','openai','openai_budget',{adminApiKey:'sk-admin-ok',monthlyBudgetUSD:100,resetDayOfMonth:1});
+    const calls:string[]=[];
+    vi.stubGlobal('fetch', vi.fn(async(input:any)=>{
+      const url=String(input); calls.push(url);
+      if(url.includes('page=')) return Response.json({data:[{results:[{amount:{value:10}}]}]});
+      return Response.json({data:[{results:[{amount:{value:5}}]}],has_more:true,next_page:'p2'});
+    }));
+    await refresh(env, new Date('2025-03-15T12:00:00Z'));
+    const row=await snapshot('openai');
+    expect(row.status).toBe('ok');
+    expect(JSON.parse(row.details_json).spent).toBe(15);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toContain('&page=p2');
+    vi.unstubAllGlobals();
+  });
+  it('retries once on a 429 and succeeds', async () => {
+    await seedVault('openai','openai','openai_budget',{adminApiKey:'sk-admin-ok',monthlyBudgetUSD:100,resetDayOfMonth:1});
+    let n=0;
+    vi.stubGlobal('fetch', vi.fn(async()=>{ n++; return n===1 ? new Response('slow down',{status:429,headers:{'Retry-After':'0'}}) : Response.json({data:[{results:[{amount:{value:20}}]}]}); }));
+    await refresh(env, new Date('2025-03-15T12:00:00Z'));
+    const row=await snapshot('openai');
+    expect(row.status).toBe('ok');
+    expect(row.remaining_usd).toBe(80);
+    expect(n).toBe(2);
+    vi.unstubAllGlobals();
+  });
+  it('reports a persistent 429 as "Rate limited" and keeps the last good values', async () => {
+    await db.prepare("INSERT INTO snapshots (provider_id,display_name,source,status,remaining_usd,limit_usd,updated_at) VALUES ('openai','OpenAI','cloud','ok',70,100,'2025-02-01T00:00:00.000Z')").run();
+    await seedVault('openai','openai','openai_budget',{adminApiKey:'sk-admin-ok',monthlyBudgetUSD:100,resetDayOfMonth:1});
+    vi.stubGlobal('fetch', providerFetch({'/v1/organization/costs':()=>new Response('slow down',{status:429,headers:{'Retry-After':'0'}})}));
+    await refresh(env, new Date('2025-03-15T12:00:00Z'));
+    const row=await snapshot('openai');
+    expect(row.status).toBe('error');
+    expect(JSON.parse(row.details_json).error).toMatch(/Rate limited/);
+    expect(row.remaining_usd).toBe(70);
+    vi.unstubAllGlobals();
+  });
+  it('reads sess- keys from credit_grants', async () => {
+    await seedVault('openai','openai','openai_budget',{adminApiKey:'sess-abc',monthlyBudgetUSD:100,resetDayOfMonth:1});
+    const spy=vi.fn(async()=>Response.json({object:'credit_summary',total_granted:120,total_used:20,total_available:100}));
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date('2025-03-15T12:00:00Z'));
+    const url=String(spy.mock.calls[0][0]);
+    expect(url).toBe('https://api.openai.com/v1/dashboard/billing/credit_grants');
+    expect(((spy.mock.calls[0][1] as RequestInit).headers as any).Authorization).toBe('Bearer sess-abc');
+    const row=await snapshot('openai');
+    expect(row.status).toBe('ok');
+    expect(row.remaining_usd).toBe(100);
+    expect(JSON.parse(row.details_json)).toMatchObject({source:'credit_grants',total_granted:120,total_used:20});
+    vi.unstubAllGlobals();
+  });
 });
 
 describe('native openrouter template', () => {
@@ -232,6 +298,63 @@ describe('native claudeplatform template', () => {
     expect(row.remaining_usd).toBe(150);
     expect(row.remaining_percent).toBe(75);
     expect(row.reset_at).toBe('2025-03-15T00:00:00.000Z');
+    vi.unstubAllGlobals();
+  });
+  it('auto-prefixes a bare sk-ant-sid session key with sessionKey=', async () => {
+    await seedVault('claudeplatform','claudeplatform','api_key',{secret:'sk-ant-sid01-abc'});
+    const spy=providerFetch({
+      '/prepaid/credits':()=>Response.json({amount:500,currency:'USD'}),
+      '/api/organizations':()=>Response.json([{uuid:'org-1',capabilities:['api']}]),
+    });
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    expect((await snapshot('claudeplatform')).status).toBe('ok');
+    const headers=(spy.mock.calls.find(c=>String(c[0]).includes('/api/organizations'))?.[1] as RequestInit).headers as Record<string,string>;
+    expect(headers.Cookie).toBe('sessionKey=sk-ant-sid01-abc');
+    vi.unstubAllGlobals();
+  });
+  it('reads spend from the Admin cost_report API for an sk-ant-admin key', async () => {
+    await seedVault('claudeplatform','claudeplatform','api_key',{secret:'sk-ant-admin01-xyz',monthlyBudgetUSD:100,resetDayOfMonth:1});
+    const spy=vi.fn(async()=>Response.json({data:[{results:[{amount:'1500'},{amount:'2500'}]}]}));
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date('2025-03-15T12:00:00Z'));
+    const row=await snapshot('claudeplatform');
+    expect(row.status).toBe('ok');
+    const url=new URL(String(spy.mock.calls[0][0]));
+    expect(url.origin+url.pathname).toBe('https://api.anthropic.com/v1/organizations/cost_report');
+    expect(url.searchParams.get('bucket_width')).toBe('1d');
+    expect(url.searchParams.get('starting_at')).toBeTruthy();
+    expect(url.searchParams.get('ending_at')).toBeTruthy();
+    const headers=(spy.mock.calls[0][1] as RequestInit).headers as Record<string,string>;
+    expect(headers['x-api-key']).toBe('sk-ant-admin01-xyz');
+    expect(headers['anthropic-version']).toBe('2023-06-01');
+    // 1500c + 2500c = $40 spent against a $100 budget.
+    expect(row.limit_usd).toBe(100);
+    expect(row.remaining_usd).toBe(60);
+    expect(row.reset_at).toBe('2025-04-01T00:00:00.000Z');
+    vi.unstubAllGlobals();
+  });
+  it('paginates the Admin cost_report through next_page', async () => {
+    await seedVault('claudeplatform','claudeplatform','api_key',{secret:'sk-ant-admin01-xyz'});
+    const calls:string[]=[];
+    vi.stubGlobal('fetch', vi.fn(async(input:any)=>{ const url=String(input); calls.push(url); return url.includes('page=') ? Response.json({data:[{results:[{amount:'100'}]}]}) : Response.json({data:[{results:[{amount:'900'}]}],has_more:true,next_page:'np2'}); }));
+    await refresh(env, new Date('2025-03-15T12:00:00Z'));
+    const row=await snapshot('claudeplatform');
+    expect(row.status).toBe('ok');
+    expect(JSON.parse(row.details_json).spent).toBe(10);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toContain('page=np2');
+    vi.unstubAllGlobals();
+  });
+  it('returns a clear message for an sk-ant-api project key without a request', async () => {
+    await seedVault('claudeplatform','claudeplatform','api_key',{secret:'sk-ant-api03-project'});
+    const spy=vi.fn(async()=>Response.json({}));
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    expect(spy).not.toHaveBeenCalled();
+    const row=await snapshot('claudeplatform');
+    expect(row.status).toBe('error');
+    expect(JSON.parse(row.details_json).error).toBe('Needs sk-ant-admin-... Admin key or sessionKey');
     vi.unstubAllGlobals();
   });
   it('errors when no organization carries Console API billing', async () => {
@@ -378,6 +501,20 @@ describe('native opendesign template', () => {
     expect(row.status).toBe('ok');
     expect(row.remaining_percent).toBe(75);
     expect(row.primary_label).toBe('Weekly');
+    vi.unstubAllGlobals();
+  });
+  it('sends a bare token as a Bearer and guides toward the cookie on 401', async () => {
+    await seedVault('opendesign','opendesign','api_key',{secret:'plain-token'},);
+    const spy=vi.fn(async(_input:any, init:any={})=>{
+      expect((init.headers as any).Authorization).toBe('Bearer plain-token');
+      expect((init.headers as any).Cookie).toBeUndefined();
+      return new Response('unauthorized',{status:401});
+    });
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('opendesign');
+    expect(row.status).toBe('error');
+    expect(JSON.parse(row.details_json).error).toBe('Needs Open Design browser cookie (or sync from Mac)');
     vi.unstubAllGlobals();
   });
   it('errors on a malformed payload and on an ineligible workspace', async () => {

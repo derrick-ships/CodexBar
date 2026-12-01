@@ -6,7 +6,7 @@
 import {decrypt, encrypt} from './crypto';
 import {refresh} from './refresh';
 import type {Env, Snapshot} from './types';
-import {CLAUDE_CLIENT_ID, CLAUDE_REDIRECT_URI, CODEX_CLIENT_ID, CODEX_REDIRECT_URI, challengeFor, exchangeCode, randomState, randomVerifier, timingSafeEqual, type OAuthProvider, type TokenSet} from './oauth-tokens';
+import {CLAUDE_AUTHORIZE_URL, CLAUDE_CLIENT_ID, CLAUDE_REDIRECT_URI, CLAUDE_SCOPE, CODEX_CLIENT_ID, CODEX_REDIRECT_URI, challengeFor, exchangeCode, randomState, randomVerifier, timingSafeEqual, type OAuthProvider, type TokenSet} from './oauth-tokens';
 
 const PKCE_COOKIE = 'ub_pkce';
 const PKCE_TTL_SECONDS = 600;
@@ -32,7 +32,7 @@ export async function start(r:Request, env:Env):Promise<Response> {
   const value = `${record.iv}.${record.encrypted_payload}`;
   const authorize = provider === 'codex'
     ? (() => { const url = new URL('https://auth.openai.com/oauth/authorize'); url.search = new URLSearchParams({response_type:'code',client_id:CODEX_CLIENT_ID,redirect_uri:CODEX_REDIRECT_URI,scope:'openid profile email offline_access',code_challenge:challenge,code_challenge_method:'S256',state,id_token_add_organizations:'true',codex_cli_simplified_flow:'true'}).toString(); return url.toString(); })()
-    : (() => { const url = new URL('https://claude.ai/oauth/authorize'); url.search = new URLSearchParams({code:'true',client_id:CLAUDE_CLIENT_ID,response_type:'code',redirect_uri:CLAUDE_REDIRECT_URI,scope:'org:create_api_key user:profile user:inference',code_challenge:challenge,code_challenge_method:'S256',state}).toString(); return url.toString(); })();
+    : (() => { const url = new URL(CLAUDE_AUTHORIZE_URL); url.search = new URLSearchParams({code:'true',client_id:CLAUDE_CLIENT_ID,response_type:'code',redirect_uri:CLAUDE_REDIRECT_URI,scope:CLAUDE_SCOPE,code_challenge:challenge,code_challenge_method:'S256',state}).toString(); return url.toString(); })();
   return Response.json({authorize_url:authorize,provider,mode:provider === 'claude' ? 'code' : 'redirect_url'},{headers:{'Set-Cookie':`${PKCE_COOKIE}=${value}; ${COOKIE_FLAGS}; Max-Age=${PKCE_TTL_SECONDS}`}});
 }
 

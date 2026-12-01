@@ -48,14 +48,54 @@ function mergeError(details:string|null|undefined, text:string):string { let bas
 function preserveLastGood(s:Snapshot, existing:Snapshot|null) { if(!existing) return; s.remaining_usd??=existing.remaining_usd ?? null; s.limit_usd??=existing.limit_usd ?? null; s.remaining_percent??=existing.remaining_percent ?? null; s.reset_at??=existing.reset_at ?? null; }
 // Every outbound provider call is bounded so a hung upstream cannot block the refresh batch.
 const bounded = (init:RequestInit = {}):RequestInit => ({...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)});
-const failed = (response:Response) => new Error(response.status === 429 ? 'provider rate limited' : `provider failed (${response.status})`);
+const failed = (response:Response) => new Error(response.status === 429 ? 'Rate limited — retrying next cycle' : `provider failed (${response.status})`);
 // OpenAI org costs need an org Admin key; a project key or plain key is rejected with 401/403.
 const OPENAI_ADMIN_KEY_ERROR = 'Needs OpenAI Admin key (sk-admin-...)';
-const openaiFailed = (response:Response) => new Error(response.status === 401 || response.status === 403 ? OPENAI_ADMIN_KEY_ERROR : `provider failed (${response.status})`);
+const openaiFailed = (response:Response) => response.status === 401 || response.status === 403 ? new Error(OPENAI_ADMIN_KEY_ERROR) : failed(response);
+
+// Transient statuses worth one retry. Retrying keeps the last-good values in place
+// instead of flapping a provider to error on a single upstream blip.
+const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
+const RETRY_DEFAULT_MS = 1200;
+const RETRY_MAX_MS = 3000;
+const sleep = (ms:number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+// Honours Retry-After (seconds or HTTP-date) capped at 3s, else the 1200ms default.
+function retryDelay(response:Response|null):number {
+  const raw = response?.headers.get('Retry-After')?.trim();
+  if(raw) {
+    const seconds = Number(raw);
+    if(Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, RETRY_MAX_MS);
+    const at = Date.parse(raw);
+    if(Number.isFinite(at)) return Math.min(Math.max(0, at - Date.now()), RETRY_MAX_MS);
+  }
+  return RETRY_DEFAULT_MS;
+}
+// Fetch with a single retry on 429/502/503/504 or a transient network error.
+// At most two attempts, so the request budget stays bounded.
+export async function fetchWithRetry(url:string, init:RequestInit = {}):Promise<Response> {
+  let lastError:unknown = null;
+  for(let attempt = 0; attempt < 2; attempt++) {
+    let response:Response|null = null;
+    try { response = await fetch(url, bounded(init)); }
+    catch(error) { lastError = error; }
+    if(response && response.ok) return response;
+    if(response && !RETRYABLE_STATUS.has(response.status)) return response;
+    if(attempt === 1) {
+      if(response) return response;
+      throw lastError instanceof Error ? lastError : new Error('provider unreachable');
+    }
+    if(response) {
+      // Drain the body so the connection can be released before the retry.
+      await response.body?.cancel().catch(() => {});
+    }
+    await sleep(retryDelay(response));
+  }
+  throw lastError instanceof Error ? lastError : new Error('provider unreachable');
+}
 
 // OpenRouter credits: GET /api/v1/credits -> {data:{total_credits,total_usage}}.
 async function openrouterSnapshot(config:Record<string,unknown>, s:Snapshot) {
-  const response = await fetch('https://openrouter.ai/api/v1/credits', bounded({headers:{Authorization:`Bearer ${config.secret}`}}));
+  const response = await fetchWithRetry('https://openrouter.ai/api/v1/credits', {headers:{Authorization:`Bearer ${config.secret}`}});
   if(!response.ok) throw failed(response);
   const body = await response.json() as {data?:unknown};
   const data = body && typeof body.data === 'object' && body.data ? body.data as Record<string,unknown> : {};
@@ -69,7 +109,7 @@ async function openrouterSnapshot(config:Record<string,unknown>, s:Snapshot) {
 // DeepSeek balance: GET /user/balance -> {is_available, balance_infos:[{currency,total_balance}]}.
 // Prefers the USD balance entry, falls back to the first listed currency.
 async function deepseekSnapshot(config:Record<string,unknown>, s:Snapshot) {
-  const response = await fetch('https://api.deepseek.com/user/balance', bounded({headers:{Authorization:`Bearer ${config.secret}`,Accept:'application/json'}}));
+  const response = await fetchWithRetry('https://api.deepseek.com/user/balance', {headers:{Authorization:`Bearer ${config.secret}`,Accept:'application/json'}});
   if(!response.ok) throw failed(response);
   const body = await response.json() as {is_available?:unknown;balance_infos?:unknown};
   const infos = Array.isArray(body.balance_infos) ? body.balance_infos.filter((x):x is Record<string,unknown> => !!x && typeof x === 'object') : [];
@@ -97,7 +137,7 @@ function epochDate(value:unknown):string|null {
 }
 // Bounded JSON GET. Error text carries only the label and status — never the body.
 async function fetchJson(url:string, headers:Record<string,string>, label:string):Promise<unknown> {
-  const response = await fetch(url, bounded({headers}));
+  const response = await fetchWithRetry(url, {headers});
   if(!response.ok) throw new Error(`${label}: ${response.status === 429 ? 'rate limited' : (response.status === 401 || response.status === 403) ? 'credentials expired or rejected' : `request failed (${response.status})`}`);
   return response.json() as Promise<unknown>;
 }
@@ -109,8 +149,59 @@ const microUSD = (value:unknown):number|null => { const n = credit(value); retur
 // GET /api/organizations -> [{uuid,capabilities}] ; prepaid/credits {amount(minor),currency,balance.credits.exponent} ;
 // optional current_spend {amount(minor)}. Mirrors CodexBar's `claudeplatform` plugin.
 const CLAUDE_PLATFORM = 'https://platform.claude.com';
+const CLAUDE_ADMIN_KEY_ERROR = 'Needs sk-ant-admin-... Admin key or sessionKey';
+// A bare sessionKey value carries no `=`, so it must be boxed into a Cookie pair.
+function claudePlatformCookie(secret:string):string {
+  const trimmed = secret.trim();
+  if(trimmed.startsWith('sk-ant-sid') && !trimmed.includes('=')) return `sessionKey=${trimmed}`;
+  return trimmed;
+}
+// Anthropic's Admin Cost Report returns `amount` as a decimal string in the currency's
+// lowest unit (cents for USD), but tolerate a plain USD number/string too.
+function anthropicAmountUSD(value:unknown):number|null {
+  if(typeof value === 'number') return Number.isFinite(value) && value >= 0 ? value / 100 : null;
+  if(typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if(!/^\d+(?:\.\d+)?$/.test(trimmed)) return null;
+  const n = Number(trimmed);
+  return Number.isFinite(n) && n >= 0 ? n / 100 : null;
+}
+// sk-ant-admin-... keys read the official Admin Cost Report API for the billing cycle.
+async function claudeAdminSnapshot(config:Record<string,unknown>, s:Snapshot, now:Date) {
+  const key = String(config.secret).trim();
+  const budget = numeric(config.monthlyBudgetUSD) ?? 100;
+  const resetDay = numeric(config.resetDayOfMonth) ?? 1;
+  const day = Number.isInteger(resetDay) && resetDay >= 1 && resetDay <= 31 ? resetDay : 1;
+  const cycle = billingCycle(day, now);
+  // Clamp the window to 31 daily buckets; the Admin API rejects longer ranges.
+  const earliest = new Date(now.getTime() - 31 * 86_400_000);
+  const start = cycle.start > earliest ? cycle.start : earliest;
+  const headers = {'x-api-key':key,'anthropic-version':'2023-06-01',Accept:'application/json'};
+  let spent = 0, pages = 0;
+  let url = `https://api.anthropic.com/v1/organizations/cost_report?starting_at=${encodeURIComponent(start.toISOString())}&ending_at=${encodeURIComponent(now.toISOString())}&bucket_width=1d`;
+  for(;;) {
+    const body = object(await fetchJson(url, headers, 'Claude Admin cost report'));
+    if(!body) throw new Error('Claude Admin cost report was not an object');
+    for(const bucket of Array.isArray(body.data) ? body.data.map(object).filter((b):b is Record<string,unknown> => !!b) : []) {
+      for(const result of Array.isArray(bucket.results) ? bucket.results.map(object).filter((r):r is Record<string,unknown> => !!r) : []) {
+        spent += anthropicAmountUSD(result.amount) ?? 0;
+      }
+    }
+    if(body.has_more !== true || typeof body.next_page !== 'string' || !body.next_page || ++pages >= 5) break;
+    url = `https://api.anthropic.com/v1/organizations/cost_report?starting_at=${encodeURIComponent(start.toISOString())}&ending_at=${encodeURIComponent(now.toISOString())}&bucket_width=1d&page=${encodeURIComponent(body.next_page)}`;
+  }
+  s.limit_usd = budget;
+  s.remaining_usd = Math.max(0, budget - spent);
+  s.reset_at = cycle.next.toISOString();
+  s.primary_label = 'Monthly budget';
+  s.details_json = JSON.stringify({source:'admin_cost_report',spent,pages:pages + 1});
+}
 async function claudePlatformSnapshot(config:Record<string,unknown>, s:Snapshot, now:Date) {
-  const headers = {Cookie:String(config.secret),Accept:'application/json'};
+  const secret = String(config.secret).trim();
+  // A project/plain API key cannot read Console billing; fail fast instead of spending a request.
+  if(secret.startsWith('sk-ant-api') && !secret.startsWith('sk-ant-admin')) throw new Error(CLAUDE_ADMIN_KEY_ERROR);
+  if(secret.startsWith('sk-ant-admin')) return claudeAdminSnapshot(config, s, now);
+  const headers = {Cookie:claudePlatformCookie(secret),Accept:'application/json'};
   const listed = await fetchJson(`${CLAUDE_PLATFORM}/api/organizations`,headers,'Claude Platform organizations');
   if(!Array.isArray(listed)) throw new Error('Claude Platform organizations were not a list');
   const organizations = listed.map(object).filter((o):o is Record<string,unknown> => !!o);
@@ -118,7 +209,7 @@ async function claudePlatformSnapshot(config:Record<string,unknown>, s:Snapshot,
   if(candidates.length === 0) throw new Error('This Claude account has no Claude Console API organization');
   let credits:Record<string,unknown>|null = null; let selected = '';
   for(const candidate of candidates) {
-    const response = await fetch(`${CLAUDE_PLATFORM}/api/organizations/${candidate}/prepaid/credits`,bounded({headers}));
+    const response = await fetchWithRetry(`${CLAUDE_PLATFORM}/api/organizations/${candidate}/prepaid/credits`, {headers});
     if(response.status === 403) continue; // member cannot read this org's billing; try the next
     if(!response.ok) throw failed(response);
     credits = object(await response.json()); selected = candidate; break;
@@ -239,9 +330,20 @@ async function openCodeSnapshot(config:Record<string,unknown>, s:Snapshot) {
 // OpenDesign workspace session (amr-api.open-design.ai), mirrored from the `opendesign` plugin.
 // Windows are 5-hour (18000s) and weekly (604800s) credit pools, so the snapshot is percentage-based.
 const OPEN_DESIGN = 'https://amr-api.open-design.ai';
+const OPEN_DESIGN_AUTH_ERROR = 'Needs Open Design browser cookie (or sync from Mac)';
 async function openDesignSnapshot(config:Record<string,unknown>, s:Snapshot) {
-  const headers = {Cookie:String(config.secret),Accept:'application/json'};
-  const workspace = object(await fetchJson(`${OPEN_DESIGN}/api/v1/workspaces/current`,headers,'OpenDesign workspace'));
+  const secret = String(config.secret).trim();
+  // A cookie header carries `=`. A bare token is tried as a bearer; a 401/403 means
+  // it needs the browser cookie instead, so surface an actionable message.
+  const cookie = secret.includes('=');
+  const headers:Record<string,string> = cookie ? {Cookie:secret,Accept:'application/json'} : {Authorization:`Bearer ${secret}`,Accept:'application/json'};
+  let workspace:Record<string,unknown>|null;
+  try { workspace = object(await fetchJson(`${OPEN_DESIGN}/api/v1/workspaces/current`,headers,'OpenDesign workspace')); }
+  catch(error) {
+    const text = message(error);
+    if(!cookie && /credentials expired or rejected/.test(text)) throw new Error(OPEN_DESIGN_AUTH_ERROR);
+    throw error;
+  }
   const id = typeof workspace?.workspaceId === 'string' ? workspace.workspaceId : '';
   if(!/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new Error('OpenDesign workspace id was missing');
   const usage = object(await fetchJson(`${OPEN_DESIGN}/api/v1/workspaces/${id}/billing/coding-plan-usage`,{...headers,'X-Vela-Workspace-Id':id},'OpenDesign usage'));
@@ -266,6 +368,55 @@ async function openDesignSnapshot(config:Record<string,unknown>, s:Snapshot) {
   s.details_json = JSON.stringify({workspace_id:id,workspace_name:typeof workspace?.workspaceName === 'string' ? workspace.workspaceName : null,tier:typeof usage.tier === 'string' ? usage.tier : (typeof workspace?.personalMembershipTier === 'string' ? workspace.personalMembershipTier : null),unit:'credits',five_hour:primary,weekly:secondary});
 }
 
+// OpenAI org spend. `sk-admin-...` keys read /v1/organization/costs over the billing
+// cycle; the query window is clamped to 31 days so the API never rejects it. `sess-...`
+// dashboard keys read credit grants directly instead.
+const OPENAI = 'https://api.openai.com';
+const DAY_MS = 86_400_000;
+const OPENAI_MAX_PAGES = 5;
+async function openaiSnapshot(config:Record<string,unknown>, s:Snapshot, now:Date) {
+  const key = String(config.adminApiKey ?? '').trim();
+  const budget = numeric(config.monthlyBudgetUSD);
+  const cycle = billingCycle(Number(config.resetDayOfMonth) || 1, now);
+  const auth = {Authorization:`Bearer ${key}`,Accept:'application/json'};
+  if(key.startsWith('sess-')) {
+    const response = await fetchWithRetry(`${OPENAI}/v1/dashboard/billing/credit_grants`, {headers:auth});
+    if(!response.ok) throw openaiFailed(response);
+    const body = object(await response.json()) ?? {};
+    const granted = numeric(body.total_granted), used = numeric(body.total_used), available = numeric(body.total_available);
+    if(available === null) throw new Error('OpenAI credit grants had no numeric total_available');
+    s.remaining_usd = available;
+    s.limit_usd = budget && budget > 0 ? budget : granted;
+    s.reset_at = budget && budget > 0 ? cycle.next.toISOString() : null;
+    s.primary_label = budget && budget > 0 ? 'Monthly budget' : 'Credit grants';
+    s.details_json = JSON.stringify({source:'credit_grants',total_granted:granted,total_used:used,total_available:available});
+    return;
+  }
+  // Clamp the query to at most 31 daily buckets from the cycle start.
+  const earliest = now.getTime() - 31 * DAY_MS;
+  const start = Math.floor(Math.max(cycle.start.getTime(), earliest) / 1000);
+  const end = Math.floor(now.getTime() / 1000);
+  const base = `${OPENAI}/v1/organization/costs?start_time=${start}&end_time=${end}&bucket_width=1d&limit=31`;
+  let spent = 0, pages = 0;
+  let url = base;
+  for(;;) {
+    const response = await fetchWithRetry(url, {headers:auth});
+    if(!response.ok) throw openaiFailed(response);
+    const page = object(await response.json()) ?? {};
+    for(const bucket of Array.isArray(page.data) ? page.data.map(object).filter((b):b is Record<string,unknown> => !!b) : []) {
+      for(const result of Array.isArray(bucket.results) ? bucket.results.map(object).filter((r):r is Record<string,unknown> => !!r) : []) {
+        spent += numeric(object(result.amount)?.value) ?? 0;
+      }
+    }
+    if(page.has_more !== true || typeof page.next_page !== 'string' || !page.next_page || ++pages >= OPENAI_MAX_PAGES) break;
+    url = `${base}&page=${encodeURIComponent(page.next_page)}`;
+  }
+  s.limit_usd = budget && budget > 0 ? budget : null;
+  s.remaining_usd = s.limit_usd !== null ? Math.max(0, s.limit_usd - spent) : null;
+  s.reset_at = cycle.next.toISOString();
+  s.details_json = JSON.stringify({source:'organization_costs',spent,pages:pages + 1});
+}
+
 // --- OAuth Plan providers (ChatGPT Plan, Claude Plan) ------------------------
 // Tokens live in an `api_key`-kind vault entry with an `{oauth:true,...}` config.
 // A refresh rotates them in place and re-encrypts, so the next run reuses them.
@@ -288,11 +439,20 @@ async function renewTokens(env:Env, e:Entry, config:Record<string,unknown>, prov
   return next;
 }
 
-// Runs one authenticated GET, renewing the access token once on expiry or 401.
+// Runs one authenticated GET, renewing the access token once on expiry or 401/403.
+// A 401 on `wham/usage` with a refresh_token present ALWAYS triggers one refresh +
+// re-encrypt + retry before the provider is marked as errored.
 async function oauthGet(env:Env, e:Entry, config:Record<string,unknown>, provider:OAuthProvider, url:string, headers:(token:string)=>Record<string,string>, label:string):Promise<{body:unknown;config:Record<string,unknown>}> {
   let current = tokenExpired(config.expires_at) ? await renewTokens(env, e, config, provider) : config;
-  let response = await fetch(url, bounded({headers: headers(String(current.access_token))}));
-  if(response.status === 401) { current = await renewTokens(env, e, current, provider); response = await fetch(url, bounded({headers: headers(String(current.access_token))})); }
+  let response = await fetchWithRetry(url, {headers: headers(String(current.access_token))});
+  if(response.status === 401 || response.status === 403) {
+    const hasRefresh = typeof current.refresh_token === 'string' && !!current.refresh_token;
+    if(hasRefresh) {
+      await response.body?.cancel().catch(() => {});
+      current = await renewTokens(env, e, current, provider);
+      response = await fetchWithRetry(url, {headers: headers(String(current.access_token))});
+    }
+  }
   if(!response.ok) throw new Error(`${label}: ${response.status === 429 ? 'rate limited' : (response.status === 401 || response.status === 403) ? 'credentials expired or rejected' : `request failed (${response.status})`}`);
   return {body: await response.json(), config: current};
 }
@@ -354,14 +514,14 @@ async function cloudSnapshot(env:Env, e:Entry, existing:Snapshot|null, now:Date)
    if(e.kind==='api_key' && isOAuthConfig(config) && e.provider_id==='codex') await codexSnapshot(env,e,config,s);
    else if(e.kind==='api_key' && isOAuthConfig(config) && e.provider_id==='claude') await claudePlanSnapshot(env,e,config,s);
    else if(e.kind==='api_key' && e.provider_id==='grok') await grokSnapshot(config,s);
-   else if(e.provider_id==='refuseless' && e.kind==='api_key') { response=await fetch('https://api.refuseless.com/v1/credits',bounded({headers:{Authorization:`Bearer ${config.secret}`}})); if(!response.ok) throw failed(response); const data=await response.json() as Record<string,unknown>; s.details_json=JSON.stringify({balance:data.balance,reserved:data.reserved,key_spent:data.key_spent}); const available=numeric(data.available); if(available===null) { s.status='error'; s.details_json=mergeError(s.details_json,`Refuseless "available" was missing or non-numeric (${JSON.stringify(data.available ?? null)})`); } else { s.remaining_usd=available; s.limit_usd=numeric(data.key_limit); } }
+   else if(e.provider_id==='refuseless' && e.kind==='api_key') { response=await fetchWithRetry('https://api.refuseless.com/v1/credits',{headers:{Authorization:`Bearer ${config.secret}`}}); if(!response.ok) throw failed(response); const data=await response.json() as Record<string,unknown>; s.details_json=JSON.stringify({balance:data.balance,reserved:data.reserved,key_spent:data.key_spent}); const available=numeric(data.available); if(available===null) { s.status='error'; s.details_json=mergeError(s.details_json,`Refuseless "available" was missing or non-numeric (${JSON.stringify(data.available ?? null)})`); } else { s.remaining_usd=available; s.limit_usd=numeric(data.key_limit); } }
    else if(e.provider_id==='openrouter' && e.kind==='api_key') await openrouterSnapshot(config,s);
    else if(e.provider_id==='deepseek' && e.kind==='api_key') await deepseekSnapshot(config,s);
    else if(e.provider_id==='claudeplatform' && e.kind==='api_key') await claudePlatformSnapshot(config,s,now);
    else if(e.provider_id==='commandcode' && e.kind==='api_key') await commandCodeSnapshot(config,s);
    else if(e.provider_id==='opencode' && e.kind==='api_key') await openCodeSnapshot(config,s);
    else if(e.provider_id==='opendesign' && e.kind==='api_key') await openDesignSnapshot(config,s);
-   else if(e.provider_id==='openai' && e.kind==='openai_budget') { const cycle=billingCycle(Number(config.resetDayOfMonth),now); const start=Math.floor(cycle.start.getTime()/1000); const auth={Authorization:`Bearer ${config.adminApiKey}`}; response=await fetch(`https://api.openai.com/v1/organization/costs?start_time=${start}`,bounded({headers:auth})); if(!response.ok) throw openaiFailed(response); const data=await response.json() as {data?:{results?:{amount?:{value?:number}}[]}[];has_more?:boolean;next_page?:string}; let spent=0; let page=data; for(;;) { for(const bucket of page.data ?? []) for(const result of bucket.results ?? []) spent+=Number(result.amount?.value ?? 0); if(!page.has_more) break; if(!page.next_page) throw new Error('missing page'); const next=await fetch(`https://api.openai.com/v1/organization/costs?start_time=${start}&page=${encodeURIComponent(page.next_page)}`,bounded({headers:auth})); if(!next.ok) throw openaiFailed(next); page=await next.json() as typeof data; } s.limit_usd=Number(config.monthlyBudgetUSD); s.remaining_usd=Math.max(0,s.limit_usd-spent); s.reset_at=cycle.next.toISOString(); s.details_json=JSON.stringify({spent}); }
+   else if(e.provider_id==='openai' && e.kind==='openai_budget') await openaiSnapshot(config,s,now);
    else { const url=validateEndpointUrl(config.url); const header=validateAuthHeader(config.authHeader); const headers=new Headers(); if(header && config.secret) headers.set(header,`${config.authPrefix || ''}${config.authPrefix ? ' ' : ''}${config.secret}`); response=await fetch(url.toString(),bounded({headers,redirect:'error'})); if(!response.ok) throw failed(response); const data=await response.json(); const remaining=numeric(path(data,config.remainingPath)); if(remaining===null) { s.status='error'; s.details_json=mergeError(s.details_json,`custom_endpoint remainingPath "${String(config.remainingPath)}" did not resolve to a number`); } else { s.remaining_usd=remaining; s.limit_usd=numeric(path(data,config.limitPath)); const reset=path(data,config.resetAtPath); if(typeof reset==='string') s.reset_at=reset; } }
    if(s.status==='ok' && s.remaining_usd!=null && s.limit_usd!=null && s.limit_usd>0) s.remaining_percent=100*s.remaining_usd/s.limit_usd;
   } catch(error) { s.status='error'; s.details_json=mergeError(existing?.details_json ?? s.details_json,message(error)); }
@@ -390,8 +550,18 @@ export async function refresh(env:Env, now=new Date(), only?:string) {
   // Read every last-good snapshot once instead of one SELECT per provider.
   const existing = new Map<string,Snapshot>();
   for(const row of (await env.DB.prepare('SELECT * FROM snapshots').all<Snapshot>()).results) existing.set(row.provider_id,row);
+  // Rapid taps + cron can both fire while a single-use rotating refresh_token is in
+  // flight; the loser's token is already stale. A bulk refresh skips OAuth entries
+  // whose snapshot is still fresh and healthy. A forced single-entry refresh never does.
+  const FORCED_FRESH_MS = 25_000;
+  const canSkip = (e:Entry) => !only && (OAUTH_PROVIDERS as readonly string[]).includes(e.provider_id) && (() => {
+    const row = existing.get(e.provider_id);
+    if(!row || row.status !== 'ok') return false;
+    const updated = Date.parse(row.updated_at);
+    return Number.isFinite(updated) && now.getTime() - updated < FORCED_FRESH_MS;
+  })();
   // Fan out every provider at once; a rejection or hang is contained per entry.
-  const results=await Promise.allSettled(targets.map(e=>refreshEntry(env,e,existing.get(e.provider_id) ?? null,now)));
+  const results=await Promise.allSettled(targets.map(e=>canSkip(e) ? Promise.resolve(null) : refreshEntry(env,e,existing.get(e.provider_id) ?? null,now)));
   // Only advance the 'cloud' sync timestamp when the run actually synced something:
   // at least one entry produced an 'ok' snapshot that persisted to the DB, or there
   // were no entries to sync at all. A total failure must not look freshly synced.

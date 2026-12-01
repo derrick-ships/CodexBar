@@ -57,10 +57,10 @@ describe('PKCE start', () => {
     const body = await (await logged('/api/oauth/start','POST',{provider:'claude'})).json() as any;
     expect(body.mode).toBe('code');
     const url = new URL(body.authorize_url);
-    expect(url.origin + url.pathname).toBe('https://claude.ai/oauth/authorize');
+    expect(url.origin + url.pathname).toBe('https://claude.com/cai/oauth/authorize');
     expect(url.searchParams.get('code')).toBe('true');
-    expect(url.searchParams.get('redirect_uri')).toBe('https://console.anthropic.com/oauth/code/callback');
-    expect(url.searchParams.get('scope')).toBe('org:create_api_key user:profile user:inference');
+    expect(url.searchParams.get('redirect_uri')).toBe('https://platform.claude.com/oauth/code/callback');
+    expect(url.searchParams.get('scope')).toBe('user:profile user:inference user:sessions:claude_code');
   });
 });
 
@@ -117,7 +117,7 @@ describe('PKCE complete', () => {
     }));
     const res = await logged('/api/oauth/complete','POST',{provider:'claude',input:`the-claude-code#${state}`},'session=test-session; '+pkceCookie(start));
     expect(res.status).toBe(200);
-    expect(tokenBody).toMatchObject({grant_type:'authorization_code',code:'the-claude-code',client_id:'9d1c250a-e61b-44d9-88ed-5944d1962f5e',redirect_uri:'https://console.anthropic.com/oauth/code/callback',state});
+    expect(tokenBody).toMatchObject({grant_type:'authorization_code',code:'the-claude-code',client_id:'9d1c250a-e61b-44d9-88ed-5944d1962f5e',redirect_uri:'https://platform.claude.com/oauth/code/callback',state});
     expect(await entryConfig('claude')).toMatchObject({oauth:true,access_token:'claude-access'});
     const snap = await snapshot('claude');
     expect(snap).toMatchObject({status:'ok',remaining_percent:75,primary_label:'75% left'});
@@ -175,6 +175,55 @@ describe('OAuth token auto-refresh', () => {
     const snap = await snapshot('codex');
     expect(snap.status).toBe('error');
     expect(JSON.parse(snap.details_json).error).toMatch(/refresh token/i);
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('OAuth refresh-token race guards', () => {
+  it('skips a healthy OAuth entry whose snapshot is under 25s old on a bulk refresh', async () => {
+    await seedVault('codex','api_key',{oauth:true,access_token:'good',refresh_token:'refresh-1',expires_at:'2000-01-01T00:00:00.000Z',account_id:'acct_1'},'ChatGPT Plan');
+    await db.prepare("INSERT INTO snapshots (provider_id,display_name,source,status,remaining_percent,updated_at) VALUES ('codex','ChatGPT Plan','cloud','ok',60,?)").bind(new Date(Date.now() - 10_000).toISOString()).run();
+    const spy = vi.fn(async()=>Response.json({}));
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date());
+    expect(spy).not.toHaveBeenCalled();
+    const stored = await entryConfig('codex');
+    expect(stored).toMatchObject({refresh_token:'refresh-1'}); // token untouched
+    vi.unstubAllGlobals();
+  });
+  it('refreshes a stale-but-healthy entry once the snapshot is older than 25s', async () => {
+    await seedVault('codex','api_key',{oauth:true,access_token:'stale',refresh_token:'refresh-1',expires_at:'2000-01-01T00:00:00.000Z'},'ChatGPT Plan');
+    await db.prepare("INSERT INTO snapshots (provider_id,display_name,source,status,remaining_percent,updated_at) VALUES ('codex','ChatGPT Plan','cloud','ok',60,?)").bind(new Date(Date.now() - 40_000).toISOString()).run();
+    const spy = vi.fn(async(input:any)=>String(input).endsWith('/oauth/token') ? Response.json({access_token:'fresh',refresh_token:'refresh-2',expires_in:3600}) : Response.json({rate_limit:{primary_window:{used_percent:10}}}));
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date());
+    expect(spy).toHaveBeenCalled();
+    expect(await entryConfig('codex')).toMatchObject({refresh_token:'refresh-2'});
+    vi.unstubAllGlobals();
+  });
+  it('refreshes a fresh OAuth entry when forced by a single-entry refresh', async () => {
+    await seedVault('codex','api_key',{oauth:true,access_token:'good',refresh_token:'refresh-1',expires_at:'2099-01-01T00:00:00.000Z'},'ChatGPT Plan');
+    await db.prepare("INSERT INTO snapshots (provider_id,display_name,source,status,remaining_percent,updated_at) VALUES ('codex','ChatGPT Plan','cloud','ok',60,?)").bind(new Date().toISOString()).run();
+    const spy = vi.fn(async()=>Response.json({rate_limit:{primary_window:{used_percent:10}}}));
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date(), 'codex');
+    expect(spy).toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+  it('refreshes and retries wham/usage on a 403 when a refresh token is present', async () => {
+    await seedVault('codex','api_key',{oauth:true,access_token:'expired',refresh_token:'refresh-1',expires_at:'2099-01-01T00:00:00.000Z'},'ChatGPT Plan');
+    const tokens:string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async(input:any, init:any={})=>{
+      const url = String(input);
+      if(url.endsWith('/oauth/token')) return Response.json({access_token:'fresh',refresh_token:'refresh-2',expires_in:3600});
+      tokens.push((init.headers as any).Authorization);
+      if((init.headers as any).Authorization !== 'Bearer fresh') return new Response('forbidden',{status:403});
+      return Response.json({rate_limit:{primary_window:{used_percent:30}}});
+    }));
+    await refresh(env, new Date(), 'codex');
+    expect(tokens).toEqual(['Bearer expired','Bearer fresh']);
+    expect(await entryConfig('codex')).toMatchObject({access_token:'fresh',refresh_token:'refresh-2'});
+    expect((await snapshot('codex')).status).toBe('ok');
     vi.unstubAllGlobals();
   });
 });

@@ -73,7 +73,7 @@ export const TEMPLATES: ProviderTemplate[] = [
     group: 'api',
     kind: 'api_key',
     providerId: 'claudeplatform',
-    defaults: {},
+    defaults: { monthlyBudgetUSD: '100', resetDayOfMonth: '1' },
   },
   {
     id: 'refuseless',
@@ -199,6 +199,7 @@ export function renderEmptyDashboard(): Html {
 /** The two-word action shown at the right of each Add account row. */
 export function addAccountAction(template: ProviderTemplate): string {
   if (template.id === 'grok') return 'Token';
+  if (template.id === 'opendesign') return 'Cookie';
   if (template.group === 'plan') return 'Sign in';
   return 'API key';
 }
@@ -331,6 +332,34 @@ export function renderTemplateForm(state: TemplateFormState): Html {
     <p class="field-hint">Project keys (sk-proj-...) cannot read organization costs.</p>
   `;
 
+  /* Claude Platform accepts either a Console admin key or a copied sessionKey cookie. */
+  const claudePlatformKeyField = (): Html =>
+    field('secret', 'Admin key (sk-ant-admin-...) or sessionKey', state.secret, {
+      type: 'password',
+      autocomplete: 'off',
+      placeholder: state.editing ? 'Unchanged' : 'sk-ant-admin-...',
+      required: true,
+    });
+
+  /* Optional monthly budget: leave blank to track prepaid credits only. */
+  const optionalBudgetRow = (): Html => html`
+    <div class="form-row">
+      ${field('budget', 'Monthly budget (USD)', state.budget, {
+        type: 'number',
+        inputmode: 'decimal',
+        min: '1',
+        placeholder: '100',
+      })}
+      ${field('resetDay', 'Reset day (1-31)', state.resetDay, {
+        type: 'number',
+        inputmode: 'numeric',
+        min: '1',
+        max: '31',
+        placeholder: '1',
+      })}
+    </div>
+  `;
+
   return html`
     <form class="form-grid template-form" data-form="template" novalidate style="--accent:${brand.accent}">
       ${
@@ -359,13 +388,28 @@ export function renderTemplateForm(state: TemplateFormState): Html {
       }
 
       ${
-        state.templateId === 'claudeplatform' ||
+        state.templateId === 'claudeplatform'
+          ? html`${claudePlatformKeyField()}${optionalBudgetRow()}`
+          : null
+      }
+
+      ${
+        state.templateId === 'opendesign'
+          ? field('secret', 'Session cookie', state.secret, {
+              type: 'password',
+              autocomplete: 'off',
+              placeholder: state.editing ? 'Unchanged' : 'Paste session cookie',
+              required: true,
+            })
+          : null
+      }
+
+      ${
         state.templateId === 'refuseless' ||
         state.templateId === 'openrouter' ||
         state.templateId === 'deepseek' ||
         state.templateId === 'commandcode' ||
-        state.templateId === 'opencode' ||
-        state.templateId === 'opendesign'
+        state.templateId === 'opencode'
           ? keyField('API Key', '')
           : null
       }
@@ -404,6 +448,12 @@ export function renderTemplateForm(state: TemplateFormState): Html {
           ${state.busy ? 'Saving' : 'Save'}
         </button>
       </div>
+
+      ${
+        state.templateId === 'opendesign'
+          ? renderSheetLink('open-mac-sync', 'Or sync from Mac')
+          : null
+      }
     </form>
   `;
 }
@@ -708,7 +758,45 @@ export function parseTemplateForm(state: TemplateFormState): TemplateParse {
   }
 
   if (template.kind === 'api_key') {
-    if (!secret) return { ok: false, message: 'API Key is required.', field: 'secret' };
+    if (!secret) {
+      const label = template.id === 'opendesign' ? 'Session cookie' : 'API Key';
+      return { ok: false, message: `${label} is required.`, field: 'secret' };
+    }
+    /* Claude Platform: an optional monthly budget turns the balance read into a
+       spend-vs-budget figure; both fields stay on the existing api_key kind so
+       no vault schema change is needed. */
+    if (template.id === 'claudeplatform') {
+      const budget = state.budget.trim();
+      const resetDay = state.resetDay.trim();
+      const config: Record<string, unknown> = { secret };
+      if (budget) {
+        const amount = Number(budget);
+        if (!Number.isFinite(amount) || amount <= 0) {
+          return { ok: false, message: 'Enter an amount above 0.', field: 'budget' };
+        }
+        config.monthlyBudgetUSD = amount;
+        if (resetDay) {
+          const day = Number(resetDay);
+          if (!Number.isInteger(day) || day < 1 || day > 31) {
+            return { ok: false, message: 'Reset day must be 1 to 31.', field: 'resetDay' };
+          }
+          config.resetDayOfMonth = day;
+        } else {
+          config.resetDayOfMonth = 1;
+        }
+      } else if (resetDay) {
+        return { ok: false, message: 'Enter a monthly budget first.', field: 'budget' };
+      }
+      return {
+        ok: true,
+        body: {
+          provider_id: template.providerId,
+          label: template.title,
+          kind: 'api_key',
+          config,
+        },
+      };
+    }
     return {
       ok: true,
       body: {
