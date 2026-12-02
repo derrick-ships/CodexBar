@@ -1,6 +1,6 @@
 import { attr, html, type Html } from '../../lib/html';
 import { icons } from '../../lib/icons';
-import { money, percent, prettyProvider, providerName, resetLine, updatedAgo } from '../../lib/format';
+import { absoluteTime, money, percent, prettyProvider, relativeTime, resetLine, updatedAgo } from '../../lib/format';
 import {
   accountSlug,
   baseProviderId,
@@ -81,7 +81,7 @@ function statusText(status: Snapshot['status']): string {
 function heroValue(snapshot: Snapshot, pct: number | null): string | null {
   if (snapshot.remaining_usd !== null) return money(snapshot.remaining_usd);
   if (pct !== null) return percent(pct);
-  if (snapshot.status === 'error') return null;
+  if (snapshot.status === 'error' && !snapshot.last_success_at) return null;
   if (snapshot.primary_label) return snapshot.primary_label;
   return null;
 }
@@ -102,7 +102,7 @@ function metricValue(snapshot: Snapshot, pct: number | null): string | null {
     return `${details.remaining_credits.toLocaleString('en-US')} credits`;
   }
   if (pct !== null) return `${percent(pct)} left`;
-  if (snapshot.status === 'error') return null;
+  if (snapshot.status === 'error' && !snapshot.last_success_at) return null;
   return snapshot.primary_label;
 }
 
@@ -111,13 +111,13 @@ function metricValue(snapshot: Snapshot, pct: number | null): string | null {
  * credit card with a percent names the share left beside the dollar amount, so
  * the card shows both figures at once.
  */
-function metricLabel(snapshot: Snapshot, pct: number | null): string {
+function metricLabel(snapshot: Snapshot, pct: number | null, retained: boolean): string {
   const windowName = detailString(parsedDetails(snapshot), 'window');
   if (snapshot.measurement_kind === 'configured') return snapshot.limit_usd !== null ? 'Configured budget' : 'Configuration';
   if (snapshot.measurement_kind === 'budget_headroom') return snapshot.remaining_usd !== null ? 'Budget remaining' : 'Spending';
   if (snapshot.measurement_kind === 'balance') return 'Balance';
   if (windowName) return windowName;
-  if (snapshot.remaining_usd !== null && pct !== null) return `${percent(pct)} left`;
+  if (snapshot.remaining_usd !== null && pct !== null) return retained ? 'Remaining' : `${percent(pct)} left`;
   return limitLabel(snapshot);
 }
 
@@ -166,14 +166,11 @@ export function limitLabel(snapshot: Snapshot): string {
   const details = parsedDetails(snapshot);
   const windowName = detailString(details, 'window');
   if (windowName) return windowName;
+  const label = snapshot.primary_label?.trim();
+  if (snapshot.measurement_kind === 'quota' && label && !label.includes('%')) return label;
   if (snapshot.limit_usd !== null) return 'Credits';
   if (snapshot.status === 'error') return 'Status';
   return 'Remaining';
-}
-
-/** A readable name for a provider id, used on the Remove control's label. */
-function nameFor(providerId: string): string {
-  return brandFor(providerId).name;
 }
 
 /** "Sign in again" for the OAuth plan providers, otherwise "Update credentials". */
@@ -187,7 +184,7 @@ export function credentialActionLabel(providerId: string): string {
  * remove it outright. They carry their own `data-action`, so a tap routes to
  * the credential/remove handler and never bubbles into the expand toggle.
  */
-export function renderCardActions(providerId: string): Html {
+export function renderCardActions(providerId: string, accountName = cardAccountName({ provider_id: providerId, display_name: '' })): Html {
   const label = credentialActionLabel(providerId);
   return html`
     <div class="card-actions">
@@ -196,6 +193,7 @@ export function renderCardActions(providerId: string): Html {
         class="btn btn-secondary btn-sm card-action"
         data-action="update-credentials"
         data-provider="${providerId}"
+        aria-label="${label} for ${accountName}"
       >
         ${label}
       </button>
@@ -204,7 +202,7 @@ export function renderCardActions(providerId: string): Html {
         class="btn btn-danger btn-sm card-action"
         data-action="remove-provider"
         data-provider="${providerId}"
-        aria-label="Remove ${nameFor(providerId)}"
+        aria-label="Remove ${accountName}"
       >
         Remove
       </button>
@@ -212,14 +210,14 @@ export function renderCardActions(providerId: string): Html {
   `;
 }
 
-/** A human account tag: the display name after ` · `, else a readable slug. */
+/** Cloud labels use a middle dot. The native Mac sync uses an em dash. */
+function accountLabelParts(snapshot: Pick<Snapshot, 'provider_id' | 'display_name'>): string[] {
+  return providerDisplayName(snapshot.provider_id, snapshot.display_name).split(/ (?:·|—) (.*)/s, 2);
+}
+
 export function accountTag(snapshot: Pick<Snapshot, 'provider_id' | 'display_name'>): string | null {
-  const display = providerDisplayName(snapshot.provider_id, snapshot.display_name);
-  const dot = display.indexOf(' · ');
-  if (dot !== -1) {
-    const tag = display.slice(dot + 3).trim();
-    if (tag) return tag;
-  }
+  const tag = accountLabelParts(snapshot)[1]?.trim();
+  if (tag) return tag;
   const slug = accountSlug(snapshot.provider_id);
   return slug ? prettyProvider(slug) : null;
 }
@@ -229,28 +227,46 @@ export function accountTag(snapshot: Pick<Snapshot, 'provider_id' | 'display_nam
  * `openai:work` / "OpenAI API · Work", so the tag reads separately from the name.
  */
 export function baseCardName(snapshot: Pick<Snapshot, 'provider_id' | 'display_name'>): string {
-  const display = providerDisplayName(snapshot.provider_id, snapshot.display_name);
-  const dot = display.indexOf(' · ');
-  const name = dot !== -1 ? display.slice(0, dot).trim() : display;
-  if (name) return name;
-  return providerName('', baseProviderId(snapshot.provider_id));
+  return accountLabelParts(snapshot)[0]?.trim() || brandFor(snapshot.provider_id).name;
 }
 
-export function renderProviderCard(snapshot: Snapshot, index: number, openDetails: boolean): Html {
+export function cardAccountName(snapshot: Pick<Snapshot, 'provider_id' | 'display_name'>): string {
+  return [baseCardName(snapshot), accountTag(snapshot)].filter(Boolean).join(' ');
+}
+
+export function cardTimeLabels(snapshot: Snapshot, offline = false) {
+  const historical = offline || snapshot.status !== 'ok';
+  // Legacy errors record when the fetch failed, which cannot date a retained value.
+  const observedAt = snapshot.last_success_at === undefined && snapshot.status !== 'error'
+    ? snapshot.updated_at : snapshot.last_success_at;
+  const age = relativeTime(observedAt);
+  let observation = 'No successful reading';
+  if (age !== 'Never') observation = historical ? `Last known · ${age}` : updatedAgo(observedAt);
+  else if (snapshot.last_success_at !== null) observation = 'Unverified · age unknown';
+
+  let reset = resetLine(snapshot.reset_at) ?? 'No reset';
+  if (historical && snapshot.reset_at && Number.isFinite(Date.parse(snapshot.reset_at))) {
+    reset = `Scheduled reset · ${absoluteTime(snapshot.reset_at)}`;
+  }
+  return { reset, observation };
+}
+
+export function renderProviderCard(snapshot: Snapshot, index: number, openDetails: boolean, offline = false): Html {
   const brand = cardBrand(snapshot);
   const key = providerKey(snapshot.provider_id);
   const name = baseCardName(snapshot);
   const tag = accountTag(snapshot);
-  const pct = remainingPercent(snapshot);
+  const accountName = cardAccountName(snapshot);
+  const retained = offline || snapshot.status !== 'ok';
+  const hasReading = snapshot.last_success_at !== null;
+  const pct = hasReading ? remainingPercent(snapshot) : null;
   const panelId = `provider-details-${index}`;
-  const hero = heroValue(snapshot, pct);
-  const metric = metricValue(snapshot, pct);
+  const hero = hasReading ? heroValue(snapshot, pct) : null;
+  const metric = hasReading ? metricValue(snapshot, pct) : null;
+  const amount = metric ? html`<span class="hero metric">${metric}</span>` : null;
   const tier = tierLabel(snapshot);
-  const limit = metricLabel(snapshot, pct);
-  const showBar = pct !== null;
-  const resets = resetLine(snapshot.reset_at);
-  const observedAt = snapshot.last_success_at === undefined ? snapshot.updated_at : snapshot.last_success_at;
-  const updated = observedAt ? updatedAgo(observedAt) : 'No successful reading';
+  const limit = metricLabel(snapshot, pct, retained);
+  const { reset, observation } = cardTimeLabels(snapshot, offline);
   const error = cardError(snapshot);
 
   return html`
@@ -258,6 +274,7 @@ export function renderProviderCard(snapshot: Snapshot, index: number, openDetail
       class="card provider"
       data-status="${snapshot.status}"
       data-provider="${key}"
+      ${attr(retained && 'data-retained')}${attr(offline && 'data-offline')}
       style="--accent:${brand.accent}"
       aria-labelledby="provider-name-${index}"
     >
@@ -288,9 +305,12 @@ export function renderProviderCard(snapshot: Snapshot, index: number, openDetail
 
         <span class="limit-row">
           <span class="limit-label">${limit}</span>
-          ${metric
-            ? html`<span class="hero metric">${metric}</span>`
-            : html`<span class="hero metric hero-muted" aria-hidden="true">—</span>`}
+          ${retained
+            ? html`<span class="retained-metric">
+                <span class="reading-age" data-card-observation>${observation}</span>
+                ${amount}
+              </span>`
+            : amount ?? html`<span class="hero metric hero-muted" aria-hidden="true">—</span>`}
         </span>
 
         ${
@@ -304,30 +324,30 @@ export function renderProviderCard(snapshot: Snapshot, index: number, openDetail
         }
 
         ${
-          showBar
+          pct !== null
             ? html`
                 <span
                   class="bar"
                   role="progressbar"
-                  aria-label="${name} remaining"
+                  aria-label="${accountName} remaining"
                   aria-valuemin="0"
                   aria-valuemax="100"
-                  aria-valuenow="${Math.round(pct ?? 0)}"
-                  aria-valuetext="${percent(pct)} remaining"
+                  aria-valuenow="${pct}"
+                  aria-valuetext="${retained ? 'Previously reported, ' : ''}${percent(pct)} remaining"
                 >
-                  <span class="bar-fill" style="width:${pct ?? 0}%"></span>
+                  <span class="bar-fill" style="width:${pct}%"></span>
                 </span>
               `
             : null
         }
 
         <span class="card-foot">
-          <span class="foot-item">${resets ?? 'No reset'}</span>
-          <span class="foot-sep" aria-hidden="true">·</span>
-          <span class="foot-item">${updated}</span>
+          <span class="foot-item" data-card-reset>${reset}</span>
+          ${retained ? null : html`<span class="foot-sep" aria-hidden="true">·</span>
+            <span class="foot-item" data-card-observation>${observation}</span>`}
         </span>
       </button>
-      ${snapshot.status === 'error' ? html`<div class="card-actions error-actions">${renderCardActions(snapshot.provider_id)}</div>` : null}
+      ${snapshot.status === 'error' ? html`<div class="card-actions error-actions">${renderCardActions(snapshot.provider_id, accountName)}</div>` : null}
       <div class="details" id="${panelId}" ${attr(!openDetails && 'hidden')}>
          ${openDetails ? html`<dl>
                   ${
@@ -336,7 +356,7 @@ export function renderProviderCard(snapshot: Snapshot, index: number, openDetail
                       : null
                   }
                   ${
-                    snapshot.limit_usd !== null
+                    hasReading && snapshot.limit_usd !== null
                       ? html`<dt>Limit</dt><dd>${money(snapshot.limit_usd)}</dd>`
                       : null
                   }
@@ -349,7 +369,7 @@ export function renderProviderCard(snapshot: Snapshot, index: number, openDetail
                       : null
                   }
                 </dl>
-                ${snapshot.status === 'error' ? null : renderCardActions(snapshot.provider_id)}` : null}
+                ${snapshot.status === 'error' ? null : renderCardActions(snapshot.provider_id, accountName)}` : null}
       </div>
     </article>
   `;
@@ -366,13 +386,13 @@ export function orderedSnapshots(snapshots: Snapshot[]): Snapshot[] {
   return Array.from(groups.values()).flat();
 }
 
-export function renderProviderList(snapshots: Snapshot[], open: Set<string>): Html {
+export function renderProviderList(snapshots: Snapshot[], open: Set<string>, offline = false): Html {
   if (snapshots.length === 0) {
     /* No dead empty card: the live template grid is the empty state. */
     return renderEmptyDashboard();
   }
   return html`<div class="grid" role="list">${orderedSnapshots(snapshots).map(
     (snapshot, index) =>
-      html`<div role="listitem" data-account="${snapshot.provider_id}">${renderProviderCard(snapshot, index, open.has(snapshot.provider_id))}</div>`,
+      html`<div role="listitem" data-account="${snapshot.provider_id}">${renderProviderCard(snapshot, index, open.has(snapshot.provider_id), offline)}</div>`,
   )}</div>`;
 }

@@ -14,6 +14,7 @@ export function percent(value: number | null | undefined): string {
   const clamped = Math.min(100, Math.max(0, value));
   // One decimal only when it adds information: 18%, not 18.0%.
   const rounded = Math.round(clamped * 10) / 10;
+  if (clamped > 0 && rounded === 0) return 'Less than 0.1%';
   const label = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
   return `${label}%`;
 }

@@ -356,14 +356,32 @@ svg.mark {
   cursor: progress;
 }
 
-.icon-btn.is-spinning svg {
-  animation: spin 900ms linear infinite;
+.refresh-button > span { display: none; }
+.refresh-button[data-phase="idle"] .refresh-idle,
+.refresh-button[data-phase="checking"] .refresh-checking,
+.refresh-button[data-phase="done"] .refresh-done { display: inline-flex; }
+.refresh-button[data-phase="checking"] { cursor: progress; }
+.refresh-button[data-phase="done"] {
+  color: var(--accent);
+  background: color-mix(in oklab, var(--accent) 12%, var(--surface));
 }
 
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
+@media (prefers-reduced-motion: no-preference) {
+  .refresh-checking .logo-tile {
+    animation: read-tile 850ms ease-out infinite alternate;
   }
+  .refresh-checking .logo-tile:nth-child(3n + 2) { animation-delay: -160ms; }
+  .refresh-checking .logo-tile:nth-child(3n) { animation-delay: -320ms; }
+  @keyframes read-tile {
+    from { opacity: .45; }
+    to { opacity: 1; }
+  }
+  .refresh-done path,
+  [data-copy-state="copied"] svg path {
+    stroke-dasharray: 26;
+    animation: draw-confirmation 200ms cubic-bezier(.22, 1, .36, 1);
+  }
+  @keyframes draw-confirmation { from { stroke-dashoffset: 26; } to { stroke-dashoffset: 0; } }
 }
 
 /* ---------- Cards ---------- */
@@ -379,9 +397,7 @@ svg.mark {
   box-shadow: var(--shadow);
 }
 
-/* ---------- Summary ----------
-   One glanceable band: total remaining, active count and sync dot share a
-   baseline, so the dashboard opens on one crisp figure, not a stack of stats. */
+/* ---------- Dashboard summary ---------- */
 
 .summary {
   display: flex;
@@ -396,7 +412,6 @@ svg.mark {
   box-shadow: none;
 }
 
-/* Label left, live meta right on one quiet line; the total owns its own row. */
 .summary-head {
   display: flex;
   align-items: center;
@@ -439,6 +454,19 @@ svg.mark {
 .summary-meta[data-sync="offline"] {
   color: var(--bad);
 }
+
+.summary-detail, .summary-secondary {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.summary-detail {
+  display: grid;
+  gap: var(--space-xs);
+}
+
+.summary-secondary { color: var(--muted); }
 
 /* ---------- Provider grid ---------- */
 
@@ -999,11 +1027,6 @@ svg.mark {
   appearance: none;
 }
 
-.template-filter::-webkit-search-cancel-button {
-  -webkit-appearance: none;
-  appearance: none;
-}
-
 .template-empty {
   padding: 2rem 0.5rem;
   color: var(--muted);
@@ -1116,65 +1139,25 @@ svg.mark {
   }
 }
 
-/* Empty dashboard: the grid is the first thing a thumb can reach. */
-.stack.empty-deck {
-  flex: 1;
-  justify-content: flex-start;
-}
-
-.thumb-deck {
-  display: flex;
-  flex-direction: column;
-  padding-bottom: max(3rem, env(safe-area-inset-bottom));
-}
-
-.template-sections {
-  display: flex;
-  flex-direction: column;
-  gap: 1.5rem;
-}
-
-.template-section {
-  display: flex;
-  flex-direction: column;
-  gap: 0.65rem;
-}
-
-.template-section-title {
-  font-size: 1.2rem;
-  font-weight: 700;
-  color: var(--text);
-}
-
-.template-grid {
+/* The first-run dashboard shares the filter and provider rows with Add account. */
+.first-account {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(14rem, 100%), 1fr));
-  gap: 1px var(--space-md);
-}
-
-.template-card {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  min-height: var(--tap);
+  align-content: start;
   gap: var(--space-sm);
-  padding: var(--space-sm) var(--space-xs);
-  border: 0;
-  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+
+.first-account h1 {
+  font-size: 1.65rem;
+  line-height: 1.2;
+  text-wrap: balance;
+}
+
+.first-account .template-search {
+  position: static;
+  max-width: 32rem;
+  padding: var(--space-sm) 0 0;
   background: transparent;
-  text-align: left;
-  cursor: pointer;
-}
-
-.template-card:hover {
-  background: var(--surface-raised);
-}
-
-.template-title {
-  overflow-wrap: anywhere;
-  font-size: 1rem;
-  font-weight: 700;
-  letter-spacing: -0.01em;
 }
 
 /* ---------- Connect Mac sheet ---------- */
@@ -1364,6 +1347,7 @@ svg.mark {
 }
 
 .entry-title {
+  text-wrap: balance;
   font-weight: 700;
   overflow-wrap: anywhere;
 }
@@ -1496,6 +1480,24 @@ svg.mark {
 .limit-row { flex-wrap: wrap; }
 .provider-hit > .limit-row { margin-block-start: var(--space-sm); }
 
+.retained-metric {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  gap: var(--space-xs);
+}
+
+.reading-age {
+  font-size: 0.95rem;
+  font-weight: 650;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.provider[data-retained] .hero { color: var(--muted); }
+.provider[data-retained] .bar-fill { background: var(--muted); }
+
 .settings .stack {
   gap: 0;
   border-block-start: 1px solid var(--border);
@@ -1555,13 +1557,18 @@ svg.mark {
   .stack:has(> .summary) > .form-error { grid-column: 1 / -1; }
   .summary { position: sticky; top: 5rem; }
   .summary-head { flex-direction: column; align-items: flex-start; }
-  .settings, .template-sections {
+  .settings {
     display: grid;
     grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
     align-items: start;
     gap: var(--space-xl);
   }
-  .template-sections { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+  .first-account .sheet-groups {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+    gap: var(--space-xl);
+    align-items: start;
+  }
   .settings .section:last-child { grid-column: 1 / -1; align-items: flex-start; }
   .settings .section:last-child .btn { width: auto; }
   .sheet-layer { justify-content: center; padding: var(--space-lg); }
@@ -1577,7 +1584,12 @@ svg.mark {
 }
 
 .account-groups { display: grid; gap: var(--space-md); }
-.account-group-title { margin-bottom: var(--space-sm); font-size: 1.05rem; }
+.settings .section-title { font-size: 1.5rem; }
+.account-group-title {
+  margin-bottom: var(--space-sm);
+  font-size: 1.15rem;
+  line-height: 1.3;
+}
 
 @media (max-width: 28em) {
   .topbar-actions { flex-wrap: wrap; max-width: 100%; gap: 0; }

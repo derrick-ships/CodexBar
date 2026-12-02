@@ -413,11 +413,11 @@ async function openDesignSnapshot(config:Record<string,unknown>, s:Snapshot) {
     return {used,limit,percent:clampPercent(used,limit),reset_at:isoDate(matches[0].resetsAt)};
   };
   const primary = pick(18000), secondary = pick(604800);
-  const lane = primary ?? secondary;
+  const lane = primary && secondary ? (primary.percent <= secondary.percent ? primary : secondary) : primary ?? secondary;
   if(!lane) throw new Error('OpenDesign subscription usage is unavailable for this workspace');
   s.remaining_percent = lane.percent;
   s.reset_at = lane.reset_at;
-  s.primary_label = primary ? '5-hour' : 'Weekly';
+  s.primary_label = lane === primary ? '5-hour' : 'Weekly';
   s.details_json = JSON.stringify({workspace_id:id,workspace_name:typeof workspace?.workspaceName === 'string' ? workspace.workspaceName : null,tier:typeof usage.tier === 'string' ? usage.tier : (typeof workspace?.personalMembershipTier === 'string' ? workspace.personalMembershipTier : null),unit:'credits',five_hour:primary,weekly:secondary});
 }
 

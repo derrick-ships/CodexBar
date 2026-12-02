@@ -1,6 +1,6 @@
 import { attr, html, type Html } from '../../lib/html';
 import { icons } from '../../lib/icons';
-import { relativeTime } from '../../lib/format';
+import { absoluteTime, relativeTime } from '../../lib/format';
 import { baseProviderId, brandFor, providerMark } from '../../lib/providers';
 import type { DeviceToken, VaultEntry } from '../../lib/types';
 
@@ -117,7 +117,9 @@ function renderToken(token: DeviceToken): Html {
     <li class="card token-row">
       <div>
         <p class="entry-title">${token.name}</p>
-        <p class="entry-sub">${relativeTime(token.created_at)}</p>
+        <p class="entry-sub">${token.last_seen_at
+          ? html`Last seen <time datetime="${token.last_seen_at}" title="${absoluteTime(token.last_seen_at)}">${relativeTime(token.last_seen_at).toLowerCase()}</time>`
+          : 'Waiting for first sync'}</p>
       </div>
       <button
         type="button"
@@ -154,7 +156,8 @@ export function renderSettings(state: SettingsState): Html {
           type="button"
           class="btn btn-primary btn-block"
           data-action="new-code"
-          ${attr(state.creatingToken && 'disabled aria-busy="true"')}
+          aria-busy="${state.creatingToken}"
+          ${attr((state.creatingToken || state.loadingTokens) && 'disabled')}
         >
           ${state.creatingToken ? 'Creating' : 'New Code'}
         </button>
@@ -164,6 +167,8 @@ export function renderSettings(state: SettingsState): Html {
           : state.tokens.length === 0
             ? null
             : html`<ul class="stack">${state.tokens.map(renderToken)}</ul>`}
+        ${state.tokens.length || state.tokenError ? html`<button type="button" class="section-action" data-action="reload"
+          ${attr((state.loadingTokens || state.creatingToken) && 'disabled')}>${icons.refresh()}Check Mac connection</button>` : null}
       </section>
 
       <section class="section">

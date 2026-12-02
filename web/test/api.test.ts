@@ -138,6 +138,17 @@ describe('Sliding 90-day sessions',()=>{
 });
 
 describe('audit regressions',()=>{
+  it.each(['/api/sync', '/api/api/sync'])('records Mac contact separately from usage on %s', async(path) => {
+    const created = await (await logged('/api/device-tokens', 'POST', { name: 'Office Mac' })).json() as { token: string };
+    const devices = async () => (await logged('/api/device-tokens')).json();
+    expect(await devices()).toMatchObject([{ name: 'Office Mac', last_seen_at: null }]);
+    expect((await logged(path, 'POST', [])).status).toBe(401);
+    expect((await request(path, 'POST', [], { Authorization: 'Bearer wrong' })).status).toBe(401);
+    expect((await request(path, 'POST', [], { Authorization: 'Bearer ' + created.token })).status).toBe(200);
+    expect(await devices()).toMatchObject([{ name: 'Office Mac', last_seen_at: expect.any(String) }]);
+    expect(await (await logged('/api/dashboard')).json()).toMatchObject({ summary: { last_mac_sync_at: null } });
+  });
+
   it('saves two named accounts, rejects duplicate creation and removes only the requested credential', async()=>{
     vi.stubGlobal('fetch',vi.fn(async()=>Response.json({creditCount:17})));
     try {

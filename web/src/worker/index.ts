@@ -18,7 +18,8 @@ type Sink = {sessionCookie:string|null};
 async function handler(r:Request, env:Env, sink:Sink):Promise<Response> { const url=new URL(r.url), p=url.pathname, method=r.method;
  if(!p.startsWith('/api/')) return env.ASSETS.fetch(r);
  if(p.startsWith('/api/auth/')) { if(method==='POST' && r.headers.has('Origin') && r.headers.get('Origin')!==url.origin) return bad('Forbidden',403); return auth(r,env); }
- if(p==='/api/sync' && method==='POST') return acceptMacSync(r,env);
+ // Older pairing screens supplied a base URL ending in /api to clients that append /api/sync.
+ if((p==='/api/sync' || p==='/api/api/sync') && method==='POST') return acceptMacSync(r,env);
  const authed=await session(r,env); if(!authed) return bad('Unauthorized',401); const user=authed.user;
  // A session inside its sliding window was just extended; hand the refreshed
  // cookie to the outer fetch so it rides on whatever response this route returns.

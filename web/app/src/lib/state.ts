@@ -92,6 +92,7 @@ export interface AppState {
   theme: Theme;
   dashboard: DashboardResponse | null;
   dashboardError: string | null;
+  dashboardConfirmed: boolean;
   refreshing: boolean;
   settings: SettingsCache;
   /** True once vault entries and device tokens have been fetched for this session. */
@@ -132,6 +133,7 @@ export function initialAppState(theme: Theme, offline: boolean): AppState {
     theme,
     dashboard: null,
     dashboardError: null,
+    dashboardConfirmed: false,
     refreshing: false,
     settings: emptySettings(),
     settingsLoaded: false,
@@ -159,6 +161,7 @@ function signedOut(state: AppState): AppState {
     screen: { kind: 'gate', error: null },
     dashboard: null,
     dashboardError: null,
+    dashboardConfirmed: false,
     refreshing: false,
     settings: emptySettings(),
     settingsLoaded: false,
@@ -198,6 +201,7 @@ export function reduceState(state: AppState, event: AppEvent): AppState {
         ...state,
         theme: event.theme,
         dashboard: event.cached,
+        dashboardConfirmed: false,
         screen: event.cached ? { kind: 'dashboard' } : { kind: 'loading' },
       };
 
@@ -206,6 +210,7 @@ export function reduceState(state: AppState, event: AppEvent): AppState {
       return {
         ...state,
         dashboard: event.dashboard,
+        dashboardConfirmed: !state.offline,
         dashboardError: null,
         screen: state.screen.kind === 'loading' || state.screen.kind === 'error' ? { kind: 'dashboard' } : state.screen,
       };
@@ -214,6 +219,7 @@ export function reduceState(state: AppState, event: AppEvent): AppState {
       return {
         ...state,
         dashboardError: event.message,
+        dashboardConfirmed: false,
         screen: state.dashboard ? state.screen : { kind: 'error', message: event.message },
       };
 
@@ -306,7 +312,7 @@ export function reduceState(state: AppState, event: AppEvent): AppState {
       return { ...state, theme: state.theme === 'dark' ? 'light' : 'dark' };
 
     case 'SET_OFFLINE':
-      return { ...state, offline: event.offline };
+      return { ...state, offline: event.offline, dashboardConfirmed: state.dashboardConfirmed && !event.offline };
 
     case 'UNAUTH_401':
     case 'SIGN_OUT':

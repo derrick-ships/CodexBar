@@ -1,7 +1,8 @@
 import { html, type Html } from '../../lib/html';
+import { renderMacCode, renderMacInstructions, renderWorkerUrl } from './mac-pairing';
 import { icons } from '../../lib/icons';
 
-export function renderSecretDialog(token: string, copied: boolean): Html {
+export function renderSecretDialog(token: string, copied: boolean, workerUrl = ''): Html {
   return html`
     <div class="modal-inner">
       <div class="modal-head">
@@ -15,17 +16,9 @@ export function renderSecretDialog(token: string, copied: boolean): Html {
           ${icons.close()}
         </button>
       </div>
-      <div class="secret-box">
-        <code class="secret-value" id="secret-value">${token}</code>
-        <button
-          type="button"
-          class="btn btn-primary btn-block"
-          data-action="copy-token"
-          data-token="${token}"
-        >
-          ${copied ? icons.check() : icons.copy()}${copied ? 'Copied' : 'Copy'}
-        </button>
-      </div>
+      ${renderMacInstructions()}
+      ${workerUrl ? renderWorkerUrl(workerUrl) : null}
+      ${renderMacCode(token, copied, 'copy-token')}
     </div>
   `;
 }

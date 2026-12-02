@@ -21,10 +21,10 @@ import {
   type NewSecret,
   type SettingsCache,
 } from './lib/state';
+import { copyWithFeedback } from './ui/components/copy-feedback';
 import { renderTopbar, type TopbarView } from './ui/components/topbar';
-import { resetLine, updatedAgo } from './lib/format';
 import { renderGate } from './ui/components/gate';
-import { orderedSnapshots, renderProviderCard, renderProviderList } from './ui/components/provider-card';
+import { cardTimeLabels, orderedSnapshots, renderProviderCard, renderProviderList } from './ui/components/provider-card';
 import { renderSummary } from './ui/components/summary';
 import { renderSettings } from './ui/components/settings';
 import { renderSecretDialog } from './ui/components/secrets-dialog';
@@ -46,6 +46,7 @@ import {
   templateFormFor,
   templateFormSheetTitle,
   templateRoute,
+  type PickerLocation,
   type TemplateFormState,
   type TemplateId,
 } from './ui/components/templates';
@@ -104,7 +105,7 @@ function renderDashboard(background = false): Html {
         ${state.dashboardError
           ? html`<p class="form-error" role="alert">${state.dashboardError}</p>`
           : null}
-        ${renderEmptyDashboard()}
+        ${renderEmptyDashboard(pickerQueries['first-account'])}
       </main>
     `;
   }
@@ -113,10 +114,18 @@ function renderDashboard(background = false): Html {
       ${state.dashboardError
         ? html`<p class="form-error" role="alert">${state.dashboardError}</p>`
         : null}
-      ${renderSummary(data.summary, { offline: state.offline })}
-      ${renderProviderList(data.snapshots, openDetails())}
+      ${dashboardSummary(data)}
+      ${renderProviderList(data.snapshots, openDetails(), showingSavedReadings())}
     </main>
   `;
+}
+
+function showingSavedReadings(): boolean {
+  return state.offline || !state.dashboardConfirmed;
+}
+
+function dashboardSummary(data: DashboardResponse): Html {
+  return renderSummary(data.summary, { snapshots: data.snapshots, offline: state.offline, cached: !state.dashboardConfirmed });
 }
 
 /** Which provider cards are expanded. Kept out of the union: it is view chrome, not a screen. */
@@ -125,18 +134,15 @@ function openDetails(): Set<string> {
   return expandedProviders;
 }
 
-/**
- * The Add account filter. View chrome, not screen data: it lives here so a
- * keystroke can repaint the list without breaking the reducer's focus rules.
- */
-let templateFilter = '';
+// Both pickers may be mounted at once. Keep each query with its own results.
+const pickerQueries: Record<PickerLocation, string> = { 'first-account': '', 'add-account': '' };
 
-/** Live-filter the Add account list without re-rendering the focused input. */
-function setTemplateFilter(query: string): void {
-  templateFilter = query;
-  const list = document.querySelector<HTMLElement>('[data-template-list]');
-  if (!list) return;
-  list.innerHTML = renderTemplateList(query).value;
+function setTemplateFilter(input: HTMLInputElement): void {
+  const location = input.dataset.picker;
+  if (location !== 'first-account' && location !== 'add-account') return;
+  pickerQueries[location] = input.value;
+  const list = document.getElementById(`${location}-results`);
+  if (list) list.innerHTML = renderTemplateList(input.value, location).value;
 }
 
 /** Keep the search box scroll position steady while a sheet is open. */
@@ -170,7 +176,7 @@ function renderBody(screen: AppScreen): Html {
         html`${renderTemplateForm(screen.form)}`,
       );
     case 'templates':
-      return renderTemplatesScreen(templateFilter);
+      return renderTemplatesScreen(pickerQueries['add-account']);
     case 'loading':
       return html`<main class="gate" id="main"><h1 class="gate-title">UsageBox</h1><p class="hint" role="status">Loading accounts…</p></main>`;
     case 'error':
@@ -230,9 +236,9 @@ function render(): void {
   if (state.newSecret) openModal();
   if (sheet) focusSheet();
   if (sheet && screen.kind === 'templates') focusTemplateFilter();
-  if (sheet && field?.id) {
+  if (field?.id && (sheet || field.dataset.picker === 'first-account')) {
     const replacement = document.getElementById(field.id);
-    if (replacement instanceof HTMLInputElement && replacement.form?.dataset.form === field.form?.dataset.form) {
+    if (replacement instanceof HTMLInputElement && !replacement.closest('[inert]') && replacement.form?.dataset.form === field.form?.dataset.form) {
       replacement.focus({ preventScroll: true });
       if (selection && selection[0] !== null && selection[1] !== null) {
         replacement.setSelectionRange(selection[0], selection[1]);
@@ -262,7 +268,7 @@ function focusSheet(): void {
 function renderModal(secret: NewSecret): Html {
   return html`
     <dialog class="modal" id="secret-modal" aria-labelledby="secret-title">
-      ${renderSecretDialog(secret.token, secret.copied)}
+      ${renderSecretDialog(secret.token, secret.copied, workerUrl())}
     </dialog>
   `;
 }
@@ -303,10 +309,12 @@ function dispatch(event: AppEvent): void {
   const hadSecret = !!state.newSecret;
   const focusedAction = focusSelector(document.activeElement);
   const previousDashboard = state.dashboard;
+  const wasShowingSaved = showingSavedReadings();
   state = reduceState(state, event);
   if (isSheetScreen(state.screen) && !hadSheet) sheetOpener = focusedAction;
   if (['OPEN_TEMPLATES', 'PICK_TEMPLATE', 'EDIT_TEMPLATE', 'OPEN_SETTINGS', 'CLOSE_FLOW', 'OPEN_MAC_SYNC'].includes(event.type)) flowVersion++;
   if (event.type === 'UNAUTH_401' || event.type === 'SIGN_OUT') {
+    window.clearTimeout(resetRefreshFeedback);
     sessionVersion++;
     dashboardRequest++;
     settingsRequest++;
@@ -314,13 +322,24 @@ function dispatch(event: AppEvent): void {
     flowVersion++;
     dashboardPending = false;
     expandedProviders.clear();
+    pickerQueries['first-account'] = '';
+    pickerQueries['add-account'] = '';
     clearDashboardCache(storage);
     stopPolling();
+  }
+  if (event.type === 'REFRESH_STARTED' || event.type === 'REFRESH_FINISHED' || event.type === 'REFRESH_FAILED') {
+    setRefreshPhase(state.refreshing ? 'checking' : 'idle', state.refreshing ? 'Checking accounts' : 'Refresh');
+    if (event.type !== 'REFRESH_FAILED') return;
+    if (state.screen.kind !== 'dashboard') {
+      announce(event.message);
+      return;
+    }
+    if (patchDashboard(previousDashboard, wasShowingSaved)) return;
   }
   if (event.type === 'TOGGLE_THEME') writeTheme(storage, state.theme);
   if (event.type === 'LOADED' || event.type === 'LOAD_FAILED' || event.type === 'SET_DASHBOARD_ERROR') {
     if (previousScreen === state.screen.kind && previousScreen !== 'dashboard' && previousScreen !== 'error') return;
-    if (previousScreen === 'dashboard' && state.screen.kind === 'dashboard' && patchDashboard(previousDashboard)) return;
+    if (previousScreen === 'dashboard' && state.screen.kind === 'dashboard' && patchDashboard(previousDashboard, wasShowingSaved)) return;
   }
   if (event.type === 'SET_SETTINGS' && state.screen.kind !== 'settings') return;
   render();
@@ -334,9 +353,9 @@ function dispatch(event: AppEvent): void {
 }
 
 /** Polls leave the shell and unchanged account controls mounted, preserving focus. */
-function patchDashboard(previous: DashboardResponse | null): boolean {
+function patchDashboard(previous: DashboardResponse | null, wasShowingSaved: boolean): boolean {
   const main = root.querySelector<HTMLElement>('main#main');
-  const list = main?.querySelector<HTMLElement>('[role="list"]');
+  const list = main?.querySelector<HTMLElement>(':scope > .grid[role="list"]');
   const data = state.dashboard;
   if (main && data?.snapshots.length === 0 && previous?.snapshots.length === 0 && !state.dashboardError) {
     main.querySelector(':scope > [role="alert"]')?.remove();
@@ -350,29 +369,32 @@ function patchDashboard(previous: DashboardResponse | null): boolean {
   else main.insertAdjacentHTML('afterbegin', html`<p role="alert" class="form-error">${state.dashboardError}</p>`.value);
 
   const summary = main.querySelector('.summary');
-  const nextSummary = renderSummary(data.summary, { offline: state.offline }).value.trim();
+  const nextSummary = dashboardSummary(data).value.trim();
   if (summary && summary.outerHTML !== nextSummary) summary.outerHTML = nextSummary;
 
   const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const focusedId = focused?.dataset.provider;
   const focusedAction = focused?.dataset.action;
   const rows = new Map(Array.from(list.children, item => [item.getAttribute('data-account'), item]));
+  const saved = showingSavedReadings();
   const previousRows = new Map(previous.snapshots.map(row => [row.provider_id, row]));
   orderedSnapshots(data.snapshots).forEach((row, index) => {
     const old = rows.get(row.provider_id);
     rows.delete(row.provider_id);
-    const reused = old && list.children[index] === old && JSON.stringify(previousRows.get(row.provider_id)) === JSON.stringify(row);
+    const reused = old && list.children[index] === old && wasShowingSaved === saved &&
+      JSON.stringify(previousRows.get(row.provider_id)) === JSON.stringify(row);
     if (reused) {
-      const times = old.querySelectorAll('.card-foot .foot-item');
-      const observedAt = row.last_success_at === undefined ? row.updated_at : row.last_success_at;
-      const labels = [resetLine(row.reset_at) ?? 'No reset', observedAt ? updatedAgo(observedAt) : 'No successful reading'];
-      times.forEach((el, i) => { if (el.textContent !== labels[i]) el.textContent = labels[i]; });
+      const labels = cardTimeLabels(row, saved);
+      const reset = old.querySelector('[data-card-reset]');
+      const observation = old.querySelector('[data-card-observation]');
+      if (reset && reset.textContent !== labels.reset) reset.textContent = labels.reset;
+      if (observation && observation.textContent !== labels.observation) observation.textContent = labels.observation;
       return;
     }
     const item = document.createElement('div');
     item.setAttribute('role', 'listitem');
     item.dataset.account = row.provider_id;
-    item.innerHTML = renderProviderCard(row, index, expandedProviders.has(row.provider_id)).value;
+    item.innerHTML = renderProviderCard(row, index, expandedProviders.has(row.provider_id), saved).value;
     old?.remove();
     list.insertBefore(item, list.children[index] ?? null);
   });
@@ -447,10 +469,38 @@ function stopPolling(): void {
   }
 }
 
+/** Update the control in place so a keyboard user can refresh again from the same spot. */
+function setRefreshPhase(phase: 'idle' | 'checking' | 'done', label: string): void {
+  const button = root.querySelector<HTMLButtonElement>('[data-action="refresh"]');
+  if (!button) return;
+  button.dataset.phase = phase;
+  button.title = label;
+  button.setAttribute('aria-label', label);
+  button.setAttribute('aria-disabled', String(phase === 'checking'));
+  button.setAttribute('aria-busy', String(phase === 'checking'));
+}
+
+let resetRefreshFeedback: number | undefined;
+
+function confirmRefresh(updated: number): void {
+  const message = updated === 0 ? 'No new readings' : `${updated} ${updated === 1 ? 'account' : 'accounts'} updated`;
+  announce(message + '.');
+  setRefreshPhase(updated > 0 ? 'done' : 'idle', message + '. Refresh again');
+  const age = root.querySelector<HTMLElement>('#main [data-sync-age]');
+  const originalAge = age?.textContent ?? '';
+  if (age && !state.offline) age.textContent = message;
+  resetRefreshFeedback = window.setTimeout(() => {
+    if (age?.isConnected && age.textContent === message) age.textContent = originalAge;
+    setRefreshPhase('idle', 'Refresh');
+  }, 3600);
+}
+
 async function handleRefresh(): Promise<void> {
   if (state.refreshing) return;
   const version = sessionVersion;
+  window.clearTimeout(resetRefreshFeedback);
   dispatch({ type: 'REFRESH_STARTED' });
+  announce('Checking accounts.');
   let outcome: RefreshOutcome | undefined;
   let failure: string | null = null;
   try {
@@ -471,7 +521,7 @@ async function handleRefresh(): Promise<void> {
     dispatch({ type: 'REFRESH_FAILED', message: failure });
   } else {
     dispatch({ type: 'REFRESH_FINISHED' });
-    if (loaded && outcome) announce(outcome.updated ? `${outcome.updated} updated.` : 'No new readings.');
+    if (loaded && outcome && !isSheetScreen(state.screen) && !state.newSecret) confirmRefresh(outcome.updated);
   }
 }
 
@@ -520,19 +570,20 @@ async function reloadSettings(): Promise<void> {
 
 function openSettings(): void {
   dispatch({ type: 'OPEN_SETTINGS' });
-  void ensureSettingsLoaded();
+  if (state.settingsLoaded) void reloadSettings();
+  else void ensureSettingsLoaded();
 }
 
 /** The top-bar + is a doorway to the full grid from any shell screen. */
 function openTemplates(): void {
-  templateFilter = '';
+  pickerQueries['add-account'] = '';
   dispatch({ type: 'OPEN_TEMPLATES' });
   focusTemplateFilter();
 }
 
 function workerUrl(): string {
   if (typeof location === 'undefined') return '';
-  return `${location.origin}/api`;
+  return location.origin;
 }
 
 function startTemplate(id: TemplateId, editing?: VaultEntry): void {
@@ -802,10 +853,13 @@ async function newCode(): Promise<void> {
     });
     return;
   }
-  dispatch({ type: 'SET_SETTINGS', settings: { ...state.settings, creatingToken: false } });
+  const pendingMac = { id: created.id, name: created.name, created_at: created.created_at, last_seen_at: null };
+  dispatch({
+    type: 'SET_SETTINGS',
+    settings: { ...state.settings, creatingToken: false, tokens: [...state.settings.tokens, pendingMac] },
+  });
   secretOpener = '[data-action="new-code"]';
   dispatch({ type: 'SET_SECRET', secret: { token: created.token, copied: false } });
-  await reloadSettings();
 }
 
 async function revokeToken(id: string): Promise<void> {
@@ -877,11 +931,6 @@ async function prefetchAuthorize(): Promise<void> {
 /** The retry button on a failed pre-fetch: drop the error and fetch again. */
 function retryAuthorize(): void {
   void prefetchAuthorize();
-}
-
-async function copyAuthorizeLink(url: string): Promise<void> {
-  const copied = await writeClipboard(url);
-  announce(copied ? 'Sign-in link copied.' : 'Select and copy the link manually.');
 }
 
 /** Step 2: exchange the pasted callback URL or code, then show the live card. */
@@ -982,13 +1031,14 @@ async function generateMacCode(): Promise<void> {
   if (state.screen.kind !== 'connect-mac') return;
   const version = flowVersion;
   const connect = state.screen.connect;
-  if (connect.busy) return;
+  if (connect.busy || connect.token) return;
   dispatch({ type: 'SET_CONNECT', connect: { ...connect, busy: true, error: null } });
   const name = `Mac ${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
   try {
     const created = await api.tokens.create(name);
     if (version !== flowVersion) return;
     dispatch({ type: 'SET_CONNECT', connect: { ...connect, busy: false, token: created.token, copied: false } });
+    focusAction(null, '[data-action="copy-mac-code"]');
   } catch (error) {
     if (version !== flowVersion) return;
     if (isUnauthorized(error)) {
@@ -1005,53 +1055,6 @@ async function generateMacCode(): Promise<void> {
     });
   }
   state = { ...state, settingsLoaded: false };
-}
-
-async function copyMacCode(token: string): Promise<void> {
-  const copied = await writeClipboard(token);
-  if (state.screen.kind === 'connect-mac') {
-    dispatch({ type: 'SET_CONNECT', connect: { ...state.screen.connect, copied } });
-  }
-  announce(copied ? 'Copied.' : 'Select and copy the code manually.');
-}
-
-async function copyEndpoint(url: string): Promise<void> {
-  const copied = await writeClipboard(url);
-  announce(copied ? 'Copied.' : 'Select and copy the URL manually.');
-}
-
-async function writeClipboard(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function copyToken(token: string): Promise<void> {
-  let copied = false;
-  try {
-    await navigator.clipboard.writeText(token);
-    copied = true;
-  } catch {
-    copied = false;
-  }
-  if (!copied) {
-    const field = document.getElementById('secret-value');
-    if (field) {
-      const range = document.createRange();
-      range.selectNodeContents(field);
-      const selection = window.getSelection();
-      selection?.removeAllRanges();
-      selection?.addRange(range);
-    }
-    announce('Select and copy the code manually.');
-    return;
-  }
-  const secret = state.newSecret;
-  if (secret) dispatch({ type: 'SET_SECRET', secret: { ...secret, copied: true } });
-  announce('Copied.');
 }
 
 async function signOut(): Promise<void> {
@@ -1092,24 +1095,34 @@ const clickHandlers: ClickHandlers = {
     else openSettings();
   },
   refresh: () => void handleRefresh(),
-  reload: () => void bootstrap(),
+  reload: async () => {
+    if (state.screen.kind !== 'settings') {
+      await bootstrap();
+      return;
+    }
+    await reloadSettings();
+    if (state.screen.kind === 'settings' && !state.newSecret) {
+      if (document.activeElement === document.body) focusAction(null, '[data-action="reload"]');
+      if (!state.settings.tokenError) announce('Mac connection checked.');
+    }
+  },
   toggleDetails: (providerId) => toggleDetails(providerId),
   addEntry: openTemplates,
   pickTemplate: (id) => startTemplate(id),
   oauthStart: () => retryAuthorize(),
-  copyOauthLink: (url) => void copyAuthorizeLink(url),
+  copyOauthLink: (url) => void copyWithFeedback('copy-oauth-link', url),
   openMacSync: () => dispatch({ type: 'OPEN_MAC_SYNC', workerUrl: workerUrl() }),
   closeSheet: () => dispatch({ type: 'CLOSE_FLOW' }),
   generateMacCode: () => void generateMacCode(),
-  copyMacCode: (token) => void copyMacCode(token),
-  copyEndpoint: (token) => void copyEndpoint(token),
+  copyMacCode: (token) => void copyWithFeedback('copy-mac-code', token),
+  copyEndpoint: (token) => void copyWithFeedback('copy-endpoint', token),
   editEntry: (id) => startEditEntry(id),
   deleteEntry: (id) => void deleteEntry(id),
   updateCredentials: (providerId) => void updateCredentials(providerId),
   removeProvider: (providerId) => void removeProvider(providerId),
   newCode: () => void newCode(),
   revokeToken: (id) => void revokeToken(id),
-  copyToken: (token) => void copyToken(token),
+  copyToken: (token) => void copyWithFeedback('copy-token', token),
   closeSecret: () => dispatch({ type: 'SET_SECRET', secret: null }),
   logout: () => void signOut(),
 };
@@ -1162,7 +1175,7 @@ document.addEventListener('input', (event) => {
   const { name, value } = target;
   const screen = state.screen;
   if (target.dataset.filter === 'templates') {
-    setTemplateFilter(value);
+    setTemplateFilter(target);
   } else if (screen.kind === 'template-form' && target.form?.dataset.form === 'template') {
     if (['secret','accountName','apiKeyId','creditBalance','budget','resetDay','url','path','limitPath','resetAtPath'].includes(name)) {
       state = { ...state, screen: { ...screen, form: { ...screen.form, [name]: value } } };

@@ -555,6 +555,21 @@ describe('native opendesign template', () => {
     expect(scoped['X-Vela-Workspace-Id']).toBe('ws_1');
     vi.unstubAllGlobals();
   });
+  it('reports the exhausted weekly window and its reset while the 5-hour window has quota', async () => {
+    await seedVault('opendesign','opendesign','api_key',{secret:'vela=1'});
+    vi.stubGlobal('fetch', providerFetch({
+      '/workspaces/current':()=>Response.json({workspaceId:'ws_1'}),
+      '/coding-plan-usage':()=>Response.json({workspaceId:'ws_1',eligible:true,windows:[
+        {durationSeconds:18000,usedCredits:20,limitCredits:100,resetsAt:'2025-03-01T17:00:00Z'},
+        {durationSeconds:604800,usedCredits:100,limitCredits:100,resetsAt:'2025-03-05T00:00:00Z'},
+      ]}),
+    }));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    expect(await snapshot('opendesign')).toMatchObject({
+      status:'ok',primary_label:'Weekly',remaining_percent:0,reset_at:'2025-03-05T00:00:00.000Z',
+    });
+    vi.unstubAllGlobals();
+  });
   it('accepts string credit counters', async () => {
     await seedVault('opendesign','opendesign','api_key',{secret:'vela=1'});
     vi.stubGlobal('fetch', providerFetch({

@@ -56,7 +56,6 @@ import {
   renderGrokToken,
   renderOAuth,
   renderTemplateForm,
-  renderTemplateGrid,
   renderTemplateList,
   renderTemplatesScreen,
   signInLabel,
@@ -286,7 +285,7 @@ describe('provider branding', () => {
       renderTemplatesScreen(),
     );
     expect(row).toContain('data-brand="claudeplatform"');
-    const tile = str(renderTemplateGrid());
+    const tile = str(renderEmptyDashboard());
     expect(tile).toContain('data-brand="claudeplatform"');
   });
 
@@ -410,7 +409,7 @@ describe('provider card', () => {
     /* The base snapshot carries a dollar balance, so the $ amount is the bold metric. */
     expect(out).toContain('class="hero metric">$66.40<');
     expect(out).toContain('role="progressbar"');
-    expect(out).toContain('aria-valuenow="66"');
+    expect(out).toContain('aria-valuenow="66.4"');
     expect(out).toContain('aria-valuetext="66.4% remaining"');
     expect(out).toContain('class="bar-fill"');
     expect(out).toMatch(/Resets \w{3} at \d{1,2}:\d{2} [AP]M/);
@@ -626,10 +625,10 @@ describe('provider card', () => {
     expect(detailRows(null)).toEqual([]);
   });
 
-  it('renders the interactive template grid as the empty state', () => {
+  it('renders the searchable account picker as the empty state', () => {
     const out = str(renderProviderList([], new Set()));
     expect(out).toContain('data-action="pick-template"');
-    expect(out).toContain('class="thumb-deck"');
+    expect(out).toContain('class="first-account"');
     expect(out).not.toContain('Tap Add');
   });
 });
@@ -647,15 +646,15 @@ describe('summary and gate', () => {
     const out = str(renderSummary(summary));
     expect(out).toContain('$1,234.50');
     expect(out).toContain('Verified USD balance');
-    expect(str(renderSummary({ ...summary, verified_usd_accounts: 0 }))).toContain('No verified balance');
-    expect(out).toContain('2 active');
+    expect(str(renderSummary({ ...summary, verified_usd_accounts: 0 }))).toContain('Account readings');
+    expect(out).toContain('2 reporting');
     expect(out).not.toContain('provider');
   });
 
-  it('pairs the total with an active count and a written sync state', () => {
+  it('pairs the balance with a reporting count and a written sync state', () => {
     const out = str(renderSummary({ ...summary, last_cloud_refresh_at: '2025-11-29T11:58:00.000Z' }));
     expect(out).toContain('class="summary-meta" data-sync="live"');
-    expect(out).toContain('2 active');
+    expect(out).toContain('2 reporting');
     /* No bare dot: the state is text, and only the offline case tints. */
     expect(out).not.toContain('summary-sync');
     const offline = str(renderSummary(summary, { offline: true }));
@@ -688,8 +687,11 @@ describe('summary and gate', () => {
     expect(out).toContain('aria-label="Open menu"');
   });
 
-  it('marks refresh busy while spinning', () => {
-    expect(str(renderTopbar({ theme: 'light', view: 'dashboard', refreshing: true }))).toContain('disabled aria-busy="true"');
+  it('names the refresh in progress and keeps its control focusable', () => {
+    const out = str(renderTopbar({ theme: 'light', view: 'dashboard', refreshing: true }));
+    expect(out).toContain('aria-busy="true"');
+    expect(out).toContain('aria-label="Checking accounts"');
+    expect(out).toContain('data-phase="checking"');
   });
 });
 
@@ -769,9 +771,18 @@ describe('provider templates', () => {
     for (const template of TEMPLATES) expect(brandFor(template.providerId).accent).toBe(expected[template.id]);
   });
 
-  it('renders the empty dashboard as the thumb-zone template grid', () => {
+  it('offers provider search and setup methods when adding the first account', () => {
     const out = str(renderEmptyDashboard());
-    expect(out).toContain('class="thumb-deck"');
+    expect(out).toContain('class="first-account"');
+    expect(out).toContain('Add your first account');
+    expect(out).toContain('id="first-account-filter"');
+    expect(out).toContain('aria-controls="first-account-results"');
+    expect(out).toContain('class="sheet-row-hint">Sign in<');
+    expect(out).toContain('class="sheet-row-hint">Mac<');
+    const searched = str(renderEmptyDashboard('google'));
+    expect(searched).toContain('data-id="antigravity"');
+    expect(searched).not.toContain('data-id="openai"');
+    expect(str(renderEmptyDashboard('no matches'))).toContain('No providers match');
     expect(out).toContain('data-action="pick-template"');
     expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(22);
     expect(out).toContain('Plans');
@@ -779,8 +790,8 @@ describe('provider templates', () => {
     expect(out).not.toContain('Tap Add');
   });
 
-  it('renders the template grid with real logos and accent tints', () => {
-    const out = str(renderTemplateGrid());
+  it('renders provider search results with real logos and accent tints', () => {
+    const out = str(renderEmptyDashboard());
     expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(22);
     expect(out).toContain('data-group="plan"');
     expect(out).toContain('data-group="api"');
@@ -1250,6 +1261,18 @@ describe('settings drawer', () => {
     expect(out).toContain('aria-label="Revoke MacBook"');
   });
 
+  it('puts copy feedback inside the active sheet or secret dialog', () => {
+    const mac = str(renderConnectMac({ ...connectMacFor('codex', 'https://box.example/api'), token: 'device-fixture' }));
+    const oauth = str(renderOAuth({ ...oauthFor('codex'), authorizeUrl: 'https://auth.example/authorize' }));
+    const secret = str(renderSecretDialog('device-fixture', false));
+    for (const [action, markup] of [
+      ['copy-token', secret], ['copy-mac-code', mac], ['copy-endpoint', mac], ['copy-oauth-link', oauth],
+    ]) {
+      expect(markup).toContain(`data-action="${action}"`);
+      expect(markup).toMatch(new RegExp(`id="${action}-status"[^>]*role="status"`));
+    }
+  });
+
   it('shows the sync code once with a copy control', () => {
     const out = str(renderSecretDialog('tok_abc123', false));
     expect(out).toContain('tok_abc123');
@@ -1372,8 +1395,8 @@ describe('single-request boot', () => {
 
   it('filters the Add account list live without re-rendering the input', () => {
     /* The filter repaints only the list body, so the focused input survives. */
-    expect(main).toContain("document.querySelector<HTMLElement>('[data-template-list]')");
-    expect(main).toContain('renderTemplateList(query)');
+    expect(main).toContain('document.getElementById(`${location}-results`)');
+    expect(main).toContain('renderTemplateList(input.value, location)');
     expect(main).toContain("target.dataset.filter === 'templates'");
     expect(main).toContain("document.addEventListener('input'");
     expect(main).not.toContain('innerHTML = renderTemplatesScreen');
@@ -1468,7 +1491,18 @@ describe('app shell state machine (SM-A)', () => {
     });
     expect(cached.screen).toEqual({ kind: 'dashboard' });
     expect(cached.dashboard).toEqual(populated);
+    expect(cached.dashboardConfirmed).toBe(false);
     expect(cached.theme).toBe('light');
+  });
+
+  it('keeps saved readings unconfirmed until the next online dashboard response', () => {
+    const offline = reduceState(dash, { type: 'SET_OFFLINE', offline: true });
+    const lateResponse = reduceState(offline, { type: 'LOADED', dashboard: populated });
+    const reconnect = reduceState(lateResponse, { type: 'SET_OFFLINE', offline: false });
+    expect(reconnect.dashboardConfirmed).toBe(false);
+    const refreshed = reduceState(reconnect, { type: 'LOADED', dashboard: populated });
+    expect(refreshed.dashboardConfirmed).toBe(true);
+    expect(reduceState(refreshed, { type: 'LOAD_FAILED', message: 'Unavailable' }).dashboardConfirmed).toBe(false);
   });
 
   it('sends + from a populated dashboard to the templates screen', () => {
@@ -1598,7 +1632,7 @@ describe('app shell state machine (SM-A)', () => {
     expect(out).toContain('Add account');
     expect(out).toContain('Plans');
     expect(out).toContain('APIs');
-    expect(out).not.toContain('thumb-deck');
+    expect(out).not.toContain('first-account-title');
     /* Reaching the screen from a populated dashboard is the regression under test. */
     const screen = reduceState(dash, { type: 'OPEN_TEMPLATES' }).screen;
     expect(screen.kind).toBe('templates');
@@ -2125,6 +2159,7 @@ describe('data-action audit', () => {
       (t): [string, string] => [`form:${t.id}`, str(renderTemplateForm(templateFormFor(t.id)))],
     ),
     ['grok token', str(renderGrokToken(grokTokenFor('grok')))],
+    ['connect mac before code', str(renderConnectMac(connectMacFor('codex', 'https://box.example.com')))],
     [
       'connect mac',
       str(renderConnectMac({ ...connectMacFor('codex', 'https://box.example.com/api'), token: 'tok_mac' })),

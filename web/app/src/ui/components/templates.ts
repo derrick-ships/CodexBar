@@ -1,3 +1,5 @@
+import { renderMacCode, renderMacInstructions, renderWorkerUrl } from './mac-pairing';
+import { renderCopyStatus } from './copy-feedback';
 import { attr, html, type Html } from '../../lib/html';
 import { icons } from '../../lib/icons';
 import { accountIdSlug, brandFor, providerMark, type ProviderKey } from '../../lib/providers';
@@ -329,43 +331,13 @@ export function pickTemplateId(id: string | null | undefined): TemplateId | null
   return template ? template.id : null;
 }
 
-function renderTile(template: ProviderTemplate): Html {
-  const brand = brandFor(template.providerId);
+export function renderEmptyDashboard(query = ''): Html {
   return html`
-    <button
-      type="button"
-      class="template-card"
-      data-action="pick-template"
-      data-id="${template.id}"
-      data-group="${template.group}"
-      style="--accent:${brand.accent}"
-      aria-label="${template.title}"
-    >
-      <span class="provider-badge" data-brand="${template.key}">${providerMark(template.key, 22)}</span>
-      <span class="template-title">${template.title}</span>
-    </button>
+    <section class="first-account" aria-labelledby="first-account-title">
+      <h1 id="first-account-title">Add your first account</h1>
+      ${renderProviderPicker(query, 'first-account')}
+    </section>
   `;
-}
-
-/** Two compact sections (Plans, APIs) with no prose. */
-export function renderTemplateGrid(): Html {
-  return html`
-    <div class="template-sections">
-      <section class="template-section" aria-labelledby="templates-plans">
-        <h3 class="template-section-title" id="templates-plans">Plans</h3>
-        <div class="template-grid">${PLAN_TEMPLATES.map(renderTile)}</div>
-      </section>
-      <section class="template-section" aria-labelledby="templates-apis">
-        <h3 class="template-section-title" id="templates-apis">APIs</h3>
-        <div class="template-grid">${API_TEMPLATES.map(renderTile)}</div>
-      </section>
-    </div>
-  `;
-}
-
-/** Empty dashboard body: the live template grid sits in the thumb zone. */
-export function renderEmptyDashboard(): Html {
-  return html`<div class="thumb-deck">${renderTemplateGrid()}</div>`;
 }
 
 /** The two-word action shown at the right of each Add account row. */
@@ -392,49 +364,55 @@ function addAccountRow(template: ProviderTemplate): Html {
 }
 
 /** One grouped section of rows, or nothing when the filter excludes all of it. */
-function groupSection(group: 'plan' | 'api', label: string, id: string, rows: ProviderTemplate[]): Html {
+function groupSection(group: TemplateGroup, label: string, location: PickerLocation, rows: ProviderTemplate[]): Html {
   if (rows.length === 0) return html``;
+  const id = `${location}-${group}`;
+  const heading = location === 'first-account'
+    ? html`<h2 class="sheet-group-title" id="${id}">${label}</h2>`
+    : html`<h3 class="sheet-group-title" id="${id}">${label}</h3>`;
   return html`
-    <h3 class="sheet-group-title" id="${id}" data-group="${group}">${label}</h3>
-    <div class="sheet-rows" role="list" aria-labelledby="${id}">
-      ${rows.map((template) => html`<div role="listitem" data-group="${group}">${addAccountRow(template)}</div>`)}
-    </div>
+    <section>
+      ${heading}
+      <div class="sheet-rows" role="list" aria-labelledby="${id}">
+        ${rows.map((template) => html`<div role="listitem" data-group="${group}">${addAccountRow(template)}</div>`)}
+      </div>
+    </section>
   `;
 }
 
-/**
- * The + sheet: one clean list, plans first. A live filter at the top narrows
- * the list on each keystroke without closing the sheet or losing focus
- * (`main.ts` re-renders only this list body). Tapping a row replaces this
- * sheet with that provider's sign-in or key form, which always keeps Cancel.
- */
+export type PickerLocation = 'first-account' | 'add-account';
+
+function renderProviderPicker(query: string, location: PickerLocation): Html {
+  const filterId = location === 'add-account' ? 'template-filter' : 'first-account-filter';
+  return html`
+    <div class="template-search">
+      <label class="sr-only" for="${filterId}">Filter providers</label>
+      <input
+        class="input template-filter"
+        id="${filterId}"
+        type="search"
+        name="template-filter"
+        placeholder="Filter providers..."
+        value="${query}"
+        autocomplete="off"
+        autocapitalize="off"
+        autocorrect="off"
+        spellcheck="false"
+        aria-controls="${location}-results"
+        data-filter="templates"
+        data-picker="${location}"
+      />
+    </div>
+    <div class="template-list" id="${location}-results">${renderTemplateList(query, location)}</div>
+  `;
+}
+
 export function renderTemplatesScreen(query = ''): Html {
-  return renderSheetFrame(
-    { title: 'Add account' },
-    html`
-      <div class="template-search">
-        <label class="sr-only" for="template-filter">Filter providers</label>
-        <input
-          class="input template-filter"
-          id="template-filter"
-          type="search"
-          name="template-filter"
-          placeholder="Filter providers..."
-          value="${query}"
-          autocomplete="off"
-          autocapitalize="off"
-          autocorrect="off"
-          spellcheck="false"
-          data-filter="templates"
-        />
-      </div>
-      <div class="template-list" data-template-list>${renderTemplateList(query)}</div>
-    `,
-  );
+  return renderSheetFrame({ title: 'Add account' }, renderProviderPicker(query, 'add-account'));
 }
 
 /** The filterable list body alone, so `main.ts` can swap it without the input. */
-export function renderTemplateList(query = ''): Html {
+export function renderTemplateList(query = '', location: PickerLocation = 'add-account'): Html {
   const matches = filterTemplates(query);
   const plans = matches.filter((template) => template.group === 'plan');
   const apis = matches.filter((template) => template.group === 'api');
@@ -446,8 +424,8 @@ export function renderTemplateList(query = ''): Html {
   }
   return html`
     <div class="sheet-groups">
-      ${groupSection('plan', 'Plans', 'add-account-plans', plans)}
-      ${groupSection('api', 'APIs', 'add-account-apis', apis)}
+      ${groupSection('plan', 'Plans', location, plans)}
+      ${groupSection('api', 'APIs', location, apis)}
     </div>
     <p class="sr-only">${matches.length} providers</p>
   `;
@@ -939,6 +917,7 @@ export function renderOAuth(state: OAuthState): Html {
               >
                 ${icons.copy()}Copy sign-in link
               </button>
+              ${renderCopyStatus('copy-oauth-link')}
             `
           : null
       }
@@ -1047,48 +1026,12 @@ export function renderConnectMac(state: ConnectMacState): Html {
 
   return html`
     <div class="connect-sheet" style="--accent:${brand.accent}">
-      <button
-        type="button"
-        class="btn btn-primary btn-block btn-xl"
-        data-action="generate-mac-code"
-        ${attr(state.busy && 'disabled aria-busy="true"')}
-      >
-        ${state.busy ? 'Generating' : 'Generate Mac Code'}
-      </button>
-
-      ${
-        state.token
-          ? html`
-              <div class="secret-box">
-                <code class="secret-value" id="mac-code">${state.token}</code>
-                <button
-                  type="button"
-                  class="btn btn-secondary btn-block"
-                  data-action="copy-mac-code"
-                  data-token="${state.token}"
-                >
-                  ${state.copied ? icons.check() : icons.copy()}${state.copied ? 'Copied' : 'Copy'}
-                </button>
-              </div>
-            `
-          : null
-      }
-
-      <div class="field">
-        <span class="field-label" id="worker-url-label">Worker URL</span>
-        <div class="endpoint-row" aria-labelledby="worker-url-label">
-          <code class="endpoint-value" id="worker-url">${state.workerUrl}</code>
-          <button
-            type="button"
-            class="icon-btn"
-            data-action="copy-endpoint"
-            data-token="${state.workerUrl}"
-            aria-label="Copy Worker URL"
-          >
-            ${icons.copy()}
-          </button>
-        </div>
-      </div>
+      ${renderMacInstructions()}
+      ${renderWorkerUrl(state.workerUrl)}
+      ${state.token
+        ? renderMacCode(state.token, state.copied, 'copy-mac-code')
+        : html`<button type="button" class="btn btn-primary btn-block btn-xl" data-action="generate-mac-code"
+            ${attr(state.busy && 'disabled aria-busy="true"')}>${state.busy ? 'Generating' : 'Generate Mac Code'}</button>`}
 
       ${state.error ? html`<p class="form-error" role="alert">${icons.warning()}${state.error}</p>` : null}
     </div>

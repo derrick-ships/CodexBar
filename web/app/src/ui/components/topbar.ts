@@ -1,4 +1,4 @@
-import { attr, html, type Html } from '../../lib/html';
+import { html, type Html } from '../../lib/html';
 import { icons, logo } from '../../lib/icons';
 import type { Theme } from '../../lib/types';
 
@@ -28,13 +28,17 @@ export function renderTopbar(state: TopbarState): Html {
         </button>
         <button
           type="button"
-          class="icon-btn${refreshing ? ' is-spinning' : ''}"
+          class="icon-btn refresh-button"
+          data-phase="${refreshing ? 'checking' : 'idle'}"
           data-action="refresh"
-          aria-label="Refresh"
-          title="Refresh"
-          ${attr(refreshing && 'disabled aria-busy="true"')}
+          aria-label="${refreshing ? 'Checking accounts' : 'Refresh'}"
+          title="${refreshing ? 'Checking accounts' : 'Refresh'}"
+          aria-disabled="${refreshing}"
+          aria-busy="${refreshing}"
         >
-          ${icons.refresh()}
+          <span class="refresh-idle">${icons.refresh()}</span>
+          <span class="refresh-checking">${logo(22)}</span>
+          <span class="refresh-done">${icons.check()}</span>
         </button>
         <button
           type="button"
