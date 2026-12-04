@@ -43,6 +43,8 @@ const CLAUDE_OAUTH_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
 const CLAUDE_TOKEN_URL = "https://platform.claude.com/v1/oauth/token";
 const CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 const CLAUDE_CACHE_FILE = "~/.config/usagebox/claude-oauth.json";
+const CLAUDE_PLATFORM_BASE = "https://platform.claude.com";
+const CLAUDE_PLATFORM_SESSION_FILE = "~/.config/usagebox/claude-platform-session";
 const CLAUDE_EXPIRY_SKEW_MS = 5 * 60 * 1000;
 const MAX_RETRIES = 2;
 
@@ -656,6 +658,133 @@ export function geminiSnapshot(body) {
   };
 }
 
+// Anthropic Console (platform.claude.com) — sessionKey cookie from ~/.config/usagebox/claude-platform-session.
+// Uses the undocumented /api/organizations/{orgId}/prepaid/credits endpoint to report exact prepaid/promo balance.
+export function claudePlatformSnapshot(credits, spend = null, organization = null) {
+  const root = object(credits);
+  if (!root) throw new SyncError("Anthropic credits response was not JSON");
+  const currency =
+    typeof root.currency === "string" && /^[A-Za-z]{3}$/.test(root.currency) ? root.currency.toUpperCase() : "USD";
+  const reportedExp = object(object(root.balance)?.credits)?.exponent;
+  const exponent =
+    reportedExp === undefined || reportedExp === null
+      ? 2
+      : typeof reportedExp === "number" && Number.isInteger(reportedExp) && reportedExp >= 0 && reportedExp <= 4
+        ? reportedExp
+        : null;
+  if (exponent === null) throw new SyncError("Anthropic credits had invalid currency exponent");
+  const amount = numeric(root.amount);
+  if (!Number.isInteger(amount) || amount < 0) throw new SyncError("Anthropic credits had no numeric amount");
+  const scale = 10 ** exponent;
+  const balance = amount / scale;
+
+  const promoTranches = Array.isArray(root.promo_tranches) ? root.promo_tranches.map(object).filter(Boolean) : [];
+  let promoGrantedMinor = 0;
+  let earliestExpiry = null;
+  for (const tranche of promoTranches) {
+    const granted = numeric(tranche.granted_amount_minor_units);
+    if (Number.isInteger(granted) && granted > 0) promoGrantedMinor += granted;
+    const exp = isoDate(tranche.expires_at);
+    if (exp && (!earliestExpiry || Date.parse(exp) < Date.parse(earliestExpiry))) earliestExpiry = exp;
+  }
+
+  let spent = null;
+  const spendObj = object(spend);
+  const spendMinor = numeric(spendObj?.amount);
+  if (Number.isInteger(spendMinor) && spendMinor >= 0) spent = spendMinor / scale;
+  const resetAt = earliestExpiry ?? isoDate(spendObj?.resets_at);
+  const limitUsd =
+    currency === "USD" && promoGrantedMinor > 0 && promoGrantedMinor >= amount ? promoGrantedMinor / scale : null;
+
+  return {
+    provider_id: "claudeplatform",
+    display_name: "Anthropic",
+    status: "ok",
+    primary_label: currency === "USD" ? "Prepaid credits" : `${balance} ${currency}`,
+    remaining_usd: currency === "USD" ? balance : null,
+    limit_usd: limitUsd,
+    remaining_percent: null,
+    reset_at: resetAt,
+    measurement_kind: "balance",
+    currency,
+    details_json: JSON.stringify({ organization, balance, spent, currency }),
+  };
+}
+
+function persistRotatedSessionKey(filePath, response) {
+  const setCookies = typeof response.headers?.getSetCookie === "function" ? response.headers.getSetCookie() : [];
+  for (const header of setCookies) {
+    const match = header.match(/(?:^|[;\s])sessionKey=(sk-ant-sid[^\s;]+)/);
+    if (match?.[1]) {
+      try {
+        mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
+        const tmp = filePath + ".tmp";
+        writeFileSync(tmp, match[1] + "\n", { mode: 0o600 });
+        chmodSync(tmp, 0o600);
+        renameSync(tmp, filePath);
+      } catch {
+        // Rotation cache write is best-effort.
+      }
+      return;
+    }
+  }
+}
+
+async function collectClaudePlatform(signal) {
+  const sessionPath = expandHome(process.env.USAGEBOX_CLAUDE_PLATFORM_SESSION_FILE ?? CLAUDE_PLATFORM_SESSION_FILE);
+  if (!existsSync(sessionPath)) throw new SyncError("Anthropic Console session cookie not configured");
+  const raw = readFileSync(sessionPath, "utf8").trim();
+  if (!raw) throw new SyncError("Anthropic Console session cookie is empty");
+  const cookie = raw.startsWith("sk-ant-sid") && !raw.includes("=") ? `sessionKey=${raw}` : raw;
+  const headers = { Cookie: cookie, Accept: "application/json" };
+
+  const orgsRes = await fetch(`${CLAUDE_PLATFORM_BASE}/api/organizations`, { headers, signal: requestDeadline(signal) });
+  persistRotatedSessionKey(sessionPath, orgsRes);
+  if (orgsRes.status === 401 || orgsRes.status === 403) throw new SyncError("Anthropic Console session expired");
+  if (!orgsRes.ok) throw new SyncError(`Anthropic orgs: HTTP ${orgsRes.status}`);
+  const listed = await orgsRes.json();
+  if (!Array.isArray(listed)) throw new SyncError("Anthropic orgs response was not a list");
+  const orgs = listed.map(object).filter(Boolean);
+  const candidates = orgs.filter(
+    (o) =>
+      Array.isArray(o.capabilities) &&
+      o.capabilities.includes("api") &&
+      typeof o.uuid === "string" &&
+      /^[A-Za-z0-9-]{1,64}$/.test(o.uuid),
+  );
+  if (!candidates.length) throw new SyncError("Anthropic account has no Console API org");
+
+  let credits = null;
+  let selected = null;
+  for (const org of candidates) {
+    const res = await fetch(`${CLAUDE_PLATFORM_BASE}/api/organizations/${org.uuid}/prepaid/credits`, {
+      headers,
+      signal: requestDeadline(signal),
+    });
+    persistRotatedSessionKey(sessionPath, res);
+    if (res.status === 403) continue;
+    if (res.status === 401) throw new SyncError("Anthropic Console session expired");
+    if (!res.ok) throw new SyncError(`Anthropic credits: HTTP ${res.status}`);
+    credits = await res.json();
+    selected = org;
+    break;
+  }
+  if (!credits || !selected) throw new SyncError("Anthropic billing access denied");
+
+  let spend = null;
+  try {
+    const spendRes = await fetch(`${CLAUDE_PLATFORM_BASE}/api/organizations/${selected.uuid}/current_spend`, {
+      headers,
+      signal: requestDeadline(signal),
+    });
+    if (spendRes.ok) spend = await spendRes.json();
+  } catch {
+    // Spend is optional enrichment.
+  }
+  const orgName = typeof selected.name === "string" ? selected.name : null;
+  return claudePlatformSnapshot(credits, spend, orgName);
+}
+
 // `optional` collectors (Antigravity, Gemini) fail soft to a clear status line when
 // the local CLI/credential is absent, so a laptop without them still syncs the rest.
 const COLLECTORS = [
@@ -666,12 +795,18 @@ const COLLECTORS = [
   ["gemini", collectGemini],
 ];
 
+function defaultCollectors() {
+  const sessionPath = expandHome(process.env.USAGEBOX_CLAUDE_PLATFORM_SESSION_FILE ?? CLAUDE_PLATFORM_SESSION_FILE);
+  return existsSync(sessionPath) ? [...COLLECTORS, ["claudeplatform", collectClaudePlatform]] : COLLECTORS;
+}
+
 const PROVIDER_NAMES = {
   codex: "ChatGPT Plan",
   claude: "Claude Plan",
   grok: "Grok Plan",
   antigravity: "Antigravity",
   gemini: "Gemini",
+  claudeplatform: "Anthropic",
 };
 
 function accountBindings(value) {
@@ -693,7 +828,7 @@ function accountBindings(value) {
 
 export async function syncOnce(
   { workerUrl, token, accountIds },
-  collectors = COLLECTORS,
+  collectors = defaultCollectors(),
   upload = fetch,
   timeoutMs = 30_000,
 ) {
@@ -712,7 +847,7 @@ export async function syncOnce(
           ...row,
           provider_id: providerId,
           display_name: displayName ?? row.display_name,
-          measurement_kind: "quota",
+          measurement_kind: row.measurement_kind ?? "quota",
           observed_at: new Date().toISOString(),
         };
       } catch (error) {

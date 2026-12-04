@@ -1,7 +1,14 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { antigravitySnapshot, claudeSnapshot, codexSnapshot, geminiSnapshot, syncOnce } from "./usagebox-mac-sync.mjs";
+import {
+  antigravitySnapshot,
+  claudePlatformSnapshot,
+  claudeSnapshot,
+  codexSnapshot,
+  geminiSnapshot,
+  syncOnce,
+} from "./usagebox-mac-sync.mjs";
 
 test("an exhausted short quota wins over a permissive weekly quota", () => {
   const reset = "2030-01-02T00:00:00.000Z";
@@ -136,4 +143,28 @@ test("explicit bindings target a named account on success and failure, with prov
     );
   }
   assert.equal(requests.length, 1);
+});
+
+test("Anthropic Console prepaid credits parse exact balance, promo limit, and expiry", async () => {
+  const row = claudePlatformSnapshot(
+    {
+      amount: 12227,
+      currency: "USD",
+      balance: { credits: { amount_minor: 12227, exponent: 2 } },
+      promo_tranches: [{ remaining_amount_minor_units: 12226, granted_amount_minor_units: 20000, expires_at: "2026-12-24T00:00:00Z" }],
+    },
+    { amount: 2864, resets_at: "2027-01-01T00:00:00Z" },
+    "Personal Org",
+  );
+  assert.equal(row.provider_id, "claudeplatform");
+  assert.equal(row.display_name, "Anthropic");
+  assert.equal(row.remaining_usd, 122.27);
+  assert.equal(row.limit_usd, 200);
+  assert.equal(row.reset_at, "2026-12-24T00:00:00.000Z");
+  assert.equal(row.measurement_kind, "balance");
+  assert.equal(row.currency, "USD");
+  const requests = [];
+  await syncOnce(config, [["claudeplatform", async () => row]], recordUploads(requests));
+  assert.equal(requests[0][0].measurement_kind, "balance");
+  assert.equal(requests[0][0].remaining_usd, 122.27);
 });
