@@ -14,7 +14,7 @@ export const NATIVE_API_KEY_PROVIDERS = ['refuseless','openrouter','deepseek'] a
 // Console providers authenticated by a session Cookie header (vault kind stays `api_key`).
 export const NATIVE_SESSION_PROVIDERS = ['claudeplatform','commandcode','opencode','opendesign','typesafe'] as const;
 // Credit/balance providers added for multi-account usage tracking.
-export const NATIVE_CREDIT_PROVIDERS = ['tavily','apify','scrapecreators','serper','brightdata','exa','higgsfield','gemini'] as const;
+export const NATIVE_CREDIT_PROVIDERS = ['tavily','apify','scrapecreators','serper','brightdata','exa','higgsfield','gemini','elevenlabs','fishaudio','scaledown'] as const;
 // Multi-account vault entries append `:<slug>` to the provider id (`openai:work`,
 // `refuseless:client-a`). Dispatch always keys off the base id so the same fetcher
 // serves every account, while snapshots persist under the full id so each account
@@ -717,6 +717,59 @@ async function exaSnapshot(config:Record<string,unknown>, s:Snapshot, now:Date) 
   s.details_json = JSON.stringify({measurement_kind:'budget_headroom',spent_usd:cost,budget_usd:budget});
 }
 
+// ElevenLabs: GET /v1/user/subscription -> {character_count,character_limit,
+// next_character_count_reset_unix,tier}. Character credits are the only usage the
+// key can read; a 401/403 means the key lacks `user_read`.
+async function elevenlabsSnapshot(config:Record<string,unknown>, s:Snapshot) {
+  const response = await fetchWithRetry('https://api.elevenlabs.io/v1/user/subscription',{headers:{'xi-api-key':String(config.secret),Accept:'application/json'}});
+  if(response.status === 401 || response.status === 403) throw new Error('ElevenLabs API key was rejected');
+  if(!response.ok) throw failed(response);
+  const body = object(await response.json()) ?? {};
+  const used = numeric(body.character_count), limit = numeric(body.character_limit);
+  if(used === null || used < 0 || limit === null || limit <= 0) throw new Error('ElevenLabs subscription had no usable character counters');
+  const remaining = Math.max(0, limit - used);
+  s.remaining_percent = clampPercent(Math.min(used, limit), limit);
+  s.reset_at = epochDate(body.next_character_count_reset_unix);
+  s.primary_label = `${remaining.toLocaleString('en-US')} chars left`;
+  s.details_json = JSON.stringify({measurement_kind:'credits',tier:typeof body.tier === 'string' ? body.tier : null,character_count:used,character_limit:limit,remaining_chars:remaining});
+}
+
+// Fish Audio: GET /wallet/self/api-credit -> {available_credit|cumulative_top_up}.
+// The package lookup is enrichment only; a failure there must not fail the refresh.
+async function fishAudioSnapshot(config:Record<string,unknown>, s:Snapshot) {
+  const headers = {Authorization:`Bearer ${String(config.secret)}`,Accept:'application/json'};
+  const response = await fetchWithRetry('https://api.fish.audio/wallet/self/api-credit',{headers});
+  if(response.status === 401 || response.status === 403) throw new Error('Fish Audio API key was rejected');
+  if(!response.ok) throw failed(response);
+  const body = object(await response.json()) ?? {};
+  const remaining = credit(body.available_credit) ?? credit(body.credit);
+  if(remaining === null) throw new Error('Fish Audio credit response had no numeric available_credit');
+  const topUp = numeric(body.cumulative_top_up);
+  let packageBalance:number|null = null, packageTotal:number|null = null, finishedAt:string|null = null;
+  try {
+    const pkg = object(await fetchJson('https://api.fish.audio/wallet/self/package',headers,'Fish Audio package'));
+    packageBalance = numeric(pkg?.package_balance); packageTotal = numeric(pkg?.package_total);
+    finishedAt = isoDate(pkg?.finished_at);
+  } catch { /* package is optional */ }
+  if(topUp !== null && topUp >= remaining && topUp > 0) s.limit_usd = topUp;
+  s.remaining_usd = remaining;
+  s.primary_label = 'API credits';
+  s.details_json = JSON.stringify({measurement_kind:'balance',available_credit:remaining,cumulative_top_up:topUp,package_balance:packageBalance,package_total:packageTotal,...(finishedAt ? {package_finished_at:finishedAt} : {})});
+}
+
+// ScaleDown: GET /v1/models is a cheap key check. The API exposes no spend, so
+// the card shows a configured monthly budget or "Active".
+async function scaledownSnapshot(config:Record<string,unknown>, s:Snapshot) {
+  const response = await fetchWithRetry('https://api.scaledown.ai/v1/models',{headers:{'x-api-key':String(config.secret),Accept:'application/json'}});
+  if(response.status === 401 || response.status === 403) throw new Error('ScaleDown API key was rejected');
+  if(!response.ok) throw failed(response);
+  const body = object(await response.json());
+  const budget = numeric(config.monthlyBudgetUSD);
+  if(budget !== null && budget > 0) { s.limit_usd = budget; s.primary_label = 'Configured budget'; }
+  else s.primary_label = 'Active';
+  s.details_json = JSON.stringify({measurement_kind:'configured',source:'api',models:Array.isArray(body?.data) ? (body!.data as unknown[]).length : null});
+}
+
 // TypeSafe (JEV): GET https://console.typesafe.ai/api/billing/overview with the
 // console Cookie header. Mirrors Sources/CodexBarCore/Resources/Plugins/typesafe.js:
 // the API refuses requests that do not look same-origin, so Origin/Referer are sent.
@@ -724,6 +777,16 @@ const TYPESAFE = 'https://console.typesafe.ai';
 const TYPESAFE_BROWSER_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36';
 async function typesafeSnapshot(config:Record<string,unknown>, s:Snapshot) {
   const secret = String(config.secret).trim();
+  // An `api.typesafe.ai` key carries no `=`, unlike a Cookie header. It can only
+  // validate the account (no billing read), so it is a "configured" snapshot.
+  if(!secret.includes('=')) {
+    const response = await fetchWithRetry('https://api.typesafe.ai/v1/models',{headers:{Authorization:`Bearer ${secret}`,Accept:'application/json'}});
+    if(response.status === 401 || response.status === 403) throw new Error('TypeSafe / JEV API key was rejected');
+    if(!response.ok) throw failed(response);
+    s.primary_label = 'Active (API key)';
+    s.details_json = JSON.stringify({measurement_kind:'configured',source:'api',note:'Paste console.typesafe.ai Cookie for live USD balance'});
+    return;
+  }
   const headers = {Cookie:secret,Accept:'application/json',Origin:TYPESAFE,Referer:`${TYPESAFE}/billing`,'Sec-Fetch-Site':'same-origin','Sec-Fetch-Mode':'cors','Sec-Fetch-Dest':'empty','User-Agent':TYPESAFE_BROWSER_UA};
   const response = await fetchWithRetry(`${TYPESAFE}/api/billing/overview`,{headers});
   if(response.status === 401 || response.status === 403) throw new Error('TypeSafe session expired — sign in again or paste a fresh Cookie header');
@@ -827,6 +890,9 @@ async function cloudSnapshot(env:Env, e:Entry, existing:Snapshot|null, now:Date)
    else if(base==='exa' && e.kind==='api_key') await exaSnapshot(config,s,now);
    else if(base==='higgsfield' && e.kind==='api_key') await higgsfieldSnapshot(config,s);
    else if(base==='gemini' && e.kind==='api_key') await geminiSnapshot(config,s);
+   else if(base==='elevenlabs' && e.kind==='api_key') await elevenlabsSnapshot(config,s);
+   else if(base==='fishaudio' && e.kind==='api_key') await fishAudioSnapshot(config,s);
+   else if(base==='scaledown' && e.kind==='api_key') await scaledownSnapshot(config,s);
    else if(base==='openai' && e.kind==='openai_budget') await openaiSnapshot(config,s,now);
    else await customSnapshot(config,s);
    if(s.status === 'ok') {

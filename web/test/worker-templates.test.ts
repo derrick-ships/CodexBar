@@ -929,6 +929,139 @@ describe('native typesafe template', () => {
     expect(JSON.parse((await snapshot('typesafe')).details_json).error).toMatch(/sign in again/i);
     vi.unstubAllGlobals();
   });
+  it('validates a bare API key against api.typesafe.ai when the secret has no cookie `=`', async () => {
+    await seedVault('typesafe','typesafe','api_key',{secret:'jev-api-key'});
+    const spy=vi.fn(async()=>Response.json({data:[{id:'model'}]}));
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('typesafe');
+    expect(row.status).toBe('ok');
+    expect(row.primary_label).toBe('Active (API key)');
+    expect(JSON.parse(row.details_json)).toMatchObject({measurement_kind:'configured',source:'api'});
+    const url=String(spy.mock.calls[0][0]);
+    expect(url).toBe('https://api.typesafe.ai/v1/models');
+    const headers=(spy.mock.calls[0][1] as RequestInit).headers as Record<string,string>;
+    expect(headers.Authorization).toBe('Bearer jev-api-key');
+    expect(headers.Cookie).toBeUndefined();
+    vi.unstubAllGlobals();
+  });
+  it('maps a rejected API key to a JEV message', async () => {
+    await seedVault('typesafe','typesafe','api_key',{secret:'jev-api-key'});
+    vi.stubGlobal('fetch', vi.fn(async()=>new Response('no',{status:401})));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    expect(JSON.parse((await snapshot('typesafe')).details_json).error).toBe('TypeSafe / JEV API key was rejected');
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('native elevenlabs template', () => {
+  it('computes remaining characters from the subscription counters', async () => {
+    await seedVault('elevenlabs','elevenlabs','api_key',{secret:'xi-key'});
+    const spy=vi.fn(async()=>Response.json({character_count:2500,character_limit:10000,next_character_count_reset_unix:1743465600,tier:'creator'}));
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('elevenlabs');
+    expect(row.status).toBe('ok');
+    expect(row.remaining_percent).toBe(75);
+    expect(row.primary_label).toBe('7,500 chars left');
+    expect(row.reset_at).toBe(new Date(1743465600000).toISOString());
+    expect(JSON.parse(row.details_json)).toMatchObject({measurement_kind:'credits',tier:'creator',character_count:2500,character_limit:10000,remaining_chars:7500});
+    const url=String(spy.mock.calls[0][0]);
+    expect(url).toBe('https://api.elevenlabs.io/v1/user/subscription');
+    expect((spy.mock.calls[0][1] as RequestInit).headers).toMatchObject({'xi-api-key':'xi-key'});
+    vi.unstubAllGlobals();
+  });
+  it('rejects a subscription with no character limit', async () => {
+    await seedVault('elevenlabs','elevenlabs','api_key',{secret:'xi-key'});
+    vi.stubGlobal('fetch', vi.fn(async()=>Response.json({character_count:10,character_limit:0})));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('elevenlabs');
+    expect(row.status).toBe('error');
+    expect(JSON.parse(row.details_json).error).toMatch(/character counters/);
+    vi.unstubAllGlobals();
+  });
+  it('maps a 401 to a rejected-key message', async () => {
+    await seedVault('elevenlabs','elevenlabs','api_key',{secret:'xi-key'});
+    vi.stubGlobal('fetch', vi.fn(async()=>new Response('no',{status:401})));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    expect(JSON.parse((await snapshot('elevenlabs')).details_json).error).toBe('ElevenLabs API key was rejected');
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('native fishaudio template', () => {
+  it('reads the available credit and enrichment package', async () => {
+    await seedVault('fishaudio','fishaudio','api_key',{secret:'fish-key'});
+    const spy=providerFetch({
+      '/wallet/self/api-credit':()=>Response.json({available_credit:'12.5',cumulative_top_up:20}),
+      '/wallet/self/package':()=>Response.json({package_balance:3,package_total:10,finished_at:'2025-04-01T00:00:00.000Z'}),
+    });
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('fishaudio');
+    expect(row.status).toBe('ok');
+    expect(row.remaining_usd).toBe(12.5);
+    expect(row.limit_usd).toBe(20);
+    expect(row.primary_label).toBe('API credits');
+    expect(JSON.parse(row.details_json)).toMatchObject({measurement_kind:'balance',available_credit:12.5,cumulative_top_up:20,package_balance:3,package_total:10,package_finished_at:'2025-04-01T00:00:00.000Z'});
+    const headers=(spy.mock.calls[0][1] as RequestInit).headers as Record<string,string>;
+    expect(headers.Authorization).toBe('Bearer fish-key');
+    vi.unstubAllGlobals();
+  });
+  it('keeps the balance when the package lookup fails', async () => {
+    await seedVault('fishaudio','fishaudio','api_key',{secret:'fish-key'});
+    vi.stubGlobal('fetch', providerFetch({
+      '/wallet/self/api-credit':()=>Response.json({credit:5}),
+      '/wallet/self/package':()=>new Response('boom',{status:500}),
+    }));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('fishaudio');
+    expect(row.status).toBe('ok');
+    expect(row.remaining_usd).toBe(5);
+    expect(JSON.parse(row.details_json).package_balance).toBeNull();
+    vi.unstubAllGlobals();
+  });
+  it('maps a 403 to a rejected-key message', async () => {
+    await seedVault('fishaudio','fishaudio','api_key',{secret:'fish-key'});
+    vi.stubGlobal('fetch', vi.fn(async()=>new Response('no',{status:403})));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    expect(JSON.parse((await snapshot('fishaudio')).details_json).error).toBe('Fish Audio API key was rejected');
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('native scaledown template', () => {
+  it('validates the key against the models API and shows Active', async () => {
+    await seedVault('scaledown','scaledown','api_key',{secret:'sd-key'});
+    const spy=vi.fn(async()=>Response.json({data:[{id:'compress'},{id:'classify'}]}));
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('scaledown');
+    expect(row.status).toBe('ok');
+    expect(row.primary_label).toBe('Active');
+    expect(JSON.parse(row.details_json)).toMatchObject({measurement_kind:'configured',source:'api',models:2});
+    const url=String(spy.mock.calls[0][0]);
+    expect(url).toBe('https://api.scaledown.ai/v1/models');
+    expect((spy.mock.calls[0][1] as RequestInit).headers).toMatchObject({'x-api-key':'sd-key'});
+    vi.unstubAllGlobals();
+  });
+  it('shows a configured monthly budget when present', async () => {
+    await seedVault('scaledown','scaledown','api_key',{secret:'sd-key',monthlyBudgetUSD:100});
+    vi.stubGlobal('fetch', vi.fn(async()=>Response.json({data:[]})));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('scaledown');
+    expect(row.status).toBe('ok');
+    expect(row.primary_label).toBe('Configured budget');
+    expect(row.limit_usd).toBe(100);
+    vi.unstubAllGlobals();
+  });
+  it('maps a 401 to a rejected-key message', async () => {
+    await seedVault('scaledown','scaledown','api_key',{secret:'sd-key'});
+    vi.stubGlobal('fetch', vi.fn(async()=>new Response('no',{status:401})));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    expect(JSON.parse((await snapshot('scaledown')).details_json).error).toBe('ScaleDown API key was rejected');
+    vi.unstubAllGlobals();
+  });
 });
 
 describe('native higgsfield template', () => {

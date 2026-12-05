@@ -11,7 +11,14 @@
 // the existing bare provider ID. No heuristic links accounts by their display names.
 // Env overrides: USAGEBOX_WORKER_URL, USAGEBOX_SYNC_TOKEN_FILE, USAGEBOX_SYNC_TOKEN.
 //
-// This script never prints a token, cookie, or header. The only stdout line names
+// Optional API-key providers: ~/.config/usagebox/provider-keys.json (env override
+// USAGEBOX_PROVIDER_KEYS_FILE) is a JSON array of
+//   { "id": "apify:prim_citizen", "provider": "apify", "display_name": "Apify · prim_citizen",
+//     "secret": "...", "extras": {} }
+// Each entry syncs straight to the dashboard as its own provider. Secrets are only ever
+// sent as request headers; they are never logged, echoed, or placed in an error message.
+//
+// This script never prints a token, cookie, key, or header. The only stdout line names
 // each provider and whether it synced.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -33,6 +40,7 @@ import { delimiter as pathDelimiter, dirname, join } from "node:path";
 const DEFAULT_WORKER_URL = "https://codexbar-web.derrickserna-ca.workers.dev";
 const DEFAULT_TOKEN_FILE = "~/.config/usagebox/sync-token";
 const DEFAULT_CONFIG_FILE = "~/.config/usagebox/sync.json";
+const DEFAULT_PROVIDER_KEYS_FILE = "~/.config/usagebox/provider-keys.json";
 const TIMEOUT_MS = 15_000;
 
 // Claude Plan OAuth — refresh when the access token is expired/expiring, or when the
@@ -785,6 +793,371 @@ async function collectClaudePlatform(signal) {
   return claudePlatformSnapshot(credits, spend, orgName);
 }
 
+// ── API-key providers ─────────────────────────────────────────────────────────
+// Entries come from ~/.config/usagebox/provider-keys.json. Each entry carries a
+// `secret`; it is used only as a request header and must never reach stdout, the
+// remote dashboard, or an error message. Every error below is an application-authored
+// SyncError string that intentionally omits the secret.
+const PROVIDER_KEY_TYPES = new Set([
+  "tavily",
+  "apify",
+  "scrapecreators",
+  "brightdata",
+  "elevenlabs",
+  "fishaudio",
+  "scaledown",
+  "typesafe",
+  "exa",
+]);
+const PROVIDER_KEY_ID = /^[a-z0-9][a-z0-9._:-]{0,63}$/i;
+
+const round2 = (value) => Math.round(value * 100) / 100;
+const roundPercent = (value) => Math.round(value * 10) / 10;
+const trimNumber = (value) => String(round2(value));
+const firstFinite = (...values) => {
+  for (const value of values) {
+    const n = numeric(value);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+};
+const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
+
+function providerKeyRow(entry, fields) {
+  return {
+    provider_id: entry.id,
+    display_name: entry.display_name || entry.id,
+    status: "ok",
+    ...fields,
+  };
+}
+
+export function tavilyKeySnapshot(entry, root) {
+  const account = object(root?.account);
+  const paygo = object(root?.paygo);
+  const key = object(root?.key);
+  const tiers = [
+    ["Plan", numeric(account?.plan_usage), numeric(account?.plan_limit)],
+    ["Pay-as-you-go", numeric(paygo?.paygo_usage), numeric(paygo?.paygo_limit)],
+    ["Key", numeric(key?.usage), numeric(key?.limit)],
+  ];
+  const chosen = tiers.find(([, used, limit]) => Number.isFinite(used) && Number.isFinite(limit) && limit > 0);
+  if (!chosen) throw new SyncError("Tavily usage had no numeric plan/paygo/key quota");
+  const [label, used, limit] = chosen;
+  const remaining = Math.max(0, limit - used);
+  return providerKeyRow(entry, {
+    primary_label: `${label}: ${trimNumber(remaining)} left`,
+    remaining_percent: roundPercent(Math.min(100, (remaining / limit) * 100)),
+    measurement_kind: "quota",
+    details_json: JSON.stringify({ tier: label, used, limit }),
+  });
+}
+
+export function apifyKeySnapshot(entry, root) {
+  const current = object(root?.data?.current);
+  const limits = object(root?.data?.limits);
+  const cycle = object(root?.data?.monthlyUsageCycle);
+  const used = numeric(current?.monthlyUsageUsd);
+  const limit = numeric(limits?.maxMonthlyUsageUsd);
+  if (!Number.isFinite(used) || !Number.isFinite(limit) || limit <= 0) {
+    throw new SyncError("Apify limits had no numeric monthly usage");
+  }
+  return providerKeyRow(entry, {
+    primary_label: "Monthly usage",
+    remaining_usd: round2(Math.max(0, limit - used)),
+    limit_usd: round2(limit),
+    reset_at: isoDate(cycle?.endAt),
+    measurement_kind: "budget_headroom",
+    currency: "USD",
+    details_json: JSON.stringify({ used_usd: round2(used), limit_usd: round2(limit) }),
+  });
+}
+
+export function scrapecreatorsKeySnapshot(entry, root) {
+  const remaining = firstFinite(root?.creditCount, root?.credits, root?.balance, root?.remaining);
+  if (remaining === null) throw new SyncError("ScrapeCreators balance had no numeric credit count");
+  return providerKeyRow(entry, {
+    primary_label: `${trimNumber(remaining)} credits`,
+    measurement_kind: "quota",
+    details_json: JSON.stringify({ remaining_credits: remaining }),
+  });
+}
+
+export function brightdataKeySnapshot(entry, root) {
+  const balance = firstFinite(root?.balance, root?.credit);
+  if (balance === null) throw new SyncError("Bright Data balance had no numeric balance");
+  const pending = numeric(root?.pending_costs ?? root?.pendingCosts);
+  const pendingCosts = Number.isFinite(pending) ? pending : 0;
+  return providerKeyRow(entry, {
+    primary_label: "Balance",
+    remaining_usd: round2(Math.max(0, balance - pendingCosts)),
+    measurement_kind: "balance",
+    currency: "USD",
+    details_json: JSON.stringify({ balance: round2(balance), pending_costs: round2(pendingCosts) }),
+  });
+}
+
+export function elevenlabsKeySnapshot(entry, root) {
+  const used = numeric(root?.character_count);
+  const limit = numeric(root?.character_limit);
+  if (!Number.isFinite(used) || !Number.isFinite(limit) || limit <= 0) {
+    throw new SyncError("ElevenLabs subscription had no numeric character quota");
+  }
+  const remaining = Math.max(0, limit - used);
+  return providerKeyRow(entry, {
+    primary_label: `${trimNumber(remaining)} chars left`,
+    remaining_percent: roundPercent(Math.min(100, (remaining / limit) * 100)),
+    reset_at: isoDate(root?.next_character_count_reset_unix),
+    measurement_kind: "quota",
+    details_json: JSON.stringify({
+      tier: typeof root?.tier === "string" ? root.tier : null,
+      used,
+      limit,
+    }),
+  });
+}
+
+export function fishaudioKeySnapshot(entry, root, pkg = null) {
+  const remaining = firstFinite(root?.available_credit, root?.credit);
+  if (remaining === null) throw new SyncError("Fish Audio wallet had no numeric credit");
+  const topUp = numeric(root?.cumulative_top_up);
+  const packageTotal = firstFinite(pkg?.balance, pkg?.total);
+  // Only trust a limit that actually covers the current credit, so a top-up smaller
+  // than the balance never renders as a negative headroom.
+  const limit = topUp >= remaining ? topUp : packageTotal !== null && packageTotal >= remaining ? packageTotal : null;
+  return providerKeyRow(entry, {
+    primary_label: "API credits",
+    remaining_usd: round2(remaining),
+    ...(limit !== null ? { limit_usd: round2(limit) } : {}),
+    measurement_kind: "balance",
+    currency: "USD",
+    details_json: JSON.stringify({
+      remaining_usd: round2(remaining),
+      cumulative_top_up: Number.isFinite(topUp) ? round2(topUp) : null,
+    }),
+  });
+}
+
+export function scaledownKeySnapshot(entry) {
+  return providerKeyRow(entry, {
+    primary_label: "Active",
+    measurement_kind: "configured",
+    details_json: JSON.stringify({ source: "scaledown" }),
+  });
+}
+
+export function typesafeKeySnapshot(entry, mode, body = null) {
+  if (mode === "cookie") {
+    const balance = firstFinite(body?.balance, body?.credits, object(body?.data)?.balance);
+    if (balance !== null) {
+      return providerKeyRow(entry, {
+        primary_label: "Balance",
+        remaining_usd: round2(balance),
+        measurement_kind: "balance",
+        currency: "USD",
+        details_json: JSON.stringify({ mode: "cookie", balance: round2(balance) }),
+      });
+    }
+    return providerKeyRow(entry, {
+      primary_label: "Active",
+      measurement_kind: "configured",
+      details_json: JSON.stringify({ mode: "cookie" }),
+    });
+  }
+  return providerKeyRow(entry, {
+    primary_label: "Active (API key)",
+    measurement_kind: "configured",
+    details_json: JSON.stringify({ mode: "api_key" }),
+  });
+}
+
+function exaUsageCost(usage) {
+  if (Array.isArray(usage)) {
+    let sum = 0;
+    let found = false;
+    for (const item of usage.map(object).filter(Boolean)) {
+      const cost = firstFinite(item.costDollars, item.cost_dollars, item.totalCostDollars, item.cost);
+      if (cost !== null) {
+        sum += cost;
+        found = true;
+      }
+    }
+    return found ? sum : null;
+  }
+  const root = object(usage) ?? {};
+  return firstFinite(root.totalCostDollars, root.costDollars, root.total_cost, root.total_usd, root.cost);
+}
+
+export function exaKeySnapshot(entry, usage) {
+  const used = exaUsageCost(usage);
+  const limit = firstFinite(entry?.extras?.budgetUsd, entry?.extras?.limitUsd);
+  const remaining = limit !== null ? Math.max(0, limit - (used ?? 0)) : null;
+  return providerKeyRow(entry, {
+    primary_label: limit !== null ? "Monthly budget" : "Active",
+    ...(remaining !== null ? { remaining_usd: round2(remaining), limit_usd: round2(limit), currency: "USD" } : {}),
+    measurement_kind: limit !== null ? "budget_headroom" : "configured",
+    details_json: JSON.stringify({ used_usd: used === null ? null : round2(used), limit_usd: limit }),
+  });
+}
+
+async function providerKeyResponse(fetchImpl, url, headers, signal) {
+  return fetchImpl(url, {
+    headers: { Accept: "application/json", ...headers },
+    // `signal` is optional so collectors can be exercised directly in tests.
+    signal: signal ? requestDeadline(signal) : AbortSignal.timeout(TIMEOUT_MS),
+  });
+}
+
+async function providerKeyJson(response, label) {
+  if (!response.ok) throw new SyncError(`${label}: HTTP ${response.status}`);
+  try {
+    return await response.json();
+  } catch {
+    throw new SyncError(`${label}: response was not JSON`);
+  }
+}
+
+export async function collectProviderKey(entry, signal, fetchImpl = fetch) {
+  const secret = entry.secret;
+  const bearer = { Authorization: `Bearer ${secret}` };
+  const json = async (url, headers, label) =>
+    providerKeyJson(await providerKeyResponse(fetchImpl, url, headers, signal), label);
+
+  switch (entry.provider) {
+    case "tavily": {
+      // Deliberately no retry: a 429 means today's quota is spent, so waiting for the
+      // next 5-minute cycle is correct and retrying would only deepen the limit.
+      const response = await providerKeyResponse(fetchImpl, "https://api.tavily.com/usage", bearer, signal);
+      if (response.status === 429) throw new SyncError("Rate limited — retrying next cycle");
+      return tavilyKeySnapshot(entry, await providerKeyJson(response, "Tavily usage"));
+    }
+    case "apify":
+      return apifyKeySnapshot(
+        entry,
+        await json("https://api.apify.com/v2/users/me/limits", bearer, "Apify limits"),
+      );
+    case "scrapecreators":
+      return scrapecreatorsKeySnapshot(
+        entry,
+        await json(
+          "https://api.scrapecreators.com/v1/account/credit-balance",
+          { "x-api-key": secret },
+          "ScrapeCreators balance",
+        ),
+      );
+    case "brightdata": {
+      const response = await providerKeyResponse(
+        fetchImpl,
+        "https://api.brightdata.com/customer/balance",
+        bearer,
+        signal,
+      );
+      if (response.status === 403) throw new SyncError("Bright Data token lacks billing permission");
+      return brightdataKeySnapshot(entry, await providerKeyJson(response, "Bright Data balance"));
+    }
+    case "elevenlabs":
+      return elevenlabsKeySnapshot(
+        entry,
+        await json("https://api.elevenlabs.io/v1/user/subscription", { "xi-api-key": secret }, "ElevenLabs subscription"),
+      );
+    case "fishaudio": {
+      const root = await json("https://api.fish.audio/wallet/self/api-credit", bearer, "Fish Audio wallet");
+      let pkg = null;
+      try {
+        const packageResponse = await providerKeyResponse(
+          fetchImpl,
+          "https://api.fish.audio/wallet/self/package",
+          bearer,
+          signal,
+        );
+        if (packageResponse.ok) pkg = await packageResponse.json();
+      } catch {
+        // Package detail only enriches the limit; wallet credit alone is enough.
+      }
+      return fishaudioKeySnapshot(entry, root, pkg);
+    }
+    case "scaledown": {
+      const response = await providerKeyResponse(fetchImpl, "https://api.scaledown.ai/v1/models", { "x-api-key": secret }, signal);
+      if (response.status === 401 || response.status === 403) throw new SyncError("ScaleDown API key rejected");
+      await providerKeyJson(response, "ScaleDown models");
+      return scaledownKeySnapshot(entry);
+    }
+    case "typesafe": {
+      if (secret.includes("=")) {
+        const response = await providerKeyResponse(
+          fetchImpl,
+          "https://console.typesafe.ai/api/billing/overview",
+          { Cookie: secret },
+          signal,
+        );
+        if (response.status === 401 || response.status === 403) throw new SyncError("TypeSafe cookie rejected");
+        return typesafeKeySnapshot(entry, "cookie", await providerKeyJson(response, "TypeSafe billing"));
+      }
+      const response = await providerKeyResponse(
+        fetchImpl,
+        "https://api.typesafe.ai/v1/models",
+        bearer,
+        signal,
+      );
+      if (response.status === 401 || response.status === 403) throw new SyncError("TypeSafe API key rejected");
+      await providerKeyJson(response, "TypeSafe models");
+      return typesafeKeySnapshot(entry, "api_key");
+    }
+    case "exa": {
+      const apiKeyId = typeof entry.extras?.apiKeyId === "string" ? entry.extras.apiKeyId : "";
+      // Never fall back to POST /search: without team-management usage access the only
+      // way to "measure" Exa would be to burn real search credits.
+      if (!apiKeyId) throw new SyncError("Needs Exa Team Management service key + API key ID");
+      const now = Date.now();
+      const startDate = isoDay(now - 30 * 24 * 60 * 60 * 1000);
+      const endDate = isoDay(now);
+      const url =
+        "https://admin-api.exa.ai/team-management/api-keys/" +
+        encodeURIComponent(apiKeyId) +
+        `/usage?start_date=${startDate}&end_date=${endDate}`;
+      return exaKeySnapshot(entry, await json(url, { "x-api-key": secret }, "Exa usage"));
+    }
+    default:
+      throw new SyncError("Unsupported provider key type");
+  }
+}
+
+function normalizeProviderKeyEntry(raw, index) {
+  const where = `provider-keys.json entry ${index + 1}`;
+  const entry = object(raw);
+  if (!entry) throw new SyncError(`${where} must be an object`);
+  const id = typeof entry.id === "string" ? entry.id : "";
+  if (!PROVIDER_KEY_ID.test(id)) throw new SyncError(`${where} has an invalid id`);
+  const provider = typeof entry.provider === "string" ? entry.provider : "";
+  if (!PROVIDER_KEY_TYPES.has(provider)) throw new SyncError(`${where} has an unsupported provider`);
+  const secret = typeof entry.secret === "string" ? entry.secret.trim() : "";
+  if (!secret) throw new SyncError(`${where} has an empty secret`);
+  const displayName =
+    typeof entry.display_name === "string" && entry.display_name.trim() ? entry.display_name.trim() : null;
+  return {
+    id,
+    provider,
+    secret,
+    display_name: displayName,
+    extras: object(entry.extras) ?? {},
+  };
+}
+
+// Never logs or rethrows the raw file contents: a malformed entry is reported by index
+// and reason only, so a secret can never appear in the launchd log.
+export function loadProviderKeyEntries() {
+  const file = expandHome(process.env.USAGEBOX_PROVIDER_KEYS_FILE ?? DEFAULT_PROVIDER_KEYS_FILE);
+  if (!existsSync(file)) return [];
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    throw new SyncError("Invalid provider-keys.json");
+  }
+  if (!Array.isArray(parsed)) throw new SyncError("provider-keys.json must be a JSON array");
+  return parsed.map(normalizeProviderKeyEntry);
+}
+
 // `optional` collectors (Antigravity, Gemini) fail soft to a clear status line when
 // the local CLI/credential is absent, so a laptop without them still syncs the rest.
 const COLLECTORS = [
@@ -797,7 +1170,28 @@ const COLLECTORS = [
 
 function defaultCollectors() {
   const sessionPath = expandHome(process.env.USAGEBOX_CLAUDE_PLATFORM_SESSION_FILE ?? CLAUDE_PLATFORM_SESSION_FILE);
-  return existsSync(sessionPath) ? [...COLLECTORS, ["claudeplatform", collectClaudePlatform]] : COLLECTORS;
+  const base = existsSync(sessionPath) ? [...COLLECTORS, ["claudeplatform", collectClaudePlatform]] : COLLECTORS;
+  try {
+    const keyed = loadProviderKeyEntries().map((entry) => [
+      entry.id,
+      (signal) => collectProviderKey(entry, signal),
+      entry.display_name,
+    ]);
+    return [...base, ...keyed];
+  } catch (error) {
+    // A malformed keys file must not silently drop every other provider, but the
+    // reason is application-authored only (never file contents).
+    return [
+      ...base,
+      [
+        "providerkeys",
+        async () => {
+          throw error;
+        },
+        "API keys (invalid provider-keys.json)",
+      ],
+    ];
+  }
 }
 
 const PROVIDER_NAMES = {
@@ -834,10 +1228,13 @@ export async function syncOnce(
 ) {
   const bindings = accountBindings(accountIds);
   const snapshots = await Promise.all(
-    collectors.map(async ([id, collect]) => {
+    collectors.map(async ([id, collect, customDisplayName]) => {
       const providerId = bindings[id] ?? id;
       const displayName =
-        providerId === id ? PROVIDER_NAMES[id] : PROVIDER_NAMES[id] + " · " + providerId.slice(id.length + 1);
+        customDisplayName ??
+        (providerId === id
+          ? PROVIDER_NAMES[id]
+          : (PROVIDER_NAMES[id] ?? id) + " · " + providerId.slice(id.length + 1));
       const signal = AbortSignal.timeout(timeoutMs);
       try {
         const row = await collect(signal);

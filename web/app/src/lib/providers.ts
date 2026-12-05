@@ -23,6 +23,9 @@ export type ProviderKey =
   | 'brightdata'
   | 'typesafe'
   | 'higgsfield'
+  | 'elevenlabs'
+  | 'fishaudio'
+  | 'scaledown'
   | 'custom';
 
 export interface ProviderBrand {
@@ -56,6 +59,9 @@ const BRANDS: Record<ProviderKey, ProviderBrand> = {
   brightdata: { key: 'brightdata', name: 'Bright Data', accent: '#2563EB' },
   typesafe: { key: 'typesafe', name: 'JEV (TypeSafe)', accent: '#14B8A6' },
   higgsfield: { key: 'higgsfield', name: 'Higgsfield API', accent: '#E11D48' },
+  elevenlabs: { key: 'elevenlabs', name: 'ElevenLabs', accent: '#111827' },
+  fishaudio: { key: 'fishaudio', name: 'Fish Audio', accent: '#0891B2' },
+  scaledown: { key: 'scaledown', name: 'ScaleDown', accent: '#6D28D9' },
   custom: { key: 'custom', name: 'Custom', accent: FOREST },
 };
 
@@ -91,6 +97,13 @@ const ALIASES: Record<string, ProviderKey> = {
   typesafe: 'typesafe',
   jev: 'typesafe',
   higgsfield: 'higgsfield',
+  elevenlabs: 'elevenlabs',
+  eleven: 'elevenlabs',
+  fishaudio: 'fishaudio',
+  'fish-audio': 'fishaudio',
+  fish: 'fishaudio',
+  scaledown: 'scaledown',
+  'scale-down': 'scaledown',
   custom: 'custom',
   customendpoint: 'custom',
   'custom-endpoint': 'custom',
@@ -244,6 +257,18 @@ const HIGGSFIELD =
 const ANTIGRAVITY =
   'M5 13.5 12 6.5l7 7M12 10.5v7.5';
 
+/* ElevenLabs: the three-bar "II" waveform, fill. */
+const ELEVENLABS =
+  'M5.2 4.6h3.4v14.8H5.2Zm5.1 0h3.4v14.8h-3.4Zm5.1 0h3.4v14.8h-3.4Z';
+
+/* Fish Audio: a fish silhouette with a tail fin and eye, fill. */
+const FISHAUDIO =
+  'M2.2 12c2.6-3.5 5.8-5.3 9.5-5.3 3.4 0 6 1.3 8 3.9l2.1-2.3v7.4l-2.1-2.3c-2 2.6-4.6 3.9-8 3.9-3.7 0-6.9-1.8-9.5-5.3Zm13.4-.9a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4Z';
+
+/* ScaleDown: three descending bars under a compression arrow, fill. */
+const SCALEDOWN =
+  'M4 4.4h16v2.2H4Zm3 4h10v2.2H7Zm3 4h4v2.2h-4Zm-1.4 5.2h1.9v2.7h2.2l-3.2 2.6-3.2-2.6h2.3Z';
+
 function markSvg(
   body: string,
   size: number,
@@ -332,6 +357,12 @@ export function providerMark(key: ProviderKey, size = 20): Html {
       return strokeMark(`<path d="${TYPESAFE}"/>`, size, { strokeWidth: 2 });
     case 'higgsfield':
       return strokeMark(`<path d="${HIGGSFIELD}"/>`, size, { strokeWidth: 2 });
+    case 'elevenlabs':
+      return fillMark(`<path d="${ELEVENLABS}"/>`, size);
+    case 'fishaudio':
+      return fillMark(`<path fill-rule="evenodd" clip-rule="evenodd" d="${FISHAUDIO}"/>`, size);
+    case 'scaledown':
+      return fillMark(`<path fill-rule="evenodd" clip-rule="evenodd" d="${SCALEDOWN}"/>`, size);
     case 'custom':
       return fillMark(`<path fill-rule="evenodd" clip-rule="evenodd" d="${CUSTOM}"/><circle cx="12" cy="12" r="1.75"/>`, size);
     default:

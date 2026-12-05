@@ -24,6 +24,9 @@ export type TemplateId =
   | 'brightdata'
   | 'typesafe'
   | 'higgsfield'
+  | 'elevenlabs'
+  | 'fishaudio'
+  | 'scaledown'
   | 'commandcode'
   | 'opencode'
   | 'opendesign'
@@ -226,6 +229,8 @@ export const TEMPLATES: ProviderTemplate[] = [
     kind: 'api_key',
     providerId: 'typesafe',
     defaults: {},
+    keyLabel: 'API Key or console Cookie',
+    keyHint: 'An api.typesafe.ai key checks the account is active. Paste the console.typesafe.ai Cookie header for the live USD balance.',
     aliases: ['jev'],
   },
   {
@@ -237,6 +242,39 @@ export const TEMPLATES: ProviderTemplate[] = [
     providerId: 'higgsfield',
     defaults: {},
     aliases: ['video', 'image'],
+  },
+  {
+    id: 'elevenlabs',
+    key: 'elevenlabs',
+    title: 'ElevenLabs',
+    group: 'api',
+    kind: 'api_key',
+    providerId: 'elevenlabs',
+    defaults: {},
+    keyHint: 'From elevenlabs.io; the key needs the user_read permission.',
+    aliases: ['voice', 'tts'],
+  },
+  {
+    id: 'fishaudio',
+    key: 'fishaudio',
+    title: 'Fish Audio',
+    group: 'api',
+    kind: 'api_key',
+    providerId: 'fishaudio',
+    defaults: {},
+    keyHint: 'From fish.audio; shows the remaining API credit wallet.',
+    aliases: ['voice', 'tts'],
+  },
+  {
+    id: 'scaledown',
+    key: 'scaledown',
+    title: 'ScaleDown',
+    group: 'api',
+    kind: 'api_key',
+    providerId: 'scaledown',
+    defaults: {},
+    keyHint: 'From scaledown.ai; the key is checked against the models API.',
+    aliases: ['slm', 'agent', 'compress'],
   },
   {
     id: 'commandcode',
@@ -720,6 +758,8 @@ export function renderTemplateForm(state: TemplateFormState): Html {
           'scrapecreators',
           'serper',
           'brightdata',
+          'elevenlabs',
+          'fishaudio',
           'commandcode',
           'opencode',
         )
@@ -730,8 +770,22 @@ export function renderTemplateForm(state: TemplateFormState): Html {
       ${
         state.templateId === 'typesafe'
           ? html`
-              ${keyField('Session Cookie', 'Paste the console Cookie header')}
-              <p class="field-hint">From console.typesafe.ai; copy the Cookie request header.</p>
+              ${keyField('API Key or Session Cookie', 'Paste an api.typesafe.ai key or the console Cookie header')}
+              <p class="field-hint">An api.typesafe.ai key checks the account is active. Paste the console.typesafe.ai Cookie header for the live USD balance.</p>
+            `
+          : null
+      }
+
+      ${
+        state.templateId === 'scaledown'
+          ? html`
+              ${templateKeyField()}
+              ${field('budget', 'Monthly budget (USD)', state.budget, {
+                type: 'number',
+                inputmode: 'decimal',
+                min: '1',
+                placeholder: 'Optional',
+              })}
             `
           : null
       }
@@ -1162,6 +1216,28 @@ export function parseTemplateForm(state: TemplateFormState): TemplateParse {
           label: accountLabel(template.title, state.accountName),
           kind: 'api_key',
           config: { secret, ...budget.fields },
+        },
+      };
+    }
+
+    /* ScaleDown exposes no spend; a monthly budget is display-only. */
+    if (template.id === 'scaledown') {
+      const config: Record<string, unknown> = { secret };
+      const budget = state.budget.trim();
+      if (budget) {
+        const amount = Number(budget);
+        if (!Number.isFinite(amount) || amount <= 0) {
+          return { ok: false, message: 'Enter an amount above 0.', field: 'budget' };
+        }
+        config.monthlyBudgetUSD = amount;
+      }
+      return {
+        ok: true,
+        body: {
+          provider_id: template.providerId,
+          label: accountLabel(template.title, state.accountName),
+          kind: 'api_key',
+          config,
         },
       };
     }

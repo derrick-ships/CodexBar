@@ -219,6 +219,9 @@ describe('provider branding', () => {
     expect(brandFor('brightdata').accent).toBe('#2563EB');
     expect(brandFor('typesafe').accent).toBe('#14B8A6');
     expect(brandFor('higgsfield').accent).toBe('#E11D48');
+    expect(brandFor('elevenlabs').accent).toBe('#111827');
+    expect(brandFor('fishaudio').accent).toBe('#0891B2');
+    expect(brandFor('scaledown').accent).toBe('#6D28D9');
     expect(brandFor('custom').accent).toBe('#255429');
   });
 
@@ -340,6 +343,9 @@ describe('provider branding', () => {
       'brightdata',
       'typesafe',
       'higgsfield',
+      'elevenlabs',
+      'fishaudio',
+      'scaledown',
       'custom',
     ] as const) {
       const out = str(providerMark(key, 20));
@@ -711,16 +717,19 @@ describe('provider templates', () => {
     'brightdata',
     'typesafe',
     'higgsfield',
+    'elevenlabs',
+    'fishaudio',
+    'scaledown',
     'commandcode',
     'opencode',
     'opendesign',
     'custom',
   ];
 
-  it('ships all 22 templates split into plans and APIs', () => {
+  it('ships all 25 templates split into plans and APIs', () => {
     const ids = TEMPLATES.map((template) => template.id);
     expect(ids).toEqual([...PLAN_IDS, ...API_IDS]);
-    expect(TEMPLATES).toHaveLength(22);
+    expect(TEMPLATES).toHaveLength(25);
     expect(PLAN_TEMPLATES.map((template) => template.id)).toEqual(PLAN_IDS);
     expect(API_TEMPLATES.map((template) => template.id)).toEqual(API_IDS);
     /* Four Mac-sync plans; Gemini, a plan row, saves through the key path. */
@@ -763,6 +772,9 @@ describe('provider templates', () => {
       brightdata: '#2563EB',
       typesafe: '#14B8A6',
       higgsfield: '#E11D48',
+      elevenlabs: '#111827',
+      fishaudio: '#0891B2',
+      scaledown: '#6D28D9',
       commandcode: '#0EA5E9',
       opencode: '#8B5CF6',
       opendesign: '#EC4899',
@@ -784,7 +796,7 @@ describe('provider templates', () => {
     expect(searched).not.toContain('data-id="openai"');
     expect(str(renderEmptyDashboard('no matches'))).toContain('No providers match');
     expect(out).toContain('data-action="pick-template"');
-    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(22);
+    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(25);
     expect(out).toContain('Plans');
     expect(out).toContain('APIs');
     expect(out).not.toContain('Tap Add');
@@ -792,7 +804,7 @@ describe('provider templates', () => {
 
   it('renders provider search results with real logos and accent tints', () => {
     const out = str(renderEmptyDashboard());
-    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(22);
+    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(25);
     expect(out).toContain('data-group="plan"');
     expect(out).toContain('data-group="api"');
     expect(out).toContain('ChatGPT Plan');
@@ -818,8 +830,8 @@ describe('provider templates', () => {
     expect(out).toContain('id="sheet-title">Add account<');
     expect(out).toContain('data-filter="templates"');
     expect(out).toContain('placeholder="Filter providers..."');
-    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(22);
-    expect((out.match(/class="sheet-row-chevron"/g) ?? []).length).toBe(22);
+    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(25);
+    expect((out.match(/class="sheet-row-chevron"/g) ?? []).length).toBe(25);
     expect(out).toContain('class="sheet-row-hint">Sign in<');
     expect(out).toContain('class="sheet-row-hint">Token<');
     expect(out).toContain('class="sheet-row-hint">Mac<');
@@ -839,7 +851,7 @@ describe('provider templates', () => {
     expect(filterTemplates('search').map((t) => t.id)).toEqual(['tavily', 'exa', 'serper']);
     /* Case and spacing are ignored; an empty query keeps everything. */
     expect(filterTemplates('  ANTHROPIC ').map((t) => t.id)).toEqual(['claude', 'claudeplatform']);
-    expect(filterTemplates('')).toHaveLength(22);
+    expect(filterTemplates('')).toHaveLength(25);
     expect(filterTemplates('zzz')).toHaveLength(0);
     expect(templateMatches(templateById('openai')!, 'chatgpt')).toBe(true);
 
@@ -1001,6 +1013,8 @@ describe('provider templates', () => {
       'serper',
       'brightdata',
       'typesafe',
+      'elevenlabs',
+      'fishaudio',
       'commandcode',
       'opencode',
     ] as const) {
@@ -1044,10 +1058,11 @@ describe('provider templates', () => {
     if (!missingId.ok) expect(missingId.field).toBe('apiKeyId');
   });
 
-  it('gives TypeSafe a cookie field and Higgsfield a key plus credit balance', () => {
+  it('gives TypeSafe a key-or-cookie field and Higgsfield a key plus credit balance', () => {
     const typesafe = str(renderTemplateForm(templateFormFor('typesafe')));
-    expect(typesafe).toContain('Session Cookie');
+    expect(typesafe).toContain('API Key or Session Cookie');
     expect(typesafe).toContain('console.typesafe.ai');
+    expect(typesafe).toContain('api.typesafe.ai');
 
     const higgs = str(renderTemplateForm(templateFormFor('higgsfield')));
     expect(higgs).toContain('Manual credit balance');
@@ -1057,6 +1072,32 @@ describe('provider templates', () => {
     if (plain.ok) expect(plain.body.config).toEqual({ secret: 'hf-1' });
     const badBalance = parseTemplateForm({ ...templateFormFor('higgsfield'), secret: 'hf-1', creditBalance: '-1' });
     expect(badBalance.ok).toBe(false);
+  });
+
+  it('gives the voice and SLM APIs a key form, and ScaleDown an optional budget', () => {
+    for (const id of ['elevenlabs', 'fishaudio'] as const) {
+      const out = str(renderTemplateForm(templateFormFor(id)));
+      expect(out).toContain('name="secret"');
+      expect((out.match(/<input/g) ?? []).length).toBe(2);
+    }
+    const scaledown = str(renderTemplateForm(templateFormFor('scaledown')));
+    expect(scaledown).toContain('name="secret"');
+    expect(scaledown).toContain('Monthly budget (USD)');
+    expect((scaledown.match(/<input/g) ?? []).length).toBe(3);
+
+    const withBudget = parseTemplateForm({ ...templateFormFor('scaledown'), secret: 'sd-1', budget: '25' });
+    expect(withBudget.ok).toBe(true);
+    if (withBudget.ok) expect(withBudget.body.config).toEqual({ secret: 'sd-1', monthlyBudgetUSD: 25 });
+    const plain = parseTemplateForm({ ...templateFormFor('scaledown'), secret: 'sd-1', budget: '' });
+    if (plain.ok) expect(plain.body.config).toEqual({ secret: 'sd-1' });
+    const badBudget = parseTemplateForm({ ...templateFormFor('scaledown'), secret: 'sd-1', budget: '0' });
+    expect(badBudget.ok).toBe(false);
+  });
+
+  it('matches the new voice and SLM aliases in the provider filter', () => {
+    expect(filterTemplates('tts').map((t) => t.id)).toEqual(['elevenlabs', 'fishaudio']);
+    expect(filterTemplates('slm').map((t) => t.id)).toEqual(['scaledown']);
+    expect(filterTemplates('jev').map((t) => t.id)).toEqual(['typesafe']);
   });
 
   it('saves a Gemini key with an optional display-only budget', () => {
@@ -1625,7 +1666,7 @@ describe('app shell state machine (SM-A)', () => {
 
   it('renders the Add account sheet over a dismissible backdrop from +', () => {
     const out = str(renderTemplatesScreen());
-    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(22);
+    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(25);
     expect(out).toContain('placeholder="Filter providers..."');
     expect(out).toContain('data-action="close-sheet">Cancel<');
     expect(out).toContain('class="sheet-backdrop" data-action="close-sheet"');
@@ -2005,7 +2046,7 @@ describe('Add account sheet taps (parsed DOM + routing)', () => {
     const app = root.findAll((element) => element.classes.has('app'))[0]!;
     expect(app.attrs.has('inert')).toBe(true);
     expect(rowFor(root, 'claude').blocked()).toBe(false);
-    expect(root.findAll((element) => element.classes.has('sheet-row'))).toHaveLength(22);
+    expect(root.findAll((element) => element.classes.has('sheet-row'))).toHaveLength(25);
 
     /* Nested inside the shell instead, every row tap would be dead on iOS. */
     const trapped = parseDom(
