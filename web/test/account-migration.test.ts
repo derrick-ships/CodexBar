@@ -29,3 +29,25 @@ it('preserves every credential across encoded account collisions and invalidates
     expect((await db.prepare('SELECT provider_id,last_success_at FROM snapshots').all()).results).toEqual([{provider_id:'mac-only',last_success_at:'2025-01-01'}]);
   } finally {await mf.dispose();}
 });
+
+it('applies migration 0003 additively over an existing populated schema',async()=>{
+  const mf=new Miniflare({modules:true,script:'export default {}',d1Databases:['DB'],compatibilityDate:'2025-11-29'});
+  try {
+    const db=await mf.getD1Database('DB');
+    /* Build 0001 by hand so the upgrade starts from a real pre-0003 schema. Then
+       0002+0003 apply over that populated database, as in production. */
+    for(const sql of readFileSync('migrations/0001_init.sql','utf8').split(';').filter(x=>x.trim())) await db.prepare(sql).run();
+    const key=btoa('m'.repeat(32));
+    const packed=await encrypt(key,{secret:'fixture'});
+    await db.prepare('INSERT INTO vault_entries VALUES (?,?,?,?,?,?,?)').bind('deepseek','deepseek','deepseek','api_key',packed.encrypted_payload,packed.iv,'2025-01-01').run();
+    await applyMigrations(db as unknown as D1Database,'0002_account_identity_and_freshness.sql');
+    for(const table of ['openai_api_state','openai_api_leases','openai_api_scopes']) {
+      expect((await db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`).bind(table).first())?.name).toBe(table);
+    }
+    /* The pre-existing credential and its snapshot table survive untouched. */
+    expect((await db.prepare('SELECT id FROM vault_entries').first())?.id).toBe('deepseek');
+    expect(await decrypt(key,String((await db.prepare('SELECT encrypted_payload FROM vault_entries').first() as any).encrypted_payload),String((await db.prepare('SELECT iv FROM vault_entries').first() as any).iv))).toEqual({secret:'fixture'});
+    await db.prepare("INSERT INTO openai_api_leases (scope,owner,expires_at,updated_at) VALUES ('org:x','o',1,'2025-01-01')").run();
+    await db.prepare("INSERT INTO openai_api_scopes (scope,retry_at,updated_at) VALUES ('org:x',1,'2025-01-01')").run();
+  } finally {await mf.dispose();}
+});

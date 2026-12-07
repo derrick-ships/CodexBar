@@ -1308,6 +1308,22 @@ describe('provider templates', () => {
     expect(out).toContain('value="100"');
     expect(out).toContain('value="1"');
     expect(out).toContain('aria-required="true"');
+    /* The optional organization id is a plain field, never required. */
+    expect(out).toContain('name="organizationId"');
+    expect(out).toContain('Organization ID (optional)');
+  });
+
+  it('records an optional OpenAI organization id and rejects a malformed one', () => {
+    const base = { ...templateFormFor('openai'), secret: 'sk-admin', budget: '100', resetDay: '1' };
+    const withOrg = parseTemplateForm({ ...base, organizationId: 'org-abc123' });
+    expect(withOrg.ok).toBe(true);
+    if (withOrg.ok) expect(withOrg.body.config).toMatchObject({ organizationId: 'org-abc123' });
+    const blank = parseTemplateForm(base);
+    expect(blank.ok).toBe(true);
+    if (blank.ok) expect(blank.body.config).not.toHaveProperty('organizationId');
+    const bad = parseTemplateForm({ ...base, organizationId: 'team-1' });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) expect(bad.field).toBe('organizationId');
   });
 
   it('keeps custom endpoint fields under Advanced', () => {

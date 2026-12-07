@@ -13,7 +13,7 @@ const request=async(path:string,method='GET',body?:unknown,headers:Record<string
 const logged=(path:string,method='GET',body?:unknown)=>request(path,method,body,{Cookie:'session=test-session'});
 
 beforeAll(async()=>{db=await mf.getD1Database('DB'); env.DB=db; await applyMigrations(db);});
-beforeEach(async()=>{vi.restoreAllMocks(); for(const table of ['sessions','vault_entries','device_tokens','snapshots','sync_metadata']) await db.prepare(`DELETE FROM ${table}`).run(); await db.prepare('INSERT INTO sessions VALUES (?,?,?,?)').bind(await hash('test-session'),'derrick-ships','2099-01-01','2025-01-01').run();});
+beforeEach(async()=>{vi.restoreAllMocks(); for(const table of ['sessions','vault_entries','device_tokens','snapshots','sync_metadata','openai_api_state','openai_api_leases','openai_api_scopes']) await db.prepare(`DELETE FROM ${table}`).run(); await db.prepare('INSERT INTO sessions VALUES (?,?,?,?)').bind(await hash('test-session'),'derrick-ships','2099-01-01','2025-01-01').run();});
 afterAll(async()=>{await mf.dispose();});
 
 const seedVault=async(id:string,provider_id:string,kind:string,config:Record<string,unknown>,label=id)=>{const e=await encrypt(masterKey,config); await db.prepare('INSERT INTO vault_entries (id,provider_id,label,kind,encrypted_payload,iv,updated_at) VALUES (?,?,?,?,?,?,?)').bind(id,provider_id,label,kind,e.encrypted_payload,e.iv,'2025-01-01').run();};
@@ -139,57 +139,62 @@ describe('native openai budget template', () => {
     expect(calls[1]).toContain('&page=p2');
     vi.unstubAllGlobals();
   });
-  it('retries once on a 429 and succeeds', async () => {
+  it('does not re-send a throttled request in-process: it parks the account and reports a retry time', async () => {
     await seedVault('openai','openai','openai_budget',{adminApiKey:'sk-admin-ok',monthlyBudgetUSD:100,resetDayOfMonth:1});
-    let n=0;
-    vi.stubGlobal('fetch', vi.fn(async()=>{ n++; return n===1 ? new Response('slow down',{status:429,headers:{'Retry-After':'0'}}) : Response.json({data:[{results:[{amount:{value:20}}]}]}); }));
+    const spy=vi.fn(async()=>new Response('slow down',{status:429,headers:{'Retry-After':'0'}}));
+    vi.stubGlobal('fetch', spy);
     await refresh(env, new Date('2025-03-15T12:00:00Z'));
     const row=await snapshot('openai');
-    expect(row.status).toBe('ok');
-    expect(row.remaining_usd).toBe(80);
-    expect(n).toBe(2);
+    expect(row.status).toBe('error');
+    expect(spy).toHaveBeenCalledTimes(1);
+    const details=JSON.parse(row.details_json);
+    expect(details.error).toMatch(/OpenAI rate limit/);
+    expect(details.rate_limited).toBe('throttled');
+    expect(Date.parse(details.retry_at)).toBeGreaterThan(new Date('2025-03-15T12:00:00Z').getTime());
     vi.unstubAllGlobals();
   });
-  it('reports a persistent 429 as "Rate limited" and keeps the last good values', async () => {
+  it('never re-sends a quota or billing 429 and gives an actionable message', async () => {
+    await seedVault('openai','openai','openai_budget',{adminApiKey:'sk-admin-ok',monthlyBudgetUSD:100,resetDayOfMonth:1});
+    const spy=vi.fn(async()=>Response.json({error:{message:'You exceeded your current quota, secret-xyz',type:'insufficient_quota',code:'credit_balance_exhausted'}},{status:429,headers:{'Retry-After':'0'}}));
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date('2025-03-15T12:00:00Z'));
+    const row=await snapshot('openai');
+    expect(row.status).toBe('error');
+    expect(spy).toHaveBeenCalledTimes(1);
+    const details=JSON.parse(row.details_json);
+    expect(details.error).toMatch(/quota or billing limit/);
+    expect(details.rate_limited).toBe('quota');
+    expect(details.error).not.toContain('secret-xyz');
+    vi.unstubAllGlobals();
+  });
+  it('maps insufficient_quota to the same quota class', async () => {
+    await seedVault('openai','openai','openai_budget',{adminApiKey:'sk-admin-ok',monthlyBudgetUSD:100,resetDayOfMonth:1});
+    vi.stubGlobal('fetch', providerFetch({'/v1/organization/costs':()=>Response.json({error:{type:'insufficient_quota',code:'insufficient_quota'}},{status:429,headers:{'Retry-After':'0'}})}));
+    await refresh(env, new Date('2025-03-15T12:00:00Z'));
+    expect(JSON.parse((await snapshot('openai')).details_json).rate_limited).toBe('quota');
+    vi.unstubAllGlobals();
+  });
+  it('keeps the last good values while a throttled account waits out its retry time', async () => {
     await db.prepare("INSERT INTO snapshots (provider_id,display_name,source,status,remaining_usd,limit_usd,updated_at) VALUES ('openai','OpenAI','cloud','ok',70,100,'2025-02-01T00:00:00.000Z')").run();
     await seedVault('openai','openai','openai_budget',{adminApiKey:'sk-admin-ok',monthlyBudgetUSD:100,resetDayOfMonth:1});
     vi.stubGlobal('fetch', providerFetch({'/v1/organization/costs':()=>new Response('slow down',{status:429,headers:{'Retry-After':'0'}})}));
     await refresh(env, new Date('2025-03-15T12:00:00Z'));
     const row=await snapshot('openai');
     expect(row.status).toBe('error');
-    expect(JSON.parse(row.details_json).error).toMatch(/Rate limited/);
+    expect(JSON.parse(row.details_json).error).toMatch(/OpenAI rate limit/);
     expect(row.remaining_usd).toBe(70);
     vi.unstubAllGlobals();
   });
-  it('reports an exhausted-credit 429 by code, without leaking the raw body', async () => {
-    await seedVault('openai','openai','openai_budget',{adminApiKey:'sk-admin-ok',monthlyBudgetUSD:100,resetDayOfMonth:1});
-    vi.stubGlobal('fetch', providerFetch({'/v1/organization/costs':()=>Response.json({error:{message:'You exceeded your current quota, secret-xyz',type:'insufficient_quota',code:'credit_balance_exhausted'}},{status:429,headers:{'Retry-After':'0'}})}));
-    await refresh(env, new Date('2025-03-15T12:00:00Z'));
-    const row=await snapshot('openai');
-    expect(row.status).toBe('error');
-    const error=JSON.parse(row.details_json).error as string;
-    expect(error).toBe('OpenAI quota/credits exhausted');
-    expect(error).not.toContain('secret-xyz');
-    expect(error).not.toContain('quota, secret');
-    vi.unstubAllGlobals();
-  });
-  it('maps insufficient_quota to the same exhausted message', async () => {
-    await seedVault('openai','openai','openai_budget',{adminApiKey:'sk-admin-ok',monthlyBudgetUSD:100,resetDayOfMonth:1});
-    vi.stubGlobal('fetch', providerFetch({'/v1/organization/costs':()=>Response.json({error:{type:'insufficient_quota',code:'insufficient_quota'}},{status:429,headers:{'Retry-After':'0'}})}));
-    await refresh(env, new Date('2025-03-15T12:00:00Z'));
-    const row=await snapshot('openai');
-    expect(JSON.parse(row.details_json).error).toBe('OpenAI quota/credits exhausted');
-    vi.unstubAllGlobals();
-  });
-  it('classifies a plain 429 (or an unreadable body) as rate limited', async () => {
+  it('classifies a plain 429 (or an unreadable body) as throttled', async () => {
     await seedVault('openai','openai','openai_budget',{adminApiKey:'sk-admin-ok',monthlyBudgetUSD:100,resetDayOfMonth:1});
     vi.stubGlobal('fetch', providerFetch({'/v1/organization/costs':()=>Response.json({error:{code:'rate_limit_exceeded'}},{status:429,headers:{'Retry-After':'0'}})}));
     await refresh(env, new Date('2025-03-15T12:00:00Z'));
-    expect(JSON.parse((await snapshot('openai')).details_json).error).toBe('Rate limited — retrying next cycle');
+    expect(JSON.parse((await snapshot('openai')).details_json).rate_limited).toBe('throttled');
     await db.prepare('DELETE FROM snapshots').run();
+    await db.prepare('DELETE FROM openai_api_state').run();
     vi.stubGlobal('fetch', providerFetch({'/v1/organization/costs':()=>new Response('not json',{status:429,headers:{'Retry-After':'0'}})}));
     await refresh(env, new Date('2025-03-15T12:00:00Z'));
-    expect(JSON.parse((await snapshot('openai')).details_json).error).toBe('Rate limited — retrying next cycle');
+    expect(JSON.parse((await snapshot('openai')).details_json).rate_limited).toBe('throttled');
     vi.unstubAllGlobals();
   });
   it('reads sess- keys from credit_grants', async () => {

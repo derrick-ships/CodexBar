@@ -1,6 +1,7 @@
 import {decrypt, encrypt} from './crypto';
 import {saveSnapshot, type Env, type Snapshot} from './types';
 import {refreshAccessToken, type OAuthProvider} from './oauth-tokens';
+import {OpenAIRateLimited, acquireOpenAILease, openaiAttemptSignal, openaiScope, openaiSnapshotGuard, recordOpenAILimit, recordOpenAISuccess, releaseOpenAILease, retryAfterMs, type OpenAIGuard} from './openai-limits';
 type Entry = {id:string;provider_id:string;label:string;kind:string;encrypted_payload:string;iv:string;updated_at?:string};
 
 const RESERVED_HEADERS = new Set(['host','cookie','content-length','transfer-encoding','connection','upgrade','proxy-authorization']);
@@ -54,7 +55,8 @@ export function billingCycle(day:number, now=new Date()) { const boundary=(year:
 function path(value:unknown, p:unknown):unknown { if(typeof p!=='string' || !p) return undefined; return p.split('.').reduce<unknown>((v,k)=>v && typeof v==='object' ? (v as Record<string,unknown>)[k] : undefined,value); }
 function numeric(value:unknown):number|null { if(typeof value !== 'number' && !(typeof value === 'string' && value.trim())) return null; const n=Number(value); return Number.isFinite(n)?n:null; }
 function message(error:unknown) { return error instanceof Error ? error.message : 'provider failed'; }
-function mergeError(details:string|null|undefined, text:string):string { let base:Record<string,unknown>={}; if(typeof details==='string') { try { const parsed:unknown=JSON.parse(details); if(parsed && typeof parsed==='object' && !Array.isArray(parsed)) base=parsed as Record<string,unknown>; } catch {} } return JSON.stringify({...base,error:text}); }
+function mergeDetail(details:string|null|undefined, text:string, extra:Record<string,unknown>={}, omit:string[]=[]):string { let base:Record<string,unknown>={}; if(typeof details==='string') { try { const parsed:unknown=JSON.parse(details); if(parsed && typeof parsed==='object' && !Array.isArray(parsed)) base=parsed as Record<string,unknown>; } catch {} } for(const key of omit) delete base[key]; return JSON.stringify({...base,...extra,error:text}); }
+function mergeError(details:string|null|undefined, text:string):string { return mergeDetail(details,text,{},['rate_limited','retry_at']); }
 function preserveLastGood(s:Snapshot, existing:Snapshot|null) { if(!existing) return; s.remaining_usd??=existing.remaining_usd ?? null; s.limit_usd??=existing.limit_usd ?? null; s.remaining_percent??=existing.remaining_percent ?? null; s.reset_at??=existing.reset_at ?? null; }
 // Every outbound provider call is bounded so a hung upstream cannot block the refresh batch.
 const bounded = (init:RequestInit = {}):RequestInit => ({...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)});
@@ -62,20 +64,6 @@ const failed = (response:Response) => new Error(response.status === 429 ? 'Rate 
 // OpenAI org costs need an org Admin key; a project key or plain key is rejected with 401/403.
 const OPENAI_ADMIN_KEY_ERROR = 'Needs OpenAI Admin key (sk-admin-...)';
 const openaiFailed = (response:Response) => response.status === 401 || response.status === 403 ? new Error(OPENAI_ADMIN_KEY_ERROR) : failed(response);
-// OpenAI sends 429 for both throttling and exhausted prepaid credit; only a
-// known `error.code` is surfaced, never the raw body. The body is read from a
-// clone so callers that throw still see the original response intact.
-const OPENAI_EXHAUSTED_CODES = new Set(['credit_balance_exhausted','insufficient_quota']);
-async function openai429(response:Response):Promise<Error> {
-  let code:unknown = null;
-  try {
-    const body:unknown = await response.clone().json();
-    const error = body && typeof body === 'object' ? (body as Record<string,unknown>).error : null;
-    code = error && typeof error === 'object' ? (error as Record<string,unknown>).code : null;
-  } catch { code = null; }
-  return new Error(typeof code === 'string' && OPENAI_EXHAUSTED_CODES.has(code) ? 'OpenAI quota/credits exhausted' : 'Rate limited — retrying next cycle');
-}
-const openaiCostsFailed = (response:Response) => response.status === 429 ? openai429(response) : openaiFailed(response);
 
 // Transient statuses worth one retry. Retrying keeps the last-good values in place
 // instead of flapping a provider to error on a single upstream blip.
@@ -424,46 +412,120 @@ async function openDesignSnapshot(config:Record<string,unknown>, s:Snapshot) {
 // OpenAI org spend. `sk-admin-...` keys read /v1/organization/costs over the billing
 // cycle; the query window is clamped to 31 days so the API never rejects it. `sess-...`
 // dashboard keys read credit grants directly instead.
+//
+// Every request goes through `openaiGuarded`, which enforces one upstream at a
+// time per organization and persists the next-attempt time. A 429 is classified
+// from its body before anything is retried: quota/billing limits are never
+// re-sent in-request, and a throttle is deferred to a later request (never a
+// Worker sleep), with `Retry-After` honoured as a minimum.
 const OPENAI = 'https://api.openai.com';
 const DAY_MS = 86_400_000;
 const OPENAI_MAX_PAGES = 5;
-async function openaiSnapshot(config:Record<string,unknown>, s:Snapshot, now:Date) {
+type OpenAIRequest = (url:string, init?:RequestInit) => Promise<Response>;
+// 429s that mean "out of money", not "slow down". Only a known body code counts;
+// an unreadable or unrecognized body is treated as ordinary throttling.
+const OPENAI_QUOTA_CODES = new Set(['credit_balance_exhausted','insufficient_quota','billing_hard_limit_reached','billing_not_active','organization_spend_limit_reached']);
+const OPENAI_THROTTLE_ERROR = 'OpenAI rate limit — retrying automatically';
+const OPENAI_QUOTA_ERROR = 'OpenAI quota or billing limit reached — add credits or raise the organization limit';
+export async function classifyOpenAI429(response:Response, nowMs:number):Promise<{kind:'throttled'|'quota'; retryAfter:number|null}> {
+  let code:unknown = null;
+  try {
+    const body:unknown = await response.clone().json();
+    const error = body && typeof body === 'object' ? (body as Record<string,unknown>).error : null;
+    code = error && typeof error === 'object' ? (error as Record<string,unknown>).code : null;
+  } catch { code = null; }
+  return {
+    kind: typeof code === 'string' && OPENAI_QUOTA_CODES.has(code) ? 'quota' : 'throttled',
+    retryAfter: retryAfterMs(response.headers, nowMs),
+  };
+}
+// Thrown when this account's persisted next-attempt time is still in the future;
+// the refresh skips it so the existing reading is neither restamped nor downgraded.
+export class OpenAICoolingDown extends Error {}
+// The lease outlives the attempt's whole request budget (fetches *and* body
+// reads), so a slow response can never be written after another owner took over.
+async function openaiGuarded(env:Env, e:Entry, existing:Snapshot|null, config:Record<string,unknown>, s:Snapshot, now:Date, run:(request:OpenAIRequest)=>Promise<void>):Promise<OpenAIGuard> {
+  const nowMs = now.getTime();
+  const scope = openaiScope(config);
+  const owner = crypto.randomUUID();
+  // The account's cooldown and, for a known org, the organization's server hint
+  // are checked in the same statement that claims the lease.
+  if(!await acquireOpenAILease(env.DB, scope, e.id, owner, nowMs)) throw new OpenAICoolingDown();
+  const guard:OpenAIGuard = {accountId:e.id, scope, owner, nowMs,
+    credential:{payload:e.encrypted_payload, updatedAt:e.updated_at ?? ''}};
+  // One deadline per attempt covers every fetch and body read on it.
+  const signal = openaiAttemptSignal();
+  try {
+    try {
+      await run(async (url, init = {}) => {
+        const response = await fetch(url, {...init, signal});
+        if(response.status !== 429) return response;
+        const classified = await classifyOpenAI429(response, nowMs);
+        throw new OpenAIRateLimited(classified.kind, classified.retryAfter, classified.kind === 'quota' ? OPENAI_QUOTA_ERROR : OPENAI_THROTTLE_ERROR);
+      });
+      await recordOpenAISuccess(env.DB, guard);
+    } catch(error) {
+      // Every non-cooldown failure is recorded here, still under the lease; the
+      // caller then writes its snapshot through the same guard.
+      if(error instanceof OpenAIRateLimited) {
+        // Only the lease owner persists timing; a writer that lost the lease to a
+        // takeover leaves the winner's backoff untouched.
+        const retryAt = await recordOpenAILimit(env.DB, guard, error.kind, error.retryAfter);
+        s.status = 'error';
+        s.details_json = mergeDetail(s.details_json, error.message, {
+          rate_limited: error.kind,
+          ...(retryAt !== null ? {retry_at: new Date(retryAt).toISOString()} : {}),
+        });
+      } else {
+        s.status = 'error';
+        s.details_json = mergeError(existing?.details_json ?? s.details_json, message(error));
+      }
+    }
+    return guard;
+  } catch(error) {
+    await releaseOpenAILease(env.DB, scope, owner);
+    throw error;
+  }
+}
+async function openaiSnapshot(env:Env, e:Entry, existing:Snapshot|null, config:Record<string,unknown>, s:Snapshot, now:Date):Promise<OpenAIGuard> {
   const key = String(config.adminApiKey ?? '').trim();
   const budget = numeric(config.monthlyBudgetUSD);
   const cycle = billingCycle(Number(config.resetDayOfMonth) || 1, now);
   const auth = {Authorization:`Bearer ${key}`,Accept:'application/json'};
-  if(key.startsWith('sess-')) {
-    const response = await fetchWithRetry(`${OPENAI}/v1/dashboard/billing/credit_grants`, {headers:auth});
-    if(!response.ok) throw openaiFailed(response);
-    const body = object(await response.json()) ?? {};
-    const granted = numeric(body.total_granted), used = numeric(body.total_used), available = numeric(body.total_available);
-    if(available === null) throw new Error('OpenAI credit grants had no numeric total_available');
-    s.remaining_usd = available;
-    s.limit_usd = granted;
-    s.primary_label = 'Credit grants';
-    s.details_json = JSON.stringify({measurement_kind:'balance',source:'credit_grants',total_granted:granted,total_used:used,total_available:available});
-    return;
-  }
-  // Clamp the query to at most 31 daily buckets from the cycle start.
-  const earliest = now.getTime() - 31 * DAY_MS;
-  const start = Math.floor(Math.max(cycle.start.getTime(), earliest) / 1000);
-  const end = Math.floor(now.getTime() / 1000);
-  const base = `${OPENAI}/v1/organization/costs?start_time=${start}&end_time=${end}&bucket_width=1d&limit=31`;
-  let spent = 0, pages = 0;
-  let url = base;
-  for(;;) {
-    const response = await fetchWithRetry(url, {headers:auth});
-    if(!response.ok) throw await openaiCostsFailed(response);
-    const page = object(await response.json()) ?? {};
-    spent += costPage(page,false);
-    const next = nextCostPage(page,++pages);
-    if(!next) break;
-    url = `${base}&page=${encodeURIComponent(next)}`;
-  }
-  s.limit_usd = budget && budget > 0 ? budget : null;
-  s.remaining_usd = s.limit_usd !== null ? Math.max(0, s.limit_usd - spent) : null;
-  s.reset_at = cycle.next.toISOString();
-  s.details_json = JSON.stringify({measurement_kind:'budget_headroom',source:'organization_costs',spent,pages});
+  return openaiGuarded(env,e,existing,config,s,now,async request => {
+    if(key.startsWith('sess-')) {
+      const response = await request(`${OPENAI}/v1/dashboard/billing/credit_grants`, {headers:auth});
+      if(!response.ok) throw openaiFailed(response);
+      const body = object(await response.json()) ?? {};
+      const granted = numeric(body.total_granted), used = numeric(body.total_used), available = numeric(body.total_available);
+      if(available === null) throw new Error('OpenAI credit grants had no numeric total_available');
+      s.remaining_usd = available;
+      s.limit_usd = granted;
+      s.primary_label = 'Credit grants';
+      s.details_json = JSON.stringify({measurement_kind:'balance',source:'credit_grants',total_granted:granted,total_used:used,total_available:available});
+      return;
+    }
+    // Clamp the query to at most 31 daily buckets from the cycle start.
+    const earliest = now.getTime() - 31 * DAY_MS;
+    const start = Math.floor(Math.max(cycle.start.getTime(), earliest) / 1000);
+    const end = Math.floor(now.getTime() / 1000);
+    const base = `${OPENAI}/v1/organization/costs?start_time=${start}&end_time=${end}&bucket_width=1d&limit=31`;
+    let spent = 0, pages = 0;
+    let url = base;
+    for(;;) {
+      const response = await request(url, {headers:auth});
+      if(!response.ok) throw openaiFailed(response);
+      const page = object(await response.json()) ?? {};
+      spent += costPage(page,false);
+      const next = nextCostPage(page,++pages);
+      if(!next) break;
+      url = `${base}&page=${encodeURIComponent(next)}`;
+    }
+    s.limit_usd = budget && budget > 0 ? budget : null;
+    s.remaining_usd = s.limit_usd !== null ? Math.max(0, s.limit_usd - spent) : null;
+    s.reset_at = cycle.next.toISOString();
+    s.details_json = JSON.stringify({measurement_kind:'budget_headroom',source:'organization_costs',spent,pages});
+  });
 }
 
 // --- OAuth Plan providers (ChatGPT Plan, Claude Plan) ------------------------
@@ -988,11 +1050,12 @@ async function customSnapshot(config:Record<string,unknown>, snapshot:Snapshot) 
   snapshot.details_json = JSON.stringify({measurement_kind:'unknown',remaining,limit});
 }
 
-async function cloudSnapshot(env:Env, e:Entry, existing:Snapshot|null, now:Date):Promise<Snapshot> {
+async function cloudSnapshot(env:Env, e:Entry, existing:Snapshot|null, now:Date):Promise<{snapshot:Snapshot; openai:OpenAIGuard|null}> {
   const s:Snapshot={provider_id:e.provider_id,display_name:e.label,source:'cloud',status:'ok',updated_at:now.toISOString()};
   // Multi-account entries persist under the full id but dispatch by the base id, so
   // `openai:work` runs the OpenAI fetcher and writes an `openai:work` snapshot.
   const base = baseProviderId(e.provider_id);
+  let openai:OpenAIGuard|null = null;
   try { const config=await decrypt(env.VAULT_MASTER_KEY,e.encrypted_payload,e.iv); let response:Response;
    if(e.kind==='api_key' && isOAuthConfig(config) && base==='codex') await codexSnapshot(env,e,config,s);
    else if(e.kind==='api_key' && isOAuthConfig(config) && base==='claude') await claudePlanSnapshot(env,e,config,s);
@@ -1018,7 +1081,7 @@ async function cloudSnapshot(env:Env, e:Entry, existing:Snapshot|null, now:Date)
    else if(base==='scaledown' && e.kind==='api_key') await scaledownSnapshot(config,s);
    else if(base==='raycast' && e.kind==='api_key') await raycastSnapshot(config,s);
    else if(base==='higgsfield-plan' && e.kind==='api_key') await higgsfieldPlanSnapshot(config,s,e.updated_at ?? null);
-   else if(base==='openai' && e.kind==='openai_budget') await openaiSnapshot(config,s,now);
+   else if(base==='openai' && e.kind==='openai_budget') openai=await openaiSnapshot(env,e,existing,config,s,now);
    else await customSnapshot(config,s);
    if(s.status === 'ok') {
      const details = s.details_json ? JSON.parse(s.details_json) : {};
@@ -1027,9 +1090,9 @@ async function cloudSnapshot(env:Env, e:Entry, existing:Snapshot|null, now:Date)
      s.details_json = JSON.stringify(details);
    }
    if(s.status==='ok' && s.remaining_usd!=null && s.limit_usd!=null && s.limit_usd>0) s.remaining_percent=100*s.remaining_usd/s.limit_usd;
-  } catch(error) { if(error instanceof RenewalInProgress) throw error; s.status='error'; s.details_json=mergeError(existing?.details_json ?? s.details_json,message(error)); }
+  } catch(error) { if(error instanceof RenewalInProgress || error instanceof OpenAICoolingDown) throw error; s.status='error'; s.details_json=mergeError(existing?.details_json ?? s.details_json,message(error)); }
   if(s.status==='error') preserveLastGood(s,existing);
-  return s;
+  return {snapshot:s, openai};
 }
 
 const includes = (list:readonly string[], id:string) => list.includes(baseProviderId(id));
@@ -1040,10 +1103,16 @@ const handles = (e:Entry) => (e.kind==='api_key' && includes(NATIVE_API_KEY_PROV
 // cannot abort the others running alongside it.
 export async function refreshEntry(env:Env, e:Entry, existing:Snapshot|null, now=new Date()):Promise<Snapshot|null> {
   if(!handles(e)) return null;
-  let s:Snapshot;
-  try { s=await cloudSnapshot(env,e,existing,now); }
-  catch(error) { if(error instanceof RenewalInProgress) return null; s={provider_id:e.provider_id,display_name:e.label,source:'cloud',status:'error',updated_at:now.toISOString(),details_json:mergeError(existing?.details_json ?? null,message(error))}; preserveLastGood(s,existing); }
-  try { const saved = await saveSnapshot(env.DB,s); if(s.status === 'ok' && !saved.meta.changes) return null; } catch(error) { throw new Error(`${e.provider_id} snapshot write failed: ${message(error)}`); }
+  let s:Snapshot, openai:OpenAIGuard|null = null;
+  try { ({snapshot:s, openai}=await cloudSnapshot(env,e,existing,now)); }
+  catch(error) { if(error instanceof RenewalInProgress || error instanceof OpenAICoolingDown) return null; s={provider_id:e.provider_id,display_name:e.label,source:'cloud',status:'error',updated_at:now.toISOString(),details_json:mergeError(existing?.details_json ?? null,message(error))}; preserveLastGood(s,existing); }
+  // The snapshot write is conditional on the same lease/credential guard the
+  // response was produced under, so a stale response cannot overwrite a newer
+  // reading or recreate a row for a credential that was rotated or deleted.
+  // The lease is held until that write lands, then released for the next run.
+  try { const saved = await saveSnapshot(env.DB,s,openai ? openaiSnapshotGuard(openai) : undefined); if(s.status === 'ok' && !saved.meta.changes) return null; }
+  catch(error) { throw new Error(`${e.provider_id} snapshot write failed: ${message(error)}`); }
+  finally { if(openai) await releaseOpenAILease(env.DB, openai.scope, openai.owner); }
   return s;
 }
 
@@ -1074,7 +1143,15 @@ export async function refresh(env:Env, now=new Date(), only?:string) {
     return Number.isFinite(updated) && now.getTime() - updated < cooldown;
   };
   // Fan out every provider at once; a rejection or hang is contained per entry.
-  const results=await Promise.allSettled(targets.map(e=>canSkip(e) ? Promise.resolve(null) : refreshEntry(env,e,existing.get(e.provider_id) ?? null,now)));
+  // OpenAI API entries are the exception: every attempt for one organization
+  // takes the same persisted slot, so fanning them out would only make all but
+  // one stand down. They are dispatched sequentially (fairness and per-account
+  // progress are otherwise unchanged) so each gets its turn in one run.
+  const runOne = (e:Entry) => canSkip(e) ? Promise.resolve(null) : refreshEntry(env,e,existing.get(e.provider_id) ?? null,now);
+  const openaiTargets = targets.filter(e => baseProviderId(e.provider_id) === 'openai');
+  const otherTargets = targets.filter(e => baseProviderId(e.provider_id) !== 'openai');
+  const results = await Promise.allSettled(otherTargets.map(runOne));
+  for(const e of openaiTargets) results.push(...await Promise.allSettled([runOne(e)]));
   // A full refresh is the only place that can safely sweep: drop cloud snapshots whose
   // vault entry no longer exists. saveSnapshot guards against new zombies; this clears
   // any that were written before the guard (or between a delete and the next refresh).

@@ -1,6 +1,7 @@
 import {auth,session} from './auth';
 import {encrypt,decrypt,hash,randomToken} from './crypto';
 import {refresh,validateEndpointUrl,validateAuthHeader} from './refresh';
+import {clearOpenAIState} from './openai-limits';
 import {start as oauthStart,complete as oauthComplete} from './oauth';
 import {MAC_FRESH_MS,measurementKinds,prepareSnapshots,type Env,type Snapshot,type VaultEntryKind} from './types';
 const bad=(message:string,status=400)=>Response.json({error:message},{status});
@@ -108,7 +109,7 @@ async function listVault(env:Env) {
       const c=await decrypt(env.VAULT_MASTER_KEY,encrypted_payload,iv);
       return {...entry,configured:true,
         monthlyBudgetUSD:c.monthlyBudgetUSD,monthlyBudget:c.monthlyBudget,resetDayOfMonth:c.resetDayOfMonth,
-        apiKeyId:c.apiKeyId,creditBalance:c.creditBalance,currency:c.currency,
+        apiKeyId:c.apiKeyId,organizationId:c.organizationId,creditBalance:c.creditBalance,currency:c.currency,
         ...(c.manual === true ? {manual:true} : {}),
         renewalAt:typeof c.renewalAt === 'string' ? c.renewalAt : undefined,
         ...(entry.kind==='custom_endpoint'?{url:typeof c.url==='string'?c.url.split(/[?#]/)[0]:undefined,
@@ -118,11 +119,22 @@ async function listVault(env:Env) {
   return Response.json(result);
 }
 
+// True when the incoming OpenAI key or organization differs from what is stored.
+// An unreadable stored config counts as changed, since replacing it is the fix.
+async function openaiCredentialChanged(env:Env, existing:VaultRow, next:Record<string,unknown>):Promise<boolean> {
+  try {
+    const old=await decrypt(env.VAULT_MASTER_KEY,existing.encrypted_payload,existing.iv);
+    return String(old.adminApiKey ?? '').trim() !== String(next.adminApiKey ?? '').trim()
+      || String(old.organizationId ?? '').trim() !== String(next.organizationId ?? '').trim();
+  } catch { return true; }
+}
+
 async function deleteVault(env:Env,id:string) {
   await env.DB.batch([
     env.DB.prepare(`DELETE FROM snapshots WHERE provider_id=(SELECT provider_id FROM vault_entries WHERE id=?)
       AND NOT EXISTS (SELECT 1 FROM vault_entries other WHERE other.provider_id=snapshots.provider_id AND other.id<>?)`).bind(id,id),
     env.DB.prepare('DELETE FROM vault_entries WHERE id=?').bind(id),
+    env.DB.prepare('DELETE FROM openai_api_state WHERE account_id=?').bind(id),
   ]);
   return new Response(null,{status:204});
 }
@@ -159,6 +171,9 @@ async function putVault(r:Request, env:Env, id:string, refreshNow:boolean) {
       if(typeof old.url==='string' && old.url.split(/[?#]/)[0]===c.url) c.url=old.url;
     } catch { /* Allow replacing unreadable credentials. */ }
   }
+  // A reconnect for an OpenAI credential is a *changed* key or organization;
+  // re-saving the same one must not lift its poll cooldown.
+  const reconnected = existing?.kind==='openai_budget' && b.kind==='openai_budget' && await openaiCredentialChanged(env,existing,c);
   const encrypted=await encrypt(env.VAULT_MASTER_KEY,c);
   const now=new Date().toISOString();
   const result=existing
@@ -167,6 +182,9 @@ async function putVault(r:Request, env:Env, id:string, refreshNow:boolean) {
     : await env.DB.prepare(`INSERT INTO vault_entries(id,provider_id,label,kind,encrypted_payload,iv,updated_at)
         VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`).bind(id,account,b.label,b.kind,encrypted.encrypted_payload,encrypted.iv,now).run();
   if(!result.meta.changes) return bad(existing?'Account changed. Reload and retry.':'An account with this name already exists.',409);
+  // Retire the old credential's backoff streak so the next refresh tries the new
+  // key; a server-directed Retry-After is preserved inside clearOpenAIState.
+  if(reconnected) await clearOpenAIState(env.DB,id,Date.now());
   if(!refreshNow) return Response.json({id});
   const outcome=await refresh(env,undefined,id);
   const snapshot=await env.DB.prepare('SELECT * FROM snapshots WHERE provider_id=?').bind(account).first<Snapshot>();

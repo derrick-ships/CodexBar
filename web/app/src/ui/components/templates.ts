@@ -570,6 +570,8 @@ export interface TemplateFormState {
   resetDay: string;
   /** Exa management key id, paired with its service key. */
   apiKeyId: string;
+  /** OpenAI organization id, so same-org accounts share one request slot. */
+  organizationId: string;
   /** Higgsfield configured credit balance when the API has no live figure. */
   creditBalance: string;
   /** User-entered renewal date for a manual plan, ISO 8601; blank = none. */
@@ -747,6 +749,10 @@ export function renderTemplateForm(state: TemplateFormState): Html {
                   required: true,
                 })}
               </div>
+              ${field('organizationId', 'Organization ID (optional)', state.organizationId, {
+                placeholder: 'org-...',
+              })}
+              <p class="field-hint">Lets accounts that share this organization share one request slot. Find it under Organization settings.</p>
             `
           : null
       }
@@ -1235,13 +1241,22 @@ export function parseTemplateForm(state: TemplateFormState): TemplateParse {
       return { ok: false, message: 'Reset day must be 1 to 31.', field: 'resetDay' };
     }
     if (!secret) return { ok: false, message: 'Admin Key is required.', field: 'secret' };
+    const organizationId = state.organizationId.trim();
+    if (organizationId && !/^org-[A-Za-z0-9]{1,64}$/.test(organizationId)) {
+      return { ok: false, message: 'Organization ID looks like org-...', field: 'organizationId' };
+    }
     return {
       ok: true,
       body: {
         provider_id: template.providerId,
         label: accountLabel(template.title, state.accountName),
         kind: 'openai_budget',
-        config: { monthlyBudgetUSD: budget, resetDayOfMonth: day, adminApiKey: secret },
+        config: {
+          monthlyBudgetUSD: budget,
+          resetDayOfMonth: day,
+          adminApiKey: secret,
+          ...(organizationId ? { organizationId } : {}),
+        },
       },
     };
   }
@@ -1429,6 +1444,7 @@ export function templateFormFor(id: TemplateId, editing = false): TemplateFormSt
     budget: template?.defaults.monthlyBudgetUSD ?? '100',
     resetDay: template?.defaults.resetDayOfMonth ?? '1',
     apiKeyId: '',
+    organizationId: '',
     creditBalance: '',
     renewalAt: '',
     url: '',

@@ -55,7 +55,7 @@ const SNAPSHOT_WRITE = `
     AND snapshots.status='ok' AND julianday(snapshots.updated_at)>=julianday(excluded.updated_at)-${MAC_FRESH_MS}/86400000.0
   )`;
 
-export function prepareSnapshots(db:D1Database, snapshots:Snapshot[]) {
+export function prepareSnapshots(db:D1Database, snapshots:Snapshot[], guard?:{sql:string;binds:unknown[]}) {
   const rows = snapshots.map(s => {
     const details = s.details_json ? JSON.parse(s.details_json) : null;
     const kind = s.measurement_kind ?? details?.measurement_kind ?? 'unknown';
@@ -64,9 +64,18 @@ export function prepareSnapshots(db:D1Database, snapshots:Snapshot[]) {
     return {...s, currency, measurement_kind:kind, last_attempt_at:s.last_attempt_at ?? s.updated_at,
       last_success_at:s.status === 'error' ? null : s.last_success_at ?? s.updated_at};
   });
-  return db.prepare(SNAPSHOT_WRITE).bind(JSON.stringify(rows));
+  // An OpenAI writing attempt passes its lease/credential guard: the guard clause
+  // is ANDed onto both the insert (so a deleted or rotated credential cannot have
+  // its row recreated) and the update (so a stale response cannot overwrite a
+  // newer reading). Its binds are appended after the JSON row bind.
+  const sql = guard
+    ? SNAPSHOT_WRITE.replace(') AND (json_extract(value', `) AND (${guard.sql}) AND (json_extract(value`)
+        .replace('WHERE excluded.updated_at>=snapshots.updated_at', `WHERE (${guard.sql}) AND excluded.updated_at>=snapshots.updated_at`)
+    : SNAPSHOT_WRITE;
+  const binds: unknown[] = guard ? [JSON.stringify(rows), ...guard.binds, ...guard.binds] : [JSON.stringify(rows)];
+  return db.prepare(sql).bind(...binds);
 }
 
-export function saveSnapshot(db:D1Database, snapshot:Snapshot) {
-  return prepareSnapshots(db,[snapshot]).run();
+export function saveSnapshot(db:D1Database, snapshot:Snapshot, guard?:{sql:string;binds:unknown[]}) {
+  return prepareSnapshots(db,[snapshot],guard).run();
 }

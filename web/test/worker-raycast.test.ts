@@ -10,7 +10,7 @@ let db:any; const env:any={VAULT_MASTER_KEY:masterKey};
 const status=(value:number,headers:Record<string,string>={})=>new Response('denied',{status:value,headers});
 
 beforeAll(async()=>{db=await mf.getD1Database('DB'); env.DB=db; await applyMigrations(db);});
-beforeEach(async()=>{vi.restoreAllMocks(); for(const table of ['sessions','vault_entries','device_tokens','snapshots','sync_metadata']) await db.prepare(`DELETE FROM ${table}`).run();});
+beforeEach(async()=>{vi.restoreAllMocks(); for(const table of ['sessions','vault_entries','device_tokens','snapshots','sync_metadata','openai_api_state','openai_api_leases','openai_api_scopes']) await db.prepare(`DELETE FROM ${table}`).run();});
 afterAll(async()=>{await mf.dispose();});
 
 const seedVault=async(id:string,provider_id:string,kind:string,config:Record<string,unknown>,updated_at='2025-01-01')=>{

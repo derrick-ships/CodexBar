@@ -749,6 +749,7 @@ function startEditEntry(id: string): void {
   form.accountName = entryAccountName(entry);
   /* Exa and Higgsfield carry extra config no other lookup surfaces. */
   if (typeof entry.apiKeyId === 'string') form.apiKeyId = entry.apiKeyId;
+  if (typeof entry.organizationId === 'string') form.organizationId = entry.organizationId;
   if (typeof entry.creditBalance === 'number') form.creditBalance = String(entry.creditBalance);
   /* A manual plan has no live read, so the card's last reported figure is the
      only balance the form can offer; without it an edit would ask the user to
@@ -804,6 +805,7 @@ async function submitTemplate(formElement: HTMLFormElement): Promise<void> {
     accountName: values.accountName ?? form.accountName,
     secret: values.secret ?? form.secret,
     apiKeyId: values.apiKeyId ?? form.apiKeyId,
+    organizationId: values.organizationId ?? form.organizationId,
     creditBalance: values.creditBalance ?? form.creditBalance,
     renewalAt: values.renewalAt ?? form.renewalAt,
     budget: values.budget ?? form.budget,

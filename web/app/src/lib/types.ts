@@ -66,6 +66,8 @@ export interface VaultEntry {
   resetDayOfMonth?: number;
   /** Exa management key id, paired with its service key. */
   apiKeyId?: string;
+  /** OpenAI organization id, shared by accounts of one organization. */
+  organizationId?: string;
   /** Higgsfield configured credit balance when no live figure exists. */
   creditBalance?: number;
   /** A manually reported plan carrying no credential (Higgsfield Plan). */
@@ -87,6 +89,7 @@ export interface VaultConfig {
   monthlyBudget?: number;
   resetDayOfMonth?: number;
   apiKeyId?: string;
+  organizationId?: string;
   creditBalance?: number;
   manual?: boolean;
   /** User-entered renewal date for a manual plan, ISO 8601. */

@@ -269,6 +269,23 @@ export function readiness(snapshot: Snapshot, pct: number | null, offline = fals
 }
 
 /**
+ * A server-directed "try again at" for a rate-limited or quota-limited reading
+ * (`details_json.retry_at`), or null. Unlike the ordinary stale age, this is a
+ * scheduled retry the worker will honour, so the card can say when.
+ */
+export function cardRetryAt(snapshot: Snapshot): string | null {
+  const retry = detailString(parsedDetails(snapshot), 'retry_at');
+  return retry && Number.isFinite(Date.parse(retry)) ? retry : null;
+}
+
+/** Which limit an errored reading hit: throttle vs quota, for the card's words. */
+export function cardLimitKind(snapshot: Snapshot): 'throttled' | 'quota' | null {
+  if (snapshot.status !== 'error') return null;
+  const kind = detailString(parsedDetails(snapshot), 'rate_limited');
+  return kind === 'quota' || kind === 'throttled' ? kind : null;
+}
+
+/**
  * The observation stamp for a card. A current reading says "measured X ago";
  * a failed or cached one is explicitly historical, because its age is what
  * makes it trustworthy or not.
@@ -303,6 +320,21 @@ export function cardTimeLabels(snapshot: Snapshot, offline = false) {
   return { reset, observation };
 }
 
+/**
+ * The footer's retry line for a worker-scheduled limit: "Retrying in 9m" while
+ * it waits, "Retry now" once the moment arrives, and "Retry scheduled" when the
+ * persisted hint is unreadable. Null for any other card, so an ordinary stale
+ * reading keeps its plain reset/observation footer.
+ */
+export function cardRetryLine(snapshot: Snapshot, now = Date.now()): string | null {
+  const retryAt = cardRetryAt(snapshot);
+  if (!retryAt) return null;
+  const delta = Date.parse(retryAt) - now;
+  if (delta <= 0) return 'Retry now';
+  const minutes = Math.max(1, Math.ceil(delta / 60_000));
+  return minutes >= 24 * 60 ? `Retry in ${Math.ceil(minutes / 1440)}d` : `Retrying in ${minutes}m`;
+}
+
 /** Only snapshots with a real, current measured window may speak of a limit. */
 function hasMeasuredWindow(snapshot: Snapshot, pct: number | null, readinessState: Readiness): boolean {
   return readinessState === 'usable' && pct !== null && snapshot.measurement_kind === 'quota';
@@ -330,6 +362,10 @@ export function renderProviderCard(
   const tier = tierLabel(snapshot);
   const tierRedundant = tier.trim().toLowerCase() === name.trim().toLowerCase();
   const { reset, observation } = cardTimeLabels(snapshot, offline);
+  const retry = cardRetryLine(snapshot);
+  const retryAt = cardRetryAt(snapshot);
+  const retryAbsolute = retryAt ? resetAbsolute(retryAt) : null;
+  const limitKind = cardLimitKind(snapshot);
   const error = cardError(snapshot);
   const windowed = hasMeasuredWindow(snapshot, pct, state);
   // When the big number is money, its label must be a money label: a plan's
@@ -367,11 +403,13 @@ export function renderProviderCard(
             ${email ? html`<span class="account-email" data-account-email>${email}</span>` : null}
           </span>
           ${
-            /* Only an unverified status is worth a word; "Live" is the default. */
+            /* Only an unverified status is worth a word; "Live" is the default.
+               A scheduled retry reads "Limited" so throttling is told apart
+               from an ordinary stale reading of unknown cause. */
             snapshot.status === 'ok'
               ? null
-              : html`<span class="status-tag" data-status="${snapshot.status}">${
-                  snapshot.status === 'error' ? 'Error' : 'Stale'}</span>`
+              : html`<span class="status-tag" data-status="${snapshot.status}"${attr(limitKind && ` data-limit="${limitKind}"`)}>${
+                  limitKind ? 'Limited' : snapshot.status === 'error' ? 'Error' : 'Stale'}</span>`
           }
           ${tierRedundant ? null : html`<span class="tier-pill">${tier}</span>`}
         </span>
@@ -419,6 +457,10 @@ export function renderProviderCard(
 
         <span class="card-foot">
           <span class="foot-item" data-card-reset${attr(resetTitle && ` title="${resetTitle}"`)}>${reset}</span>
+          ${retry
+            ? html`<span class="foot-sep" aria-hidden="true">·</span>
+              <span class="foot-item" data-card-retry>${retry}</span>`
+            : null}
           ${retained ? null : html`<span class="foot-sep" aria-hidden="true">·</span>
             <span class="foot-item" data-card-observation>${observation}</span>`}
         </span>
@@ -428,9 +470,10 @@ export function renderProviderCard(
          ${openDetails ? html`<dl>
                   ${
                     snapshot.status === 'error'
-                      ? html`<dt>Status</dt><dd>${icons.warning()}Error</dd>`
+                      ? html`<dt>Status</dt><dd>${icons.warning()}${limitKind === 'quota' ? 'Quota limit' : limitKind === 'throttled' ? 'Rate limited' : 'Error'}</dd>`
                       : null
                   }
+                  ${retryAbsolute ? html`<dt>Next attempt</dt><dd>${retryAbsolute}</dd>` : null}
                   ${
                     hasReading && snapshot.limit_usd !== null
                       ? html`<dt>Limit</dt><dd>${money(snapshot.limit_usd)}</dd>`
