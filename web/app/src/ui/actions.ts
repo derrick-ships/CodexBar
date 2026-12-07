@@ -16,6 +16,10 @@ export interface ClickHandlers {
   refresh(): void;
   reload(): void;
   toggleDetails(providerId: string): void;
+  /** Show the exact account named on the summary and move focus to its card. */
+  revealAccount(providerId: string): void;
+  /** Narrow the dashboard to one saved tag, or null for every account. */
+  filterTag(tag: string | null): void;
   addEntry(): void;
   pickTemplate(id: TemplateId): void;
   oauthStart(): void;
@@ -67,6 +71,17 @@ export function handleClick(target: ActionTarget | null, handlers: ClickHandlers
       const provider = element.dataset.provider;
       if (!provider) return false;
       handlers.toggleDetails(provider);
+      return true;
+    }
+    case 'reveal-account': {
+      const provider = element.dataset.provider;
+      if (!provider) return false;
+      handlers.revealAccount(provider);
+      return true;
+    }
+    case 'filter-tag': {
+      /* An empty data-tag is the "All" chip, which is a value, not a failure. */
+      handlers.filterTag(element.dataset.tag || null);
       return true;
     }
     case 'add-entry':

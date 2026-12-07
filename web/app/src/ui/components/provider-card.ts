@@ -1,7 +1,16 @@
+import type { AccountEmails } from '../../lib/account-emails';
 import { providerGroups, readDashboardLayout, type DashboardLayout, type ProviderGroup } from '../../lib/dashboard-layout';
 import { attr, html, type Html } from '../../lib/html';
 import { icons } from '../../lib/icons';
-import { absoluteTime, money, percent, prettyProvider, relativeTime, resetLine, updatedAgo } from '../../lib/format';
+import {
+  money,
+  percent,
+  prettyProvider,
+  relativeTime,
+  resetAbsolute,
+  resetDisparity,
+  resetLine,
+} from '../../lib/format';
 import {
   accountSlug,
   brandFor,
@@ -72,12 +81,6 @@ export function cardBrand(snapshot: Pick<Snapshot, 'provider_id' | 'display_name
   return brandFor(snapshot.provider_id);
 }
 
-function statusText(status: Snapshot['status']): string {
-  if (status === 'error') return 'Error';
-  if (status === 'stale') return 'Stale';
-  return 'Live';
-}
-
 function heroValue(snapshot: Snapshot, pct: number | null): string | null {
   if (snapshot.remaining_usd !== null) return money(snapshot.remaining_usd);
   if (pct !== null) return percent(pct);
@@ -107,17 +110,20 @@ function metricValue(snapshot: Snapshot, pct: number | null): string | null {
 }
 
 /**
- * The left-hand label. A named window ("Weekly limit") still wins; otherwise a
- * credit card with a percent names the share left beside the dollar amount, so
- * the card shows both figures at once.
+ * The left-hand label, chosen so it always names the figure beside it. A money
+ * metric gets a money label; only a percent metric may carry a plan's window
+ * name, because that name describes the quota the percent measures.
  */
 function metricLabel(snapshot: Snapshot, pct: number | null, retained: boolean): string {
   const windowName = detailString(parsedDetails(snapshot), 'window');
   if (snapshot.measurement_kind === 'configured') return snapshot.limit_usd !== null ? 'Configured budget' : 'Configuration';
   if (snapshot.measurement_kind === 'budget_headroom') return snapshot.remaining_usd !== null ? 'Budget remaining' : 'Spending';
   if (snapshot.measurement_kind === 'balance') return 'Balance';
+  /* Money above the bar: name the money, never a quota window it does not show. */
+  if (snapshot.remaining_usd !== null || snapshot.limit_usd !== null) {
+    return snapshot.remaining_usd !== null && pct !== null && !retained ? `${percent(pct)} left` : 'Remaining';
+  }
   if (windowName) return windowName;
-  if (snapshot.remaining_usd !== null && pct !== null) return retained ? 'Remaining' : `${percent(pct)} left`;
   return limitLabel(snapshot);
 }
 
@@ -234,26 +240,77 @@ export function cardAccountName(snapshot: Pick<Snapshot, 'provider_id' | 'displa
   return [baseCardName(snapshot), accountTag(snapshot)].filter(Boolean).join(' ');
 }
 
-export function cardTimeLabels(snapshot: Snapshot, offline = false) {
+/**
+ * Readiness the card face may state without guessing. "usable" comes from a
+ * successful reading with quota left; "exhausted" from a real zero; every
+ * unmeasured or retained case stays "unknown" rather than borrowing a label.
+ */
+export type Readiness = 'usable' | 'exhausted' | 'unknown';
+
+/**
+ * Provenance for a manually reported plan: no request was made, so nothing on
+ * the card may present the figure as a fresh measurement. `reported_at` is the
+ * user's own edit time when the worker kept it; legacy rows may carry none.
+ */
+export function manualProvenance(snapshot: Snapshot): { reportedAt: string | null } | null {
+  const details = parsedDetails(snapshot);
+  if (details?.manual !== true && details?.source !== 'manual') return null;
+  const reportedAt = detailString(details, 'reported_at');
+  return { reportedAt: reportedAt && Number.isFinite(Date.parse(reportedAt)) ? reportedAt : null };
+}
+
+export function readiness(snapshot: Snapshot, pct: number | null, offline = false): Readiness {
+  /* A typed figure is neither a usable nor an exhausted measurement; it stays
+     unknown so it can never rank beside a live quota reading. */
+  if (manualProvenance(snapshot)) return 'unknown';
+  if (offline || snapshot.status !== 'ok' || snapshot.last_success_at === null) return 'unknown';
+  if (pct === null) return 'unknown';
+  return pct > 0 ? 'usable' : 'exhausted';
+}
+
+/**
+ * The observation stamp for a card. A current reading says "measured X ago";
+ * a failed or cached one is explicitly historical, because its age is what
+ * makes it trustworthy or not.
+ */
+export function cardObservation(snapshot: Snapshot, offline = false): string {
+  const manual = manualProvenance(snapshot);
   const historical = offline || snapshot.status !== 'ok';
   // Legacy errors record when the fetch failed, which cannot date a retained value.
   const observedAt = snapshot.last_success_at === undefined && snapshot.status !== 'error'
     ? snapshot.updated_at : snapshot.last_success_at;
-  const age = relativeTime(observedAt);
-  let observation = 'No successful reading';
-  if (age !== 'Never') observation = historical ? `Last known · ${age}` : updatedAgo(observedAt);
-  else if (snapshot.last_success_at !== null) observation = 'Unverified · age unknown';
-
-  let reset = resetLine(snapshot.reset_at) ?? 'No reset';
-  if (historical && snapshot.reset_at && Number.isFinite(Date.parse(snapshot.reset_at))) {
-    reset = `Scheduled reset · ${absoluteTime(snapshot.reset_at)}`;
+  /* A manual plan was typed, not measured: "Reported" and its own report time,
+     never "Measured" and never the cron's re-read time. */
+  if (manual) {
+    const age = relativeTime(manual.reportedAt ?? observedAt);
+    return age === 'Never' ? 'Reported by you' : `Reported ${age}`;
   }
+  const age = relativeTime(observedAt);
+  if (age === 'Never') return snapshot.last_success_at !== null ? 'Unverified · age unknown' : 'No reading';
+  return historical ? `Last known · ${age}` : `Measured ${age}`;
+}
+
+export function cardTimeLabels(snapshot: Snapshot, offline = false) {
+  const observation = cardObservation(snapshot, offline);
+  const observedAt = snapshot.last_success_at === undefined && snapshot.status !== 'error'
+    ? snapshot.updated_at : snapshot.last_success_at;
+  const historical = offline || snapshot.status !== 'ok';
+  // A historical reading cannot count down to now: its reset is relative to
+  // the reading, and only the exact moment is offered as a tooltip.
+  const reset = historical
+    ? resetDisparity(snapshot.reset_at, observedAt) ?? resetLine(snapshot.reset_at) ?? 'No reset'
+    : resetLine(snapshot.reset_at) ?? 'No reset';
   return { reset, observation };
+}
+
+/** Only snapshots with a real, current measured window may speak of a limit. */
+function hasMeasuredWindow(snapshot: Snapshot, pct: number | null, readinessState: Readiness): boolean {
+  return readinessState === 'usable' && pct !== null && snapshot.measurement_kind === 'quota';
 }
 
 export function renderProviderCard(
   snapshot: Snapshot, index: number, openDetails: boolean, offline = false,
-  tags: readonly string[] = [], grouped = false,
+  tags: readonly string[] = [], grouped = false, email: string | null = null,
 ): Html {
   const brand = cardBrand(snapshot);
   const key = providerKey(snapshot.provider_id);
@@ -264,24 +321,36 @@ export function renderProviderCard(
   const hasReading = snapshot.last_success_at !== null;
   const pct = hasReading ? remainingPercent(snapshot) : null;
   const panelId = `provider-details-${index}`;
+  const state = readiness(snapshot, pct, offline);
   const hero = hasReading ? heroValue(snapshot, pct) : null;
   const metric = hasReading ? metricValue(snapshot, pct) : null;
   const amount = metric ? html`<span class="hero metric">${metric}</span>` : null;
+  /* The pill earns its place only when it names something the card does not
+     already say. "Claude" on a Claude card is repetition, not a tier. */
   const tier = tierLabel(snapshot);
-  const limit = metricLabel(snapshot, pct, retained);
+  const tierRedundant = tier.trim().toLowerCase() === name.trim().toLowerCase();
   const { reset, observation } = cardTimeLabels(snapshot, offline);
   const error = cardError(snapshot);
+  const windowed = hasMeasuredWindow(snapshot, pct, state);
+  // When the big number is money, its label must be a money label: a plan's
+  // window name would caption a dollar figure with a quota it does not describe.
+  // A percent metric earns its window label only while there is live quota to
+  // spend; an exhausted or retained card states the spend left, not a budget.
+  const windowLabel = limitLabel(snapshot);
+  const moneyMetric = snapshot.remaining_usd !== null || (snapshot.measurement_kind === 'configured' && snapshot.limit_usd !== null);
+  const barLabel = windowed && !moneyMetric && windowLabel !== 'Remaining' ? windowLabel : metricLabel(snapshot, pct, retained);
+  const resetTitle = resetAbsolute(snapshot.reset_at);
 
   return html`
     <article
       class="card provider"
       data-status="${snapshot.status}"
       data-provider="${key}"
+      data-readiness="${state}"
       ${attr(retained && 'data-retained')}${attr(offline && 'data-offline')}
       style="--accent:${brand.accent}"
       aria-labelledby="provider-name-${index}"
     >
-      <div class="provider-glow" aria-hidden="true"></div>
       <button
         type="button"
         class="provider-hit"
@@ -295,22 +364,23 @@ export function renderProviderCard(
           <span class="provider-title" id="provider-name-${index}">
             <span class="provider-name">${name}</span>
             ${tag || grouped ? html`<span class="account-tag">${tag ?? 'Default account'}</span>` : null}
+            ${email ? html`<span class="account-email" data-account-email>${email}</span>` : null}
           </span>
           ${
+            /* Only an unverified status is worth a word; "Live" is the default. */
             snapshot.status === 'ok'
               ? null
-              : html`<span class="status-tag" data-status="${snapshot.status}" title="${statusText(
-                  snapshot.status,
-                )}">${statusText(snapshot.status)}</span>`
+              : html`<span class="status-tag" data-status="${snapshot.status}">${
+                  snapshot.status === 'error' ? 'Error' : 'Stale'}</span>`
           }
-          <span class="tier-pill">${tier}</span>
+          ${tierRedundant ? null : html`<span class="tier-pill">${tier}</span>`}
         </span>
 
         ${tags.length ? html`<span class="dashboard-tags">
           ${tags.map(item => html`<span>${item}</span>`)}
         </span>` : null}
         <span class="limit-row">
-          <span class="limit-label">${limit}</span>
+          <span class="limit-label">${barLabel}</span>
           ${retained
             ? html`<span class="retained-metric">
                 <span class="reading-age" data-card-observation>${observation}</span>
@@ -335,7 +405,7 @@ export function renderProviderCard(
                 <span
                   class="bar"
                   role="progressbar"
-                  aria-label="${accountName} remaining"
+                  aria-label="${accountName} ${barLabel.toLowerCase()}"
                   aria-valuemin="0"
                   aria-valuemax="100"
                   aria-valuenow="${pct}"
@@ -348,7 +418,7 @@ export function renderProviderCard(
         }
 
         <span class="card-foot">
-          <span class="foot-item" data-card-reset>${reset}</span>
+          <span class="foot-item" data-card-reset${attr(resetTitle && ` title="${resetTitle}"`)}>${reset}</span>
           ${retained ? null : html`<span class="foot-sep" aria-hidden="true">·</span>
             <span class="foot-item" data-card-observation>${observation}</span>`}
         </span>
@@ -383,43 +453,143 @@ export function renderProviderCard(
 
 /**
  * Which account a provider card shows. The user's last choice wins; otherwise
- * the provider's base account (`apify`, not `apify:work`) is the stable default,
- * so a card never changes identity just because a poll re-sorted the rows.
+ * the first account in the saved order, which is the order they arranged when
+ * they moved an account above its default. Only an untouched group falls back
+ * to its base account (`apify`, not `apify:work`), and either way a poll that
+ * re-sorts the rows never changes which account is on the card.
  */
-export function activeAccountIndex(group: ProviderGroup, active: ReadonlyMap<string, string>): number {
+export function activeAccountIndex(
+  group: ProviderGroup, active: ReadonlyMap<string, string>, order: readonly string[] = [],
+): number {
   const chosen = group.accounts.findIndex(row => row.provider_id === active.get(group.id));
   if (chosen >= 0) return chosen;
+  /* A group the user arranged opens on its first arranged account. */
+  if (order.some(id => group.accounts.some(row => row.provider_id === id))) return 0;
   const base = group.accounts.findIndex(row => row.provider_id === group.id);
-  return Math.max(0, base);
+  return base >= 0 ? base : 0;
 }
 
+/**
+ * The carousel controls under a grouped card. The tick rail shows every
+ * sibling and where the card is; two native buttons step back and forward, so
+ * the gesture has a full keyboard path in both directions. The form's label
+ * carries "2 of 2" (the visible marks are decorative), and each button names
+ * its provider, so two grouped cards never announce the same control.
+ */
 export function renderProviderGroup(
   group: ProviderGroup, index: number, open: Set<string>, offline: boolean,
-  layout: DashboardLayout, active: ReadonlyMap<string, string>,
+  layout: DashboardLayout, active: ReadonlyMap<string, string>, emails: AccountEmails = {},
 ): Html {
-  const position = activeAccountIndex(group, active);
+  const position = activeAccountIndex(group, active, layout.accounts);
   const row = group.accounts[position];
   const grouped = group.accounts.length > 1;
   const name = baseCardName(row);
+  const total = group.accounts.length;
   return html`<div role="listitem" class="dashboard-provider" data-group-id="${group.id}"
     data-active-account="${row.provider_id}"${attr(grouped && 'data-grouped')}>
-    ${renderProviderCard(row, index, open.has(row.provider_id), offline, layout.tags[row.provider_id], grouped)}
+    ${renderProviderCard(row, index, open.has(row.provider_id), offline, layout.tags[row.provider_id], grouped, emails[row.provider_id] ?? null)}
     ${grouped ? html`<form class="account-carousel" data-form="account-carousel" data-group-id="${group.id}"
-      aria-label="${name} accounts, ${position + 1} of ${group.accounts.length}">
-      <button class="btn btn-secondary" name="step" value="-1" aria-label="Previous ${name} account">Previous</button>
-      <span class="account-position">${position + 1} of ${group.accounts.length}</span>
-      <button class="btn btn-secondary" name="step" value="1" aria-label="Next ${name} account">Next</button>
+      aria-label="${name} accounts, ${position + 1} of ${total}">
+      <span class="account-ticks" aria-hidden="true" data-position="${position}">
+        ${group.accounts.map((_, tick) => html`<span class="account-tick"${attr(tick === position && 'data-current')}></span>`)}
+      </span>
+      <span class="account-steps">
+        <button class="account-step" name="step" value="-1" aria-label="Previous ${name} account">Previous</button>
+        <button class="account-step" name="step" value="1" aria-label="Next ${name} account">Next</button>
+      </span>
     </form>` : null}
   </div>`;
+}
+
+/**
+ * The identity of a tag for comparison: case and surrounding space folded, so
+ * "Client A" and "client a" are the same chip and the same filter.
+ */
+export function tagKey(tag: string): string {
+  return tag.trim().toLowerCase();
+}
+
+/**
+ * Which slides a tag filter shows. A saved tag applies per account, so under an
+ * active tag each group keeps only the accounts carrying it — the card on
+ * screen is always a matching slide, never a sibling the tag would hide. Group
+ * and account order is preserved exactly as arranged; an empty group drops out.
+ */
+export function groupsForTag<T extends { id: string; accounts: readonly Snapshot[] }>(
+  groups: readonly T[], tag: string | null, layout: DashboardLayout,
+): T[] {
+  if (!tag) return [...groups];
+  const key = tagKey(tag);
+  return groups.flatMap(group => {
+    const accounts = group.accounts.filter(row => (layout.tags[row.provider_id] ?? []).some(item => tagKey(item) === key));
+    return accounts.length ? [{ ...group, accounts }] : [];
+  });
+}
+
+/** Tags actually in use, de-duplicated case-insensitively, sorted for scanning. */
+export function usedTags(layout: DashboardLayout): string[] {
+  const seen = new Map<string, string>();
+  for (const tags of Object.values(layout.tags)) {
+    for (const tag of tags) {
+      const key = tagKey(tag);
+      if (!seen.has(key)) seen.set(key, tag.trim());
+    }
+  }
+  return [...seen.values()].sort((a, b) => a.localeCompare(b));
+}
+
+export function renderTagFilter(layout: DashboardLayout, selected: string | null): Html {
+  const tags = usedTags(layout);
+  if (!tags.length) return html``;
+  /* A group of two-state chips: selecting one shades it and pressing the
+     selected chip returns to All, so only one tag is ever active. Pressed
+     state folds case, so a chip and its filter never disagree over casing. */
+  const active = selected === null ? null : tagKey(selected);
+  return html`<div class="tag-filter" role="group" aria-label="Filter accounts by tag">
+    ${tags.map(tag => html`<button type="button" class="tag-chip" data-action="filter-tag" data-tag="${tag}"
+      aria-pressed="${active !== null && tagKey(tag) === active ? 'true' : 'false'}">${tag}</button>`)}
+    ${selected ? html`<button type="button" class="tag-chip tag-chip-all" data-action="filter-tag" data-tag=""
+      aria-pressed="false">All</button>` : null}
+  </div>`;
+}
+
+/**
+ * The dashboard's tag row and card list, for a full render and for the
+ * in-place refresh after a chip is pressed. Each part pairs a selector with
+ * the markup that replaces it, so the update never restates the whole screen.
+ */
+export function dashboardFilterParts(
+  snapshots: Snapshot[], open: Set<string>, offline: boolean,
+  layout: DashboardLayout, active: ReadonlyMap<string, string>, filter: string | null,
+  emails: AccountEmails = {},
+): { selector: string; value: string }[] {
+  if (snapshots.length === 0) return [];
+  const parts: { selector: string; value: string }[] = [];
+  const row = renderTagFilter(layout, filter);
+  if (row.value) parts.push({ selector: '.tag-filter', value: row.value });
+  parts.push({
+    selector: '.grid[role="list"]',
+    value: renderProviderList(snapshots, open, offline, layout, active, filter, emails).value,
+  });
+  return parts;
 }
 
 export function renderProviderList(
   snapshots: Snapshot[], open: Set<string>, offline = false,
   layout = readDashboardLayout(null), active: ReadonlyMap<string, string> = new Map(),
+  filter: string | null = null, emails: AccountEmails = {},
 ): Html {
   if (snapshots.length === 0) return renderEmptyDashboard();
-  const groups = providerGroups(snapshots, layout);
+  const groups = groupsForTag(providerGroups(snapshots, layout), filter, layout);
+  if (groups.length === 0) {
+    return html`<div class="grid" role="list">
+      <div class="tag-empty" role="listitem">
+        <p class="hint">No shown account is tagged ${filter}.</p>
+        ${renderTagFilter(layout, filter)}
+      </div>
+    </div>`;
+  }
   return html`<div class="grid" role="list">
-    ${groups.map((group, index) => renderProviderGroup(group, index, open, offline, layout, active))}
+    ${groups.map((group, index) => renderProviderGroup(group, index, open, offline, layout, active, emails))}
   </div>`;
 }

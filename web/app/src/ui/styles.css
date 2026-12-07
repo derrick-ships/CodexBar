@@ -397,14 +397,17 @@ svg.mark {
   box-shadow: var(--shadow);
 }
 
-/* ---------- Dashboard summary ---------- */
+/* ---------- Dashboard summary ----------
+   The decision strip: one measured account, its binding window, and the one
+   control that reaches it. Type does the hierarchy — name at display size,
+   quiet facts below, no ornament. */
 
 .summary {
   display: flex;
   flex-direction: column;
   gap: var(--space-sm);
   min-width: 0;
-  padding: var(--space-md) 0 var(--space-lg);
+  padding: var(--space-lg) 0;
   border: 0;
   border-bottom: 1px solid var(--border-strong);
   border-radius: 0;
@@ -421,19 +424,39 @@ svg.mark {
   min-width: 0;
 }
 
+.summary-kicker {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+.summary-brand {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+  color: var(--accent);
+}
+
 .summary-label {
   min-width: 0;
-  font-size: 1.1rem;
+  font-size: 0.95rem;
   font-weight: 700;
-  color: var(--text);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--muted);
 }
 
 .summary-value {
   min-width: 0;
-  font-size: 1.75rem;
-  font-weight: 780;
-  line-height: 1;
-  letter-spacing: -0.035em;
+  font-size: clamp(1.9rem, 8vw, 2.6rem);
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: -0.04em;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
@@ -461,17 +484,70 @@ svg.mark {
   font-variant-numeric: tabular-nums;
 }
 
-.summary-detail {
-  display: grid;
-  gap: var(--space-xs);
+.summary-detail { color: var(--text); }
+
+.summary-secondary { color: var(--muted); font-size: 0.95rem; }
+
+/* One native control, sized for a thumb and named for a screen reader.
+   A compact secondary button: it must read as an action, not a text field. */
+.summary-action {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  margin-block-start: var(--space-xs);
+  padding: 0 1rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font-size: 0.95rem;
+  font-weight: 700;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
 
-.summary-secondary { color: var(--muted); }
+.summary-action:hover { border-color: var(--accent); }
+
+/* ---------- Tag filter ---------- */
+
+.tag-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+.tag-chip {
+  min-height: 2.75rem;
+  padding: 0 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.95rem;
+  font-weight: 650;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tag-chip[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  color: var(--text);
+}
+
+.tag-chip-all { border-style: dashed; }
+
+.tag-empty {
+  display: grid;
+  gap: var(--space-sm);
+  justify-items: start;
+}
 
 /* ---------- Provider grid ---------- */
 
-.grid,
-.provider-list {
+.grid {
   display: grid;
   grid-template-columns: 1fr;
   min-width: 0;
@@ -481,21 +557,18 @@ svg.mark {
 }
 
 
-.provider,
-.provider-card {
+.provider {
   position: relative;
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
   overflow: hidden;
-  padding: var(--space-md) var(--gutter) var(--space-lg);
+  /* The card owns its own inset; `--gutter` is page chrome and collapses to 0
+     inside a nested provider, which would leave the content on the edge. */
+  padding: var(--space-md) var(--space-lg) var(--space-lg);
   box-shadow: none;
   container-type: inline-size;
   isolation: isolate;
-}
-
-.provider-glow {
-  display: none;
 }
 
 .provider[data-status="error"] {
@@ -522,8 +595,7 @@ svg.mark {
   cursor: default;
 }
 
-.provider-head,
-.card-top {
+.provider-head {
   display: flex;
   align-items: center;
   gap: 0.55rem;
@@ -578,6 +650,16 @@ svg.mark {
   max-width: 100%;
   font-size: 1rem;
   font-weight: 600;
+  line-height: 1.3;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* A user-typed account email: quiet, wrapping, never breaking the width it sits in. */
+.account-email {
+  min-width: 0;
+  max-width: 100%;
+  font-size: 0.95rem;
   line-height: 1.3;
   color: var(--muted);
   overflow-wrap: anywhere;
@@ -761,12 +843,13 @@ svg.mark {
   overflow: hidden;
 }
 
+/* The bar is the provider's own mark colour, so the card reads as one object
+   rather than a grey scale with a coloured icon floating above it. */
 .bar-fill {
   position: absolute;
   inset: 0 auto 0 0;
   border-radius: 999px;
   background: var(--accent);
-
 }
 
 /* Recovery actions on a card: Update credentials / Remove, always 44px+ tall. */
@@ -1548,15 +1631,15 @@ svg.mark {
 @media (min-width: 48em) {
   .app { padding-block-start: var(--space-lg); }
   .topbar { margin-block-end: var(--space-xl); }
-  .stack:has(> .summary) {
-    display: grid;
-    grid-template-columns: minmax(11rem, 1fr) minmax(0, 2.4fr);
-    align-items: start;
-    gap: var(--space-lg) var(--space-xl);
-  }
-  .stack:has(> .summary) > .form-error { grid-column: 1 / -1; }
-  .summary { position: sticky; top: 5rem; }
-  .summary-head { flex-direction: column; align-items: flex-start; }
+  /* Desktop widens the reading column instead of stretching the summary into
+     a second stale sidebar; the account name gets room to stay one line. */
+  .summary { padding-block-end: var(--space-xl); }
+  .summary-action { padding-inline: 1.4rem; }
+  /* Cards use the spare width to read as one line: mark, name, then the
+     reading right-aligned, with the binding window and bar beneath it. */
+  .provider { padding-block: var(--space-lg); }
+  .limit-row { margin-block-start: var(--space-md); }
+  .hero.metric { font-size: 1.6rem; }
   .settings {
     display: grid;
     grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
@@ -1597,7 +1680,7 @@ svg.mark {
 }
 
 @media (max-height: 32em) {
-  .topbar, .summary, .template-search { position: static; }
+  .topbar, .template-search { position: static; }
   .sheet-panel { max-height: 98dvh; }
 }
 
@@ -1605,7 +1688,6 @@ svg.mark {
   touch-action: pan-y pinch-zoom;
 }
 
-.account-carousel,
 .layout-actions,
 .layout-tag-form {
   display: flex;
@@ -1614,16 +1696,60 @@ svg.mark {
   gap: var(--space-sm);
 }
 
+/* The carousel strip: a tick rail that shows where the card sits among its
+   siblings, and one native "Next" that wraps. Swipe still pages the card. */
 .account-carousel {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
-  margin-block-start: var(--space-sm);
+  gap: var(--space-sm);
+  margin: var(--space-sm) 0 calc(var(--space-sm) * -1);
+  padding: 0 var(--space-lg) var(--space-sm);
   color: var(--muted);
 }
 
-.account-position {
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+/* A tick per sibling, the current one filled: a position read at a glance,
+   with the count kept in the form's accessible name instead of loose text. */
+.account-ticks {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
 }
+
+.account-tick {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--track);
+}
+
+.account-tick[data-current] {
+  background: var(--accent);
+}
+
+.account-steps {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.account-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2.75rem;
+  padding: 0 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text);
+  font-size: 0.95rem;
+  font-weight: 650;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.account-step:hover { border-color: var(--accent); }
 
 .dashboard-tags {
   display: flex;

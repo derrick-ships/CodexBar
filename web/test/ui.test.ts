@@ -6,10 +6,8 @@ import {
   money,
   percent,
   relativeTime,
-  resetCountdown,
+  resetAbsolute,
   resetLine,
-  resetPill,
-  providerName,
   updatedAgo,
 } from '../app/src/lib/format';
 import {
@@ -29,9 +27,11 @@ import {
   credentialActionLabel,
   detailRows,
   limitLabel,
+  readiness,
   renderProviderCard,
   remainingPercent,
   renderProviderList,
+  renderTagFilter,
   tierLabel,
 } from '../app/src/ui/components/provider-card';
 import { renderGate } from '../app/src/ui/components/gate';
@@ -157,30 +157,12 @@ describe('formatting', () => {
     expect(percent(null)).toBe('—');
   });
 
-  it('renders reset countdowns for every horizon', () => {
-    const now = Date.parse('2025-11-29T12:00:00.000Z');
-    expect(resetCountdown('2025-12-02T16:00:00.000Z', now)).toBe('Resets in 3d 4h');
-    expect(resetCountdown(null, now)).toBe('No reset scheduled');
-  });
-
-  it('renders compact reset pills', () => {
-    const now = Date.parse('2025-11-29T12:00:00.000Z');
-    expect(resetPill('2025-12-04T12:00:00.000Z', now)).toBe('5d');
-    expect(resetPill('2025-11-30T00:00:00.000Z', now)).toBe('12h');
-    expect(resetPill('2025-11-29T12:20:00.000Z', now)).toBe('20m');
-    expect(resetPill(null, now)).toBeNull();
-  });
-
   it('renders relative timestamps', () => {
     const now = Date.parse('2025-11-29T12:00:00.000Z');
     expect(relativeTime('2025-11-29T11:58:00.000Z', now)).toBe('2m ago');
     expect(relativeTime(null, now)).toBe('Never');
   });
 
-  it('falls back to a readable provider name', () => {
-    expect(providerName('', 'my-cool_provider')).toBe('My Cool Provider');
-    expect(providerName('Refuseless', 'x')).toBe('Refuseless');
-  });
 });
 
 describe('provider branding', () => {
@@ -412,17 +394,19 @@ describe('provider card', () => {
       ),
     );
     expect(out).toContain('class="tier-pill">Pro<');
-    expect(out).toContain('class="limit-label">Weekly limit<');
+    /* A balance row names the money it shows, not a billing window it has no
+       live quota for; the plan's name still lives in the tier pill. */
+    expect(out).toContain('class="limit-label">66.4% left<');
     /* The base snapshot carries a dollar balance, so the $ amount is the bold metric. */
     expect(out).toContain('class="hero metric">$66.40<');
     expect(out).toContain('role="progressbar"');
     expect(out).toContain('aria-valuenow="66.4"');
     expect(out).toContain('aria-valuetext="66.4% remaining"');
     expect(out).toContain('class="bar-fill"');
-    expect(out).toMatch(/Resets \w{3} at \d{1,2}:\d{2} [AP]M/);
-    expect(out).toContain('Updated 8s ago');
+    expect(out).toContain('data-card-reset');
+    expect(out).toContain('Resets in 5d');
+    expect(out).toContain('Measured Just now');
     expect(out).toContain('style="--accent:#10A37F"');
-    expect(out).toContain('provider-glow');
   });
 
   it('derives the tier pill and limit label without details_json', () => {
@@ -438,9 +422,20 @@ describe('provider card', () => {
   it('formats reset lines and update stamps for the footer', () => {
     const now = Date.parse('2025-11-29T12:00:00.000Z');
     const near = resetLine('2025-12-04T19:02:00.000Z', now);
-    expect(near).toMatch(/^Resets \w{3} at \d{1,2}:02 [AP]M$/);
-    expect(resetLine('2026-01-07T12:00:00.000Z', now)).toBe('Resets Jan 7');
+    expect(near).toBe('Resets in 5d');
+    expect(resetLine('2026-01-07T12:00:00.000Z', now)).toBe('Resets in 39d');
+    expect(resetLine('2025-11-29T12:20:00.000Z', now)).toBe('Resets in 20m');
     expect(resetLine(null, now)).toBeNull();
+    /* A real reset stamp earns an exact moment for the tooltip, relative days
+       for the face; an unparseable one says so instead of going blank. The
+       clock is the viewer's local time, so the expectation derives it rather
+       than pinning a zone — the product keeps local time and the test stays
+       portable across machines. */
+    const instant = new Date('2025-12-04T19:02:00.000Z');
+    const localClock = instant.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    expect(resetAbsolute('2025-12-04T19:02:00.000Z')).toBe(`Thu, Dec 4 at ${localClock}`);
+    expect(resetAbsolute(null)).toBeNull();
+    expect(resetLine('not-a-date', now)).toBe('Reset time unknown');
     expect(updatedAgo('2025-11-29T11:59:52.000Z', now)).toBe('Updated 8s ago');
     expect(updatedAgo('2025-11-24T11:00:00.000Z', now)).toBe('Updated 5d ago');
     expect(updatedAgo(null, now)).toBe('Updated —');
@@ -599,6 +594,74 @@ describe('provider card', () => {
     expect(out).toContain('&lt;img');
   });
 
+  it('states readiness only from a measured reading, never by inference', () => {
+    const live = snapshot({ provider_id: 'codex', status: 'ok', measurement_kind: 'quota', remaining_usd: null, limit_usd: null, remaining_percent: 28, last_success_at: '2026-12-01T12:00:00.000Z', details_json: '{"window":"Weekly limit"}' });
+    expect(readiness(live, 28)).toBe('usable');
+    expect(readiness(live, 0)).toBe('exhausted');
+    expect(readiness({ ...live, status: 'stale' }, 28)).toBe('unknown');
+    expect(readiness({ ...live, status: 'error' }, 28)).toBe('unknown');
+    expect(readiness(live, 28, true)).toBe('unknown');
+    /* No percentage at all is not a guess either way. */
+    expect(readiness(live, null)).toBe('unknown');
+
+    /* A plan card: the big number is the percent, and its label names the
+       binding window. The percent itself appears once — nothing is repeated. */
+    const card = str(renderProviderCard(live, 0, false));
+    expect(card).toContain('data-readiness="usable"');
+    expect(card).toContain('class="limit-label">Weekly limit<');
+    expect(card).toContain('class="hero metric">28% left<');
+
+    /* A balance card: money is the big number, so its label is a money label
+       and the plan's window wording never captions a dollar figure. */
+    const balance = str(renderProviderCard(snapshot({ details_json: '{"window":"Weekly limit"}' }), 0, false));
+    expect(balance).toContain('class="hero metric">$66.40<');
+    expect(balance).toContain('class="limit-label">66.4% left<');
+    expect(balance).not.toContain('Weekly limit');
+  });
+
+  it('presents a typed manual plan as reported by you, never as measured or live', () => {
+    vi.useFakeTimers().setSystemTime(new Date('2026-12-01T12:00:00Z'));
+    try {
+      const manual = snapshot({
+        provider_id: 'higgsfield-plan', display_name: 'Higgsfield Plan',
+        measurement_kind: 'credits', currency: null, remaining_usd: null, limit_usd: null,
+        remaining_percent: 40, last_success_at: '2026-11-24T12:00:00Z',
+        details_json: '{"window":"Credits","manual":true,"source":"manual","reported_at":"2026-11-24T12:00:00Z"}',
+      });
+      /* A typed figure is never ranked as live, even with a computed percent. */
+      expect(readiness(manual, 40)).toBe('unknown');
+      const card = str(renderProviderCard(manual, 0, false));
+      expect(card).toContain('data-readiness="unknown"');
+      expect(card).toContain('Reported 7d ago');
+      expect(card).not.toContain('Measured ');
+      expect(card).toContain('data-status="ok"');
+      /* No "Live" word: the status tag stays absent, and manual provenance shows
+         as the report age instead of a measurement stamp. */
+      expect(card).not.toContain('class="status-tag"');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('measures a retained reading against its own moment, not today', () => {
+    vi.useFakeTimers().setSystemTime(new Date('2026-06-05T12:00:00Z'));
+    try {
+      const card = str(renderProviderCard(snapshot({
+        status: 'error',
+        reset_at: '2026-06-05T22:00:00Z',
+        last_success_at: '2026-06-05T10:00:00Z',
+      }), 0, false));
+      expect(card).toContain('Resets 12h after reading');
+      /* The exact moment is still reachable, as a tooltip on the same line,
+         in the viewer's local clock (derived here so the test is portable). */
+      const localClock = new Date('2026-06-05T22:00:00Z').toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+      expect(card).toContain(`title="Fri, Jun 5 at ${localClock}"`);
+      expect(card).toContain('Last known · 2h ago');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('shows a clean account tag and the base provider name on a multi-account card', () => {
     /* `openai:work` with an "OpenAI API · Work" label reads base name + tag. */
     const labeled = snapshot({ provider_id: 'openai:work', display_name: 'OpenAI API · Work' });
@@ -703,7 +766,7 @@ describe('summary and gate', () => {
 });
 
 describe('provider templates', () => {
-  const PLAN_IDS: TemplateId[] = ['codex', 'claude', 'grok', 'antigravity', 'gemini'];
+  const PLAN_IDS: TemplateId[] = ['codex', 'claude', 'grok', 'antigravity', 'gemini', 'higgsfieldplan', 'raycast'];
   const API_IDS: TemplateId[] = [
     'openai',
     'claudeplatform',
@@ -727,21 +790,61 @@ describe('provider templates', () => {
     'custom',
   ];
 
-  it('ships all 25 templates split into plans and APIs', () => {
-    const ids = TEMPLATES.map((template) => template.id);
-    expect(ids).toEqual([...PLAN_IDS, ...API_IDS]);
-    expect(TEMPLATES).toHaveLength(25);
+  it('ships all 27 templates split into plans and APIs', () => {
+    /* Source order is not render order: the sheet groups plans first. Assert
+       the two groups by id, and that together they cover every template once. */
     expect(PLAN_TEMPLATES.map((template) => template.id)).toEqual(PLAN_IDS);
     expect(API_TEMPLATES.map((template) => template.id)).toEqual(API_IDS);
+    expect([...PLAN_IDS, ...API_IDS].sort()).toEqual(TEMPLATES.map((template) => template.id).sort());
+    expect(TEMPLATES).toHaveLength(27);
     /* Four Mac-sync plans; Gemini, a plan row, saves through the key path. */
     for (const id of ['codex', 'claude', 'grok', 'antigravity'] as const) {
       expect(templateById(id)).toMatchObject({ kind: 'mac_plan', group: 'plan' });
     }
     expect(templateById('gemini')).toMatchObject({ kind: 'gemini_key', group: 'plan' });
+    /* Two plan rows save a key or a typed balance, so a plan group alone must
+       never route them to OAuth. */
+    expect(templateById('raycast')).toMatchObject({ kind: 'api_key', group: 'plan', providerId: 'raycast' });
+    expect(templateById('higgsfieldplan')).toMatchObject({ kind: 'manual_credits', group: 'plan', providerId: 'higgsfield-plan' });
     expect(templateById('openai')).toMatchObject({ kind: 'openai_budget', providerId: 'openai' });
     expect(templateById('claudeplatform')).toMatchObject({ kind: 'api_key', providerId: 'claudeplatform' });
     expect(templateById('exa')).toMatchObject({ kind: 'api_key', providerId: 'exa' });
     expect(templateById('custom')).toMatchObject({ kind: 'custom_endpoint' });
+  });
+
+  it('routes the manual plan and cookie plan through their own forms', () => {
+    /* A picker tap on a plan-grouped row must land on the form that can save
+       it: the manual plan takes typed credits, Raycast takes a session cookie. */
+    expect(templateRoute('higgsfieldplan')).toMatchObject({ view: 'template-form' });
+    expect(templateRoute('raycast')).toMatchObject({ view: 'template-form' });
+    expect(templateRoute('codex')).toMatchObject({ view: 'oauth' });
+    expect(templateRoute('antigravity')).toMatchObject({ view: 'connect-mac' });
+    const manual = parseTemplateForm({ ...templateFormFor('higgsfieldplan'), creditBalance: '40', budget: '100' });
+    expect(manual.ok).toBe(true);
+    if (manual.ok) {
+      /* Non-USD allotment rides in `monthlyBudget`; the vault still needs a secret. */
+      expect(manual.body).toMatchObject({
+        provider_id: 'higgsfield-plan', kind: 'api_key',
+        config: { manual: true, secret: 'manual', creditBalance: 40, monthlyBudget: 100 },
+      });
+    }
+    /* A blank balance is never inferred as zero, and a negative one is refused. */
+    expect(parseTemplateForm(templateFormFor('higgsfieldplan'))).toMatchObject({ ok: false, field: 'creditBalance' });
+    expect(parseTemplateForm({ ...templateFormFor('higgsfieldplan'), creditBalance: '-1' }))
+      .toMatchObject({ ok: false, field: 'creditBalance' });
+    /* An optional renewal date is the user's own: blank stays absent, a real
+       date is normalized, and a typo is refused rather than silently dropped. */
+    const dated = parseTemplateForm({ ...templateFormFor('higgsfieldplan'), creditBalance: '40', renewalAt: '2026-12-28' });
+    if (dated.ok) expect(dated.body.config.renewalAt).toBe(new Date('2026-12-28').toISOString());
+    expect(dated.ok && 'renewalAt' in manual.body.config).toBe(false);
+    const blankDate = parseTemplateForm({ ...templateFormFor('higgsfieldplan'), creditBalance: '40', renewalAt: '   ' });
+    if (blankDate.ok) expect(blankDate.body.config).not.toHaveProperty('renewalAt');
+    expect(parseTemplateForm({ ...templateFormFor('higgsfieldplan'), creditBalance: '40', renewalAt: 'soon' }))
+      .toMatchObject({ ok: false, field: 'renewalAt' });
+    /* Raycast demands its cookie by name, not a generic key. */
+    const raycast = parseTemplateForm(templateFormFor('raycast'));
+    expect(raycast.ok).toBe(false);
+    if (!raycast.ok) expect(raycast.message).toBe('Session cookie is required.');
   });
 
   it('gives every template a distinct logo mark and signature accent', () => {
@@ -773,6 +876,8 @@ describe('provider templates', () => {
       brightdata: '#2563EB',
       typesafe: '#14B8A6',
       higgsfield: '#E11D48',
+      higgsfieldplan: '#BE123C',
+      raycast: '#FF6363',
       elevenlabs: '#111827',
       fishaudio: '#0891B2',
       scaledown: '#6D28D9',
@@ -797,7 +902,7 @@ describe('provider templates', () => {
     expect(searched).not.toContain('data-id="openai"');
     expect(str(renderEmptyDashboard('no matches'))).toContain('No providers match');
     expect(out).toContain('data-action="pick-template"');
-    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(25);
+    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(TEMPLATES.length);
     expect(out).toContain('Plans');
     expect(out).toContain('APIs');
     expect(out).not.toContain('Tap Add');
@@ -805,7 +910,7 @@ describe('provider templates', () => {
 
   it('renders provider search results with real logos and accent tints', () => {
     const out = str(renderEmptyDashboard());
-    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(25);
+    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(TEMPLATES.length);
     expect(out).toContain('data-group="plan"');
     expect(out).toContain('data-group="api"');
     expect(out).toContain('ChatGPT Plan');
@@ -831,8 +936,8 @@ describe('provider templates', () => {
     expect(out).toContain('id="sheet-title">Add account<');
     expect(out).toContain('data-filter="templates"');
     expect(out).toContain('placeholder="Filter providers..."');
-    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(25);
-    expect((out.match(/class="sheet-row-chevron"/g) ?? []).length).toBe(25);
+    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(TEMPLATES.length);
+    expect((out.match(/class="sheet-row-chevron"/g) ?? []).length).toBe(TEMPLATES.length);
     expect(out).toContain('class="sheet-row-hint">Sign in<');
     expect(out).toContain('class="sheet-row-hint">Token<');
     expect(out).toContain('class="sheet-row-hint">Mac<');
@@ -852,7 +957,7 @@ describe('provider templates', () => {
     expect(filterTemplates('search').map((t) => t.id)).toEqual(['tavily', 'exa', 'serper']);
     /* Case and spacing are ignored; an empty query keeps everything. */
     expect(filterTemplates('  ANTHROPIC ').map((t) => t.id)).toEqual(['claude', 'claudeplatform']);
-    expect(filterTemplates('')).toHaveLength(25);
+    expect(filterTemplates('')).toHaveLength(TEMPLATES.length);
     expect(filterTemplates('zzz')).toHaveLength(0);
     expect(templateMatches(templateById('openai')!, 'chatgpt')).toBe(true);
 
@@ -1379,6 +1484,36 @@ describe('instant boot cache', () => {
     storage.setItem('usagebox.theme', 'nonsense');
     expect(readTheme(storage)).toBeNull();
   });
+
+  it('never leaks one identity\'s readings into the next session, even on colliding ids', () => {
+    /* Identity A caches a personal balance and a saved tag on account ids that
+       identity B will also use. Nothing account-scoped survives a sign-out. */
+    const storage = new MemoryStorage();
+    const identityA: DashboardResponse = {
+      snapshots: [snapshot({ provider_id: 'codex:personal', display_name: 'ChatGPT · Personal', remaining_usd: 999 })],
+      summary: { total_remaining_usd: 999, active_providers: 1, last_mac_sync_at: null, last_cloud_refresh_at: null },
+    };
+    writeDashboardCache(storage, identityA);
+    const beforeSignOut = reduceState(
+      reduceState(initialAppState('dark', false), { type: 'BOOT', cached: identityA, theme: 'dark' }),
+      { type: 'SET_FILTER_TAG', tag: 'Personal' },
+    );
+    expect(readDashboardCache(storage)).toEqual(identityA);
+
+    const signedOut = reduceState(beforeSignOut, { type: 'SIGN_OUT' });
+    /* The reducer drops the in-memory dashboard and the tag, and the loader
+       branch (asserted in the boot test) clears the persisted cache. Mirror
+       that call here so the storage is in the exact post-sign-out state. */
+    clearDashboardCache(storage);
+    expect(signedOut.dashboard).toBeNull();
+    expect(signedOut.filterTag).toBeNull();
+    expect(readDashboardCache(storage)).toBeNull();
+
+    /* Identity B boots on the same browser: it starts empty, not on A's $999. */
+    const identityB = reduceState(signedOut, { type: 'BOOT', cached: readDashboardCache(storage), theme: 'dark' });
+    expect(identityB.screen).toEqual({ kind: 'loading' });
+    expect(identityB.dashboard).toBeNull();
+  });
 });
 
 describe('PWA assets', () => {
@@ -1645,6 +1780,10 @@ describe('app shell state machine (SM-A)', () => {
       { ...dash, settingsLoaded: true, newSecret: { token: 'tok', copied: false }, settings: { ...emptySettings(), entries: [entry()] } },
       { type: 'OPEN_SETTINGS' },
     );
+    /* A tag filter from the signed-in identity never survives the gate. */
+    const filtered = reduceState(busy, { type: 'SET_FILTER_TAG', tag: 'Client A' });
+    expect(reduceState(filtered, { type: 'UNAUTH_401' }).filterTag).toBeNull();
+    expect(reduceState(filtered, { type: 'SIGN_OUT' }).filterTag).toBeNull();
     const after401 = reduceState(busy, { type: 'UNAUTH_401' });
     expect(after401.screen).toEqual({ kind: 'gate', error: null });
     expect(after401.dashboard).toBeNull();
@@ -1667,7 +1806,7 @@ describe('app shell state machine (SM-A)', () => {
 
   it('renders the Add account sheet over a dismissible backdrop from +', () => {
     const out = str(renderTemplatesScreen());
-    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(25);
+    expect((out.match(/data-action="pick-template"/g) ?? []).length).toBe(TEMPLATES.length);
     expect(out).toContain('placeholder="Filter providers..."');
     expect(out).toContain('data-action="close-sheet">Cancel<');
     expect(out).toContain('class="sheet-backdrop" data-action="close-sheet"');
@@ -1820,11 +1959,18 @@ describe('iOS horizontal clipping', () => {
       }
       throw new Error(`no rule found for ${selector}`);
     };
-    for (const selector of ['.card', '.provider-list', '.provider-card', '.provider', '.provider-hit', '.provider-head', '.card-top', '.limit-row', '.card-foot']) {
+    /* The rules that actually exist: the dead aliases were removed with the
+       markup they described, so the test tracks the shipped selectors. */
+    for (const selector of ['.card', '.provider', '.provider-hit', '.provider-head', '.limit-row', '.card-foot']) {
       const row = blockFor(selector);
       expect(row, selector).toContain('min-width: 0');
       expect(row, selector).toContain('max-width: 100%');
       expect(row, selector).toContain('box-sizing: border-box');
+    }
+    /* New controls follow the 44px-plus target and never force the card wider. */
+    for (const selector of ['.tag-chip', '.account-step']) {
+      const row = blockFor(selector);
+      expect(row, selector).toContain('min-height: 2.75rem');
     }
   });
 });
@@ -2017,7 +2163,9 @@ describe('Add account sheet taps (parsed DOM + routing)', () => {
     const ids = root
       .findAll((element) => element.attrs.get('data-action') === 'pick-template')
       .map((element) => element.dataset.id);
-    expect(ids).toEqual(TEMPLATES.map((template) => template.id));
+    /* Rows render grouped: plans, then APIs. Together they are every template. */
+    expect(ids).toEqual([...PLAN_TEMPLATES, ...API_TEMPLATES].map((template) => template.id));
+    expect(ids.sort()).toEqual(TEMPLATES.map((template) => template.id).sort());
     for (const id of ids) expect(templateById(id!)).not.toBeNull();
   });
 
@@ -2047,7 +2195,7 @@ describe('Add account sheet taps (parsed DOM + routing)', () => {
     const app = root.findAll((element) => element.classes.has('app'))[0]!;
     expect(app.attrs.has('inert')).toBe(true);
     expect(rowFor(root, 'claude').blocked()).toBe(false);
-    expect(root.findAll((element) => element.classes.has('sheet-row'))).toHaveLength(25);
+    expect(root.findAll((element) => element.classes.has('sheet-row'))).toHaveLength(TEMPLATES.length);
 
     /* Nested inside the shell instead, every row tap would be dead on iOS. */
     const trapped = parseDom(
@@ -2065,17 +2213,17 @@ describe('Add account sheet taps (parsed DOM + routing)', () => {
       expect(events).toEqual([{ type: 'PICK_TEMPLATE', id: template.id, workerUrl: 'https://box.example.com/api' }]);
 
       const after = reduceState(before, events[0]!);
-      /* Antigravity is Mac-only; Gemini, a plan, opens a key form. */
+      /* Antigravity is Mac-only. A plan row signs in only when its kind is
+         mac_plan, so Gemini, Raycast and Higgsfield Plan keep their own
+         forms instead of being sent to an OAuth screen they cannot finish. */
       const expected =
         template.id === 'antigravity'
           ? 'connect-mac'
-          : template.id === 'gemini'
-            ? 'template-form'
-            : template.group === 'plan'
-              ? template.id === 'grok'
-                ? 'grok-token'
-                : 'oauth'
-              : 'template-form';
+          : template.kind === 'mac_plan' && template.group === 'plan'
+            ? template.id === 'grok'
+              ? 'grok-token'
+              : 'oauth'
+            : 'template-form';
       expect(after.screen.kind).toBe(expected);
       if (after.screen.kind !== 'templates') {
         expect(after.screen).toMatchObject({ kind: expected, template: { id: template.id } });
@@ -2182,7 +2330,23 @@ describe('data-action audit', () => {
     ['gate', str(renderGate(null))],
     ['gate error', str(renderGate('Session expired'))],
     ['templates', str(renderTemplatesScreen())],
-    ['dashboard', str(renderProviderList([snapshot({ provider_id: 'refuseless', details_json: '{"spent":1}' })], new Set(['refuseless'])))],
+    /* The dashboard is a summary, a tag row and the cards — mirror all three
+       so the audit sees exactly the actions a real render emits. */
+    ['dashboard', [
+      str(renderSummary(
+        { total_remaining_usd: 0, active_providers: 1, last_mac_sync_at: null, last_cloud_refresh_at: null },
+        { snapshots: [snapshot({ provider_id: 'codex', measurement_kind: 'quota', remaining_usd: null, remaining_percent: 40, reset_at: null })] },
+      )),
+      str(renderTagFilter({ providers: [], accounts: [], hidden: [], tags: { refuseless: ['Team'] } }, 'Team')),
+      str(renderProviderList(
+        [snapshot({ provider_id: 'refuseless', details_json: '{"spent":1}' })],
+        new Set(['refuseless']),
+        false,
+        { providers: [], accounts: [], hidden: [], tags: { refuseless: ['Team'] } },
+        new Map(),
+        'Team',
+      )),
+    ].join('')],
     [
       'dashboard layout',
       str(renderDashboardLayout([
@@ -2246,7 +2410,7 @@ describe('data-action audit', () => {
     const main = readFileSync('app/src/main.ts', 'utf8');
     const kinds = new Set<string>();
     for (const [, markup] of screens()) for (const kind of formsIn(markup)) kinds.add(kind);
-    expect([...kinds].sort()).toEqual(['grok', 'layout', 'layout-tags', 'oauth', 'template']);
+    expect([...kinds].sort()).toEqual(['grok', 'layout', 'layout-email', 'layout-tags', 'oauth', 'template']);
     for (const kind of kinds) {
       expect(main, kind).toContain(`kind === '${kind}'`);
     }
@@ -2262,7 +2426,7 @@ describe('data-action audit', () => {
         )[0]!;
         /* A handler with the required data is a live route, not a dead attribute. */
         if (action === 'pick-template') target.attrs.set('data-id', 'codex');
-        if (action === 'toggle-details') target.attrs.set('data-provider', 'refuseless');
+        if (action === 'toggle-details' || action === 'reveal-account') target.attrs.set('data-provider', 'refuseless');
         if (action === 'update-credentials' || action === 'remove-provider') target.attrs.set('data-provider', 'refuseless');
         if (['edit-entry', 'delete-entry', 'revoke-token'].includes(action)) target.attrs.set('data-id', 'x');
         if (['copy-mac-code', 'copy-endpoint', 'copy-token'].includes(action)) target.attrs.set('data-token', 't');
@@ -2291,6 +2455,8 @@ describe('data-action audit', () => {
         'pick-template',
         'refresh',
         'reload',
+        'reveal-account',
+        'filter-tag',
         'revoke-token',
         'remove-provider',
         'toggle-details',
@@ -2299,6 +2465,38 @@ describe('data-action audit', () => {
         'update-credentials',
       ].sort(),
     );
+  });
+
+  it('routes the summary recommendation to its exact account and both carousel directions', () => {
+    /* The summary names one account; activating its control must reveal that
+       exact id — not the provider's base card, not a sibling. */
+    const rows = [
+      snapshot({ provider_id: 'codex:work', display_name: 'ChatGPT · Work', measurement_kind: 'quota', remaining_usd: null, limit_usd: null, remaining_percent: 0 }),
+      snapshot({ provider_id: 'codex:personal', display_name: 'ChatGPT · Personal', measurement_kind: 'quota', remaining_usd: null, limit_usd: null, remaining_percent: 28 }),
+    ];
+    const summaryDom = parseDom(str(renderSummary(
+      { total_remaining_usd: 0, active_providers: 2, last_mac_sync_at: null, last_cloud_refresh_at: null },
+      { snapshots: rows },
+    )));
+    const reveal = summaryDom.findAll(element => element.attrs.get('data-action') === 'reveal-account')[0]!;
+    expect(reveal.tag).toBe('button');
+    expect(reveal.dataset.provider).toBe('codex:personal');
+    const revealEvents: AppEvent[] = [];
+    expect(handleClick(reveal, recorder(revealEvents))).toBe(true);
+    expect(revealEvents).toEqual([{ type: 'APP_ERROR', message: 'reveal-account:codex:personal' }]);
+
+    /* A grouped card exposes a labeled Previous and Next, each a native button,
+       so Enter/Space on either pages the carousel by keyboard. */
+    const cardDom = parseDom(str(renderProviderList(rows, new Set(), false)));
+    const steps = cardDom.findAll(element => element.classes.has('account-step'));
+    expect(steps.map(step => step.tag)).toEqual(['button', 'button']);
+    expect(steps.map(step => step.attrs.get('aria-label'))).toEqual([
+      'Previous ChatGPT account', 'Next ChatGPT account',
+    ]);
+    expect(steps.map(step => step.attrs.get('value'))).toEqual(['-1', '1']);
+    /* No explicit type: these sit in a form, so they submit by default and the
+       form's submit handler (which reads the value) pages. */
+    expect(steps.every(step => !step.attrs.has('type'))).toBe(true);
   });
 
   it('routes the sign-in retry button and the copy-link fallback', () => {
@@ -2337,6 +2535,8 @@ function recorder(events: AppEvent[]): ClickHandlers {
     refresh: () => note('refresh'),
     reload: () => note('reload'),
     toggleDetails: (providerId) => note(`toggle-details:${providerId}`),
+    revealAccount: (providerId) => note(`reveal-account:${providerId}`),
+    filterTag: (tag) => note(`filter-tag:${tag ?? 'all'}`),
     addEntry: () => note('add-entry'),
     pickTemplate: (id) => events.push({ type: 'PICK_TEMPLATE', id, workerUrl: 'https://box.example.com/api' }),
     oauthStart: () => note('oauth-start'),
@@ -2401,6 +2601,6 @@ describe('account lifecycle regression cases', () => {
     expect(configured).toContain('$100.00');
     const headroom = str(renderProviderCard(snapshot({measurement_kind:'budget_headroom',status:'error',last_success_at:null}),0,false));
     expect(headroom).toContain('Budget remaining');
-    expect(headroom).toContain('No successful reading');
+    expect(headroom).toContain('No reading');
   });
 });

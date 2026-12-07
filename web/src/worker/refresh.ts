@@ -1,7 +1,7 @@
 import {decrypt, encrypt} from './crypto';
 import {saveSnapshot, type Env, type Snapshot} from './types';
 import {refreshAccessToken, type OAuthProvider} from './oauth-tokens';
-type Entry = {id:string;provider_id:string;label:string;kind:string;encrypted_payload:string;iv:string};
+type Entry = {id:string;provider_id:string;label:string;kind:string;encrypted_payload:string;iv:string;updated_at?:string};
 
 const RESERVED_HEADERS = new Set(['host','cookie','content-length','transfer-encoding','connection','upgrade','proxy-authorization']);
 const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
@@ -12,9 +12,9 @@ export const REQUEST_TIMEOUT_MS = 8000;
 // Native providers served by the cloud refresh runner (no custom endpoint config needed).
 export const NATIVE_API_KEY_PROVIDERS = ['refuseless','openrouter','deepseek'] as const;
 // Console providers authenticated by a session Cookie header (vault kind stays `api_key`).
-export const NATIVE_SESSION_PROVIDERS = ['claudeplatform','commandcode','opencode','opendesign','typesafe'] as const;
+export const NATIVE_SESSION_PROVIDERS = ['claudeplatform','commandcode','opencode','opendesign','typesafe','raycast'] as const;
 // Credit/balance providers added for multi-account usage tracking.
-export const NATIVE_CREDIT_PROVIDERS = ['tavily','apify','scrapecreators','serper','brightdata','exa','higgsfield','gemini','elevenlabs','fishaudio','scaledown'] as const;
+export const NATIVE_CREDIT_PROVIDERS = ['tavily','apify','scrapecreators','serper','brightdata','exa','higgsfield','higgsfield-plan','gemini','elevenlabs','fishaudio','scaledown'] as const;
 // Multi-account vault entries append `:<slug>` to the provider id (`openai:work`,
 // `refuseless:client-a`). Dispatch always keys off the base id so the same fetcher
 // serves every account, while snapshots persist under the full id so each account
@@ -843,6 +843,129 @@ async function geminiSnapshot(config:Record<string,unknown>, s:Snapshot) {
   s.details_json = JSON.stringify({measurement_kind:'configured',validated:true,model_count:(body.models as unknown[]).length});
 }
 
+// Raycast AI credits (unofficial website API). Mirrors
+// Sources/CodexBarCore/Resources/Plugins/raycast.ts: a www.raycast.com website
+// session cookie against the frontend credits route. Credits are the unit —
+// never USD, never the account email. The request goes to exactly one origin,
+// redirects are refused, and only `__raycast_session` plus an optional
+// `csrf_token` leave the Worker. Error text never includes the cookie.
+const RAYCAST_CREDITS = 'https://www.raycast.com/frontend_api/current_user/ai_credits';
+const RAYCAST_AUTH_ERROR = 'Raycast website session expired — sign in at www.raycast.com/settings and paste a fresh __raycast_session cookie.';
+const RAYCAST_COOKIE_NAMES = new Set(['__raycast_session','csrf_token']);
+// Printable ASCII without whitespace or `;`, so a value can never split a Cookie pair.
+const COOKIE_VALUE = /^[\x21-\x3a\x3c-\x7e]+$/;
+// Normalize a bare session value or a Cookie header into only the permitted pairs.
+// Header input keeps `__raycast_session` and an optional `csrf_token`, drops every
+// other cookie, and returns null when no session pair survives. Malformed values
+// (empty, control characters, `;`) are rejected rather than pasted through.
+export function raycastCookie(secret:string):string|null {
+  const trimmed = secret.trim();
+  if(!trimmed) return null;
+  const header = trimmed.replace(/^cookie:\s*/i, '');
+  const pairs:string[] = [];
+  // A header-like string carries a `=`; anything else is a bare value.
+  if(header.includes('=')) {
+    for(const part of header.split(';')) {
+      const piece = part.trim();
+      if(!piece) continue;
+      // A nameless fragment is malformed: refuse rather than silently repair it.
+      const eq = piece.indexOf('=');
+      if(eq <= 0) return null;
+      const name = piece.slice(0,eq).trim().toLowerCase();
+      if(!RAYCAST_COOKIE_NAMES.has(name)) continue;
+      const value = piece.slice(eq+1).trim();
+      if(!value || !COOKIE_VALUE.test(value)) return null;
+      pairs.push(`${name}=${value}`);
+    }
+  } else {
+    // A bare session value carries no name; box it into the one permitted cookie.
+    if(!COOKIE_VALUE.test(header)) return null;
+    pairs.push(`__raycast_session=${header}`);
+  }
+  return pairs.some(pair => pair.startsWith('__raycast_session=')) ? pairs.join('; ') : null;
+}
+// Strict credit amount: a finite decimal number or decimal string, never negative.
+function raycastAmount(value:unknown, field:string):number|null {
+  if(value === undefined || value === null) return null;
+  if(typeof value === 'boolean') throw new Error(`Invalid Raycast credits response: ${field}`);
+  if(typeof value === 'number') {
+    if(!Number.isFinite(value) || value < 0) throw new Error(`Invalid Raycast credits response: ${field}`);
+    return value;
+  }
+  if(typeof value !== 'string') throw new Error(`Invalid Raycast credits response: ${field}`);
+  const text = value.trim();
+  if(!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)) throw new Error(`Invalid Raycast credits response: ${field}`);
+  const parsed = Number(text);
+  if(!Number.isFinite(parsed) || parsed < 0) throw new Error(`Invalid Raycast credits response: ${field}`);
+  return parsed;
+}
+const RAYCAST_PLANS:Record<string,string> = {pro:'Pro',pro_plus:'Pro+',max:'Max'};
+async function raycastSnapshot(config:Record<string,unknown>, s:Snapshot) {
+  const cookie = raycastCookie(String(config.secret ?? ''));
+  if(!cookie) throw new Error('No Raycast session cookie — paste the __raycast_session value or a Cookie header containing it.');
+  let response:Response;
+  try {
+    response = await fetch(RAYCAST_CREDITS, bounded({headers:{Cookie:cookie,Accept:'application/json',Origin:'https://www.raycast.com',Referer:'https://www.raycast.com/settings','User-Agent':TYPESAFE_BROWSER_UA},redirect:'error'}));
+  } catch { throw new Error('Raycast credits request could not be completed'); }
+  if(response.status === 401) throw new Error(RAYCAST_AUTH_ERROR);
+  if(response.status === 403) throw new Error('Raycast denied access to AI credits for this account.');
+  if(response.status === 429) throw new Error('Raycast credits requests are rate limited — retrying next cycle');
+  if(response.status >= 500) throw new Error(`Raycast credits API is unavailable (HTTP ${response.status})`);
+  if(response.status !== 200) throw new Error(`Raycast credits request failed (HTTP ${response.status})`);
+  if(response.redirected) throw new Error('Raycast credits request was redirected; refusing to follow');
+  let decoded:unknown;
+  try { decoded = await response.json(); } catch { throw new Error('Invalid Raycast credits response: expected JSON'); }
+  const root = object(decoded);
+  if(!root) throw new Error('Invalid Raycast credits response: expected an object');
+  const remaining = raycastAmount(root.remaining_balance_credits,'remaining_balance_credits');
+  const total = raycastAmount(root.total_balance_credits,'total_balance_credits');
+  if(remaining === null && total === null) throw new Error('Invalid Raycast credits response: no credit amounts');
+  let renewal:string|null = null;
+  if(root.next_credits_at !== undefined && root.next_credits_at !== null) {
+    if(typeof root.next_credits_at !== 'string' || !isoDate(root.next_credits_at)) throw new Error('Invalid Raycast credits response: next_credits_at');
+    renewal = isoDate(root.next_credits_at);
+  }
+  const funding = object(root.funding_subscription);
+  const rawTier = typeof funding?.tier === 'string' ? funding.tier.trim() : '';
+  const tier = rawTier ? (RAYCAST_PLANS[rawTier] ?? rawTier) : null;
+  s.remaining_percent = remaining !== null && total !== null && total > 0 ? Math.min(100, Math.max(0, 100 * remaining / total)) : null;
+  s.reset_at = renewal;
+  s.primary_label = remaining !== null && total !== null ? `${remaining} / ${total} credits left` : remaining !== null ? `${remaining} credits left` : null;
+  s.details_json = JSON.stringify({measurement_kind:'credits',window:'Credits',remaining_credits:remaining,total_credits:total,next_credits_at:renewal,...(tier ? {tier} : {})});
+}
+
+// Higgsfield subscription plan, manually reported. The API-key balance above is a
+// separate account identity (`higgsfield`); this one is `higgsfield-plan` and makes
+// no request at all. There is no verified live Worker contract for the website
+// subscription, so the snapshot only ever reflects what the user entered: never a
+// zero, never a date unless the user typed one, and never a claim of a live reading.
+// The observation stamp is the vault entry's own edit time, so a cron re-read of
+// unchanged local values cannot restamp the reading as freshly measured.
+async function higgsfieldPlanSnapshot(config:Record<string,unknown>, s:Snapshot, reportedAt:string|null) {
+  // A manual entry carries no credential; never fall through to an API call.
+  if(config.manual !== true) throw new Error('Higgsfield Plan is a manual entry with no live contract to read');
+  const remaining = credit(config.creditBalance);
+  if(remaining === null) throw new Error('Higgsfield Plan needs a manually reported remaining credit balance');
+  const allotment = credit(config.monthlyBudget);
+  if(allotment !== null && allotment <= 0) throw new Error('Higgsfield Plan monthly allotment must be above zero');
+  // The renewal is the user's date, not a billing-cycle inference. Blank or legacy
+  // entries stay null; an unparseable stored value is treated as absent so a
+  // corrupt date never blocks the credit balance the user did report.
+  const renewalRaw = config.renewalAt;
+  const renewal = renewalRaw === undefined || renewalRaw === null || renewalRaw === ''
+    ? null : isoDate(renewalRaw);
+  s.remaining_percent = allotment !== null ? Math.min(100, Math.max(0, 100 * remaining / allotment)) : null;
+  s.reset_at = renewal;
+  s.primary_label = `${remaining} credits (manual)`;
+  // Provenance: the user's edit is the observation moment. `updated_at` and
+  // `reported_at` both carry it, so a cron pass neither restamps the reading
+  // nor writes a row that looks freshly measured.
+  const observedAt = reportedAt ?? s.updated_at;
+  s.updated_at = observedAt;
+  s.last_success_at = observedAt;
+  s.details_json = JSON.stringify({measurement_kind:'credits',window:'Credits',tier:'Manual',source:'manual',status:'manual',manual:true,verified:false,reported_at:observedAt,renewal_at:renewal,remaining_credits:remaining,monthly_credits:allotment});
+}
+
 async function customSnapshot(config:Record<string,unknown>, snapshot:Snapshot) {
   const url = validateEndpointUrl(config.url);
   const header = validateAuthHeader(config.authHeader);
@@ -893,6 +1016,8 @@ async function cloudSnapshot(env:Env, e:Entry, existing:Snapshot|null, now:Date)
    else if(base==='elevenlabs' && e.kind==='api_key') await elevenlabsSnapshot(config,s);
    else if(base==='fishaudio' && e.kind==='api_key') await fishAudioSnapshot(config,s);
    else if(base==='scaledown' && e.kind==='api_key') await scaledownSnapshot(config,s);
+   else if(base==='raycast' && e.kind==='api_key') await raycastSnapshot(config,s);
+   else if(base==='higgsfield-plan' && e.kind==='api_key') await higgsfieldPlanSnapshot(config,s,e.updated_at ?? null);
    else if(base==='openai' && e.kind==='openai_budget') await openaiSnapshot(config,s,now);
    else await customSnapshot(config,s);
    if(s.status === 'ok') {

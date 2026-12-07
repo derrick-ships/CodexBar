@@ -24,6 +24,8 @@ export type TemplateId =
   | 'brightdata'
   | 'typesafe'
   | 'higgsfield'
+  | 'higgsfieldplan'
+  | 'raycast'
   | 'elevenlabs'
   | 'fishaudio'
   | 'scaledown'
@@ -34,8 +36,12 @@ export type TemplateId =
 
 export type TemplateGroup = 'plan' | 'api';
 
-/** `gemini` is a hybrid: a Plan row that saves through the API key path. */
-export type TemplateKind = 'api_key' | 'openai_budget' | 'custom_endpoint' | 'mac_plan' | 'gemini_key';
+/**
+ * `gemini` is a hybrid: a Plan row that saves through the API key path.
+ * `manual_credits` is the Higgsfield subscription plan: no credential, no
+ * request, only the balance the user types in.
+ */
+export type TemplateKind = 'api_key' | 'openai_budget' | 'custom_endpoint' | 'mac_plan' | 'gemini_key' | 'manual_credits';
 
 export interface ProviderTemplate {
   id: TemplateId;
@@ -234,6 +240,28 @@ export const TEMPLATES: ProviderTemplate[] = [
     aliases: ['jev'],
   },
   {
+    id: 'higgsfieldplan',
+    key: 'higgsfieldplan',
+    title: 'Higgsfield Plan',
+    group: 'plan',
+    kind: 'manual_credits',
+    providerId: 'higgsfield-plan',
+    defaults: { monthlyBudgetUSD: '' },
+    aliases: ['higgsfield', 'subscription'],
+  },
+  {
+    id: 'raycast',
+    key: 'raycast',
+    title: 'Raycast',
+    group: 'plan',
+    kind: 'api_key',
+    providerId: 'raycast',
+    defaults: {},
+    keyLabel: 'Session cookie',
+    keyHint: 'Sign in at www.raycast.com/settings. Paste the __raycast_session value or the whole Cookie header; only that cookie and an optional csrf_token are sent.',
+    aliases: ['ai', 'credits', 'raycast ai'],
+  },
+  {
     id: 'higgsfield',
     key: 'higgsfield',
     title: 'Higgsfield API',
@@ -382,6 +410,8 @@ export function renderEmptyDashboard(query = ''): Html {
 export function addAccountAction(template: ProviderTemplate): string {
   if (template.id === 'grok') return 'Token';
   if (template.id === 'opendesign') return 'Cookie';
+  if (template.id === 'raycast') return 'Cookie';
+  if (template.id === 'higgsfieldplan') return 'Manual';
   if (template.id === 'antigravity') return 'Mac';
   if (template.id === 'gemini') return 'API key';
   if (template.kind === 'mac_plan' || template.kind === 'gemini_key') return 'Sign in';
@@ -542,6 +572,8 @@ export interface TemplateFormState {
   apiKeyId: string;
   /** Higgsfield configured credit balance when the API has no live figure. */
   creditBalance: string;
+  /** User-entered renewal date for a manual plan, ISO 8601; blank = none. */
+  renewalAt: string;
   url: string;
   path: string;
   limitPath: string;
@@ -582,8 +614,10 @@ export function accountNameField(value: string): Html {
   `;
 }
 
-/** True for the templates whose main surface is a credential key form. */
+/** True for the templates whose main surface is a credential or manual form. */
 function isKeyForm(template: ProviderTemplate): boolean {
+  /* The manual plan has a form too — typed credits rather than a secret — so
+     it must pass this gate to reach its own branch in parseTemplateForm. */
   return template.kind !== 'mac_plan';
 }
 
@@ -800,6 +834,40 @@ export function renderTemplateForm(state: TemplateFormState): Html {
                 min: '0',
                 placeholder: 'Optional',
               })}
+            `
+          : null
+      }
+
+      ${
+        state.templateId === 'higgsfieldplan'
+          ? html`
+              ${field('creditBalance', 'Remaining credits', state.creditBalance, {
+                type: 'number',
+                inputmode: 'decimal',
+                min: '0',
+                placeholder: '0',
+                required: true,
+              })}
+              ${field('budget', 'Monthly allotment (credits)', state.budget, {
+                type: 'number',
+                inputmode: 'decimal',
+                min: '1',
+                placeholder: 'Optional',
+              })}
+              ${field('renewalAt', 'Renews on', state.renewalAt, {
+                type: 'date',
+                placeholder: 'Optional',
+              })}
+              <p class="field-hint">Reported by you, not fetched. The card shows this figure as manual until you update it. A renewal date is optional and never used to infer usage.</p>
+            `
+          : null
+      }
+
+      ${
+        state.templateId === 'raycast'
+          ? html`
+              ${keyField('Session cookie', '__raycast_session=...')}
+              <p class="field-hint">Paste the __raycast_session value or the whole Cookie header from a www.raycast.com/settings request. Only that cookie and an optional csrf_token are sent.</p>
             `
           : null
       }
@@ -1103,11 +1171,59 @@ export interface TemplatePayload {
 
 export type TemplateParse = { ok: true; body: TemplatePayload } | { ok: false; message: string; field: string };
 
+/**
+ * Placeholder written into `secret` for the manual Higgsfield Plan entry. The
+ * vault still stores manual accounts under `api_key` (the only kind the table
+ * accepts) and the worker rejects a keyless `api_key` entry, so the form sends
+ * this constant. The collector never reads it and never sends it anywhere.
+ */
+export const MANUAL_CREDENTIAL = 'manual';
+
 export function parseTemplateForm(state: TemplateFormState): TemplateParse {
   const template = templateById(state.templateId);
   if (!template) return { ok: false, message: 'Pick a provider.', field: 'secret' };
   if (!isKeyForm(template)) return { ok: false, message: 'Use Connect Mac.', field: 'secret' };
   const secret = state.secret.trim();
+
+  /* Higgsfield Plan: no credential, no request — only the numbers the user
+     typed. A blank remaining balance never becomes an inferred zero; see
+     MANUAL_CREDENTIAL for the sentinel the vault's api_key-only schema needs. */
+  if (template.kind === 'manual_credits') {
+    const remaining = state.creditBalance.trim();
+    if (!remaining) return { ok: false, message: 'Remaining credits is required.', field: 'creditBalance' };
+    const value = Number(remaining);
+    if (!Number.isFinite(value) || value < 0) {
+      return { ok: false, message: 'Enter a balance of 0 or more.', field: 'creditBalance' };
+    }
+    const config: Record<string, unknown> = { manual: true, secret: MANUAL_CREDENTIAL, creditBalance: value };
+    const allotment = state.budget.trim();
+    if (allotment) {
+      const amount = Number(allotment);
+      if (!Number.isFinite(amount) || amount <= 0) {
+        return { ok: false, message: 'Enter an allotment above 0.', field: 'budget' };
+      }
+      config.monthlyBudget = amount;
+    }
+    /* An optional renewal date is the user's own; a bad one is refused rather
+       than silently dropped, so a typo never looks like a saved date. */
+    const renewal = state.renewalAt.trim();
+    if (renewal) {
+      const parsed = Date.parse(renewal);
+      if (!Number.isFinite(parsed)) {
+        return { ok: false, message: 'Enter a valid renewal date.', field: 'renewalAt' };
+      }
+      config.renewalAt = new Date(parsed).toISOString();
+    }
+    return {
+      ok: true,
+      body: {
+        provider_id: template.providerId,
+        label: accountLabel(template.title, state.accountName),
+        kind: 'api_key',
+        config,
+      },
+    };
+  }
 
   if (template.kind === 'openai_budget') {
     const budget = Number(state.budget);
@@ -1132,7 +1248,7 @@ export function parseTemplateForm(state: TemplateFormState): TemplateParse {
 
   if (template.kind === 'api_key' || template.kind === 'gemini_key') {
     if (!secret) {
-      const label = template.id === 'opendesign' ? 'Session cookie' : 'API Key';
+      const label = template.id === 'opendesign' || template.id === 'raycast' ? 'Session cookie' : 'API Key';
       return { ok: false, message: `${label} is required.`, field: 'secret' };
     }
     /* Anthropic Console: an optional monthly budget turns the balance read into a
@@ -1314,6 +1430,7 @@ export function templateFormFor(id: TemplateId, editing = false): TemplateFormSt
     resetDay: template?.defaults.resetDayOfMonth ?? '1',
     apiKeyId: '',
     creditBalance: '',
+    renewalAt: '',
     url: '',
     path: '',
     limitPath: '',

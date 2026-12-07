@@ -28,6 +28,8 @@ export interface DashboardSummary {
 }
 
 export interface DashboardResponse {
+  /** The signed-in app user, when the server included it alongside the rows. */
+  user?: string;
   snapshots: Snapshot[];
   summary: DashboardSummary;
 }
@@ -66,6 +68,10 @@ export interface VaultEntry {
   apiKeyId?: string;
   /** Higgsfield configured credit balance when no live figure exists. */
   creditBalance?: number;
+  /** A manually reported plan carrying no credential (Higgsfield Plan). */
+  manual?: true;
+  /** User-entered renewal date for a manual plan, ISO 8601 when set. */
+  renewalAt?: string;
   url?: string;
   authHeader?: string;
   authPrefix?: string;
@@ -78,9 +84,14 @@ export interface VaultConfig {
   secret?: string;
   adminApiKey?: string;
   monthlyBudgetUSD?: number;
+  monthlyBudget?: number;
   resetDayOfMonth?: number;
   apiKeyId?: string;
   creditBalance?: number;
+  manual?: boolean;
+  /** User-entered renewal date for a manual plan, ISO 8601. */
+  renewalAt?: string;
+  currency?: string;
   url?: string;
   authHeader?: string;
   authPrefix?: string;

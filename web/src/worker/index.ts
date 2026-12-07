@@ -109,6 +109,8 @@ async function listVault(env:Env) {
       return {...entry,configured:true,
         monthlyBudgetUSD:c.monthlyBudgetUSD,monthlyBudget:c.monthlyBudget,resetDayOfMonth:c.resetDayOfMonth,
         apiKeyId:c.apiKeyId,creditBalance:c.creditBalance,currency:c.currency,
+        ...(c.manual === true ? {manual:true} : {}),
+        renewalAt:typeof c.renewalAt === 'string' ? c.renewalAt : undefined,
         ...(entry.kind==='custom_endpoint'?{url:typeof c.url==='string'?c.url.split(/[?#]/)[0]:undefined,
           authHeader:c.authHeader,authPrefix:c.authPrefix,remainingPath:c.remainingPath,limitPath:c.limitPath,resetAtPath:c.resetAtPath}:{})};
     } catch {return {...entry,configured:false,decrypt_error:true};}

@@ -23,6 +23,8 @@ export type ProviderKey =
   | 'brightdata'
   | 'typesafe'
   | 'higgsfield'
+  | 'higgsfieldplan'
+  | 'raycast'
   | 'elevenlabs'
   | 'fishaudio'
   | 'scaledown'
@@ -59,6 +61,8 @@ const BRANDS: Record<ProviderKey, ProviderBrand> = {
   brightdata: { key: 'brightdata', name: 'Bright Data', accent: '#2563EB' },
   typesafe: { key: 'typesafe', name: 'JEV (TypeSafe)', accent: '#14B8A6' },
   higgsfield: { key: 'higgsfield', name: 'Higgsfield API', accent: '#E11D48' },
+  higgsfieldplan: { key: 'higgsfieldplan', name: 'Higgsfield Plan', accent: '#BE123C' },
+  raycast: { key: 'raycast', name: 'Raycast', accent: '#FF6363' },
   elevenlabs: { key: 'elevenlabs', name: 'ElevenLabs', accent: '#111827' },
   fishaudio: { key: 'fishaudio', name: 'Fish Audio', accent: '#0891B2' },
   scaledown: { key: 'scaledown', name: 'ScaleDown', accent: '#6D28D9' },
@@ -97,6 +101,9 @@ const ALIASES: Record<string, ProviderKey> = {
   typesafe: 'typesafe',
   jev: 'typesafe',
   higgsfield: 'higgsfield',
+  'higgsfield-plan': 'higgsfieldplan',
+  higgsfieldplan: 'higgsfieldplan',
+  raycast: 'raycast',
   elevenlabs: 'elevenlabs',
   eleven: 'elevenlabs',
   fishaudio: 'fishaudio',
@@ -253,6 +260,13 @@ const TYPESAFE =
 const HIGGSFIELD =
   'M3 9.2c1.8 0 1.8-2 3.6-2s1.8 2 3.6 2 1.8-2 3.6-2 1.8 2 3.6 2 1.8-2 3.6-2M3 14.8c1.8 0 1.8-2 3.6-2s1.8 2 3.6 2 1.8-2 3.6-2 1.8 2 3.6 2 1.8-2 3.6-2M12 3.4v3.6';
 
+/* Higgsfield Plan: the same field, closed by an allowance tick above it. */
+const HIGGSFIELD_PLAN = `${HIGGSFIELD}M8.4 5.4h7.2`;
+
+/* Raycast Plan: a diamond loaned from the Raycast latch, strokes. */
+const RAYCAST =
+  'M12 3.2 20.8 12 12 20.8 3.2 12Zm0 3.6L6.8 12l5.2 5.2 5.2-5.2Z';
+
 /* Antigravity: an upward chevron with a floating dot beneath, strokes. */
 const ANTIGRAVITY =
   'M5 13.5 12 6.5l7 7M12 10.5v7.5';
@@ -357,6 +371,10 @@ export function providerMark(key: ProviderKey, size = 20): Html {
       return strokeMark(`<path d="${TYPESAFE}"/>`, size, { strokeWidth: 2 });
     case 'higgsfield':
       return strokeMark(`<path d="${HIGGSFIELD}"/>`, size, { strokeWidth: 2 });
+    case 'higgsfieldplan':
+      return strokeMark(`<path d="${HIGGSFIELD_PLAN}"/>`, size, { strokeWidth: 2 });
+    case 'raycast':
+      return fillMark(`<path fill-rule="evenodd" clip-rule="evenodd" d="${RAYCAST}"/>`, size);
     case 'elevenlabs':
       return fillMark(`<path d="${ELEVENLABS}"/>`, size);
     case 'fishaudio':

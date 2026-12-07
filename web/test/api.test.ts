@@ -202,6 +202,24 @@ describe('audit regressions',()=>{
     expect(rows[0]).toMatchObject({id:'exa:work',provider_id:'exa:work',apiKeyId:'managed-id',monthlyBudgetUSD:9,resetDayOfMonth:7});
     expect(JSON.stringify(rows)).not.toContain('private-secret');
   });
+
+  it('round-trips a manual plan and surfaces its provenance and renewal without a secret',async()=>{
+    const renewal='2026-12-28';
+    expect((await logged('/api/vault/higgsfield-plan','PUT',{provider_id:'higgsfield-plan',
+      label:'Higgsfield Plan',kind:'api_key',
+      config:{manual:true,secret:'manual',creditBalance:40,monthlyBudget:100,renewalAt:new Date(renewal).toISOString()}})).status).toBe(200);
+    const rows=await (await logged('/api/vault')).json() as any[];
+    expect(rows[0]).toMatchObject({id:'higgsfield-plan',manual:true,creditBalance:40,monthlyBudget:100,renewalAt:new Date(renewal).toISOString()});
+    /* The sentinel credential never leaves the vault. */
+    expect(JSON.stringify(rows)).not.toContain('"secret"');
+    /* A refresh stamps the reading and carries the user's date — no network call. */
+    vi.stubGlobal('fetch',vi.fn());
+    await refresh(env,new Date('2026-12-01T12:00:00Z'));
+    vi.unstubAllGlobals();
+    const row=await db.prepare("SELECT * FROM snapshots WHERE provider_id='higgsfield-plan'").first() as any;
+    expect(row.reset_at).toBe(new Date(renewal).toISOString());
+    expect(JSON.parse(row.details_json)).toMatchObject({manual:true,renewal_at:new Date(renewal).toISOString()});
+  });
 });
 
 it('records the Mac device heartbeat without creating missing cards or replacing a cloud reading on Mac failure',async()=>{

@@ -1,3 +1,4 @@
+import type { AccountEmails } from '../../lib/account-emails';
 import { providerGroups, type DashboardLayout } from '../../lib/dashboard-layout';
 import { attr, html, type Html } from '../../lib/html';
 import { brandFor } from '../../lib/providers';
@@ -12,7 +13,12 @@ function orderButtons(name: string, index: number, count: number): Html {
   `;
 }
 
-export function renderDashboardLayout(snapshots: Snapshot[], layout: DashboardLayout): Html {
+/**
+ * The layout editor, optionally with each account's optional email field.
+ * The emails are the signed-in user's own browser-local entries; an unset
+ * account starts blank, never with a suggested or inferred address.
+ */
+export function renderDashboardLayout(snapshots: Snapshot[], layout: DashboardLayout, emails: AccountEmails = {}): Html {
   const groups = providerGroups(snapshots, layout, true);
   return html`<section class="section dashboard-layout" id="dashboard-layout" aria-labelledby="dashboard-layout-title">
     <h2 class="section-title" id="dashboard-layout-title" tabindex="-1">Dashboard layout</h2>
@@ -52,6 +58,14 @@ export function renderDashboardLayout(snapshots: Snapshot[], layout: DashboardLa
                         maxlength="280" placeholder="Separate tags with commas">
                     </label>
                     <button class="btn btn-secondary" aria-label="Save tags for ${accountName}">Save tags</button>
+                  </form>
+                  <form data-form="layout-email" data-account-id="${row.provider_id}" class="layout-tag-form">
+                    <label class="layout-tag-field">
+                      <span>Email<span class="sr-only"> for ${accountName}</span></span>
+                      <input class="input" type="email" name="email" autocomplete="off" spellcheck="false"
+                        value="${emails[row.provider_id] ?? ''}" maxlength="254" placeholder="Optional, this browser only">
+                    </label>
+                    <button class="btn btn-secondary" aria-label="Save email for ${accountName}">Save email</button>
                   </form>
                 </div>
               </li>`;

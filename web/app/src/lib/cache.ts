@@ -1,7 +1,10 @@
+import { ACCOUNT_EMAILS_KEY } from './account-emails';
 import type { DashboardResponse, Theme } from './types';
 
 export const DASH_CACHE_KEY = 'usagebox:dash:v2';
 export const THEME_KEY = 'usagebox.theme';
+/** The signed-in app user the browser's account-scoped data belongs to. */
+export const IDENTITY_KEY = 'usagebox.identity.v1';
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -49,6 +52,7 @@ const date = (value: unknown) => typeof value === 'string' && Number.isFinite(Da
 
 export function validDashboard(value: unknown): value is DashboardResponse {
   if (!record(value) || !Array.isArray(value.snapshots) || !record(value.summary)) return false;
+  if (value.user !== undefined && (typeof value.user !== 'string' || !value.user || value.user.length > 128)) return false;
   const summary = value.summary;
   if (!number(summary.total_remaining_usd) || !Number.isInteger(summary.active_providers)) return false;
   if (summary.verified_usd_accounts !== undefined && !Number.isInteger(summary.verified_usd_accounts)) return false;
@@ -94,6 +98,40 @@ export function readTheme(storage: StorageLike | null): Theme | null {
 export function writeTheme(storage: StorageLike | null, theme: Theme): void {
   try {
     storage?.setItem(THEME_KEY, theme);
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * The signed-in app user whose browser-local data is in play. It comes from
+ * the dashboard payload's own `user`, never from GitHub identity elsewhere,
+ * so account-scoped data is only ever shown to the same app user that saved
+ * it. An absent or malformed value reads as "unknown", which shows nothing.
+ */
+export function readIdentity(storage: StorageLike | null): string | null {
+  try {
+    const stored = storage?.getItem(IDENTITY_KEY);
+    return typeof stored === 'string' && stored.length > 0 && stored.length <= 128 ? stored : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeIdentity(storage: StorageLike | null, identity: string | null): void {
+  try {
+    if (identity) storage?.setItem(IDENTITY_KEY, identity);
+    else storage?.removeItem(IDENTITY_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Sign-out clears every browser-local record tied to the signed-in user. */
+export function clearAccountScopedData(storage: StorageLike | null): void {
+  try {
+    storage?.removeItem(IDENTITY_KEY);
+    storage?.removeItem(ACCOUNT_EMAILS_KEY);
   } catch {
     /* ignore */
   }

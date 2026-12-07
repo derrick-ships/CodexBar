@@ -99,6 +99,8 @@ export interface AppState {
   settingsLoaded: boolean;
   offline: boolean;
   newSecret: NewSecret | null;
+  /** The tag the dashboard is narrowed to, or null for "All". */
+  filterTag: string | null;
 }
 
 export type AppEvent =
@@ -123,6 +125,7 @@ export type AppEvent =
   | { type: 'SET_DASHBOARD_ERROR'; message: string | null }
   | { type: 'SET_SECRET'; secret: NewSecret | null }
   | { type: 'TOGGLE_THEME' }
+  | { type: 'SET_FILTER_TAG'; tag: string | null }
   | { type: 'SET_OFFLINE'; offline: boolean }
   | { type: 'UNAUTH_401' }
   | { type: 'SIGN_OUT' };
@@ -139,6 +142,7 @@ export function initialAppState(theme: Theme, offline: boolean): AppState {
     settingsLoaded: false,
     offline,
     newSecret: null,
+    filterTag: null,
   };
 }
 
@@ -166,6 +170,7 @@ function signedOut(state: AppState): AppState {
     settings: emptySettings(),
     settingsLoaded: false,
     newSecret: null,
+    filterTag: null,
   };
 }
 
@@ -246,8 +251,10 @@ export function reduceState(state: AppState, event: AppEvent): AppState {
       if (template.id === 'antigravity') {
         return { ...state, screen: connectScreen(template, connectMacFor(template.id, event.workerUrl)) };
       }
-      /* Gemini, tagged as a plan, takes the API key form with Mac sync alongside. */
-      if (template.group === 'plan' && template.id !== 'gemini') {
+      /* Only a Mac-plan row signs in. Plan-grouped rows that save a key or a
+         typed balance (Gemini, Raycast, Higgsfield Plan) take their own form;
+         routing on the group alone would send them down the OAuth path. */
+      if (template.kind === 'mac_plan' && template.group === 'plan') {
         /* Plan taps go straight to mobile sign-in: the Mac is never required. */
         const accountName = event.editing?.label.split(' · ').slice(1).join(' · ') ?? '';
         if (template.id === 'grok') {
@@ -310,6 +317,9 @@ export function reduceState(state: AppState, event: AppEvent): AppState {
 
     case 'TOGGLE_THEME':
       return { ...state, theme: state.theme === 'dark' ? 'light' : 'dark' };
+
+    case 'SET_FILTER_TAG':
+      return { ...state, filterTag: event.tag };
 
     case 'SET_OFFLINE':
       return { ...state, offline: event.offline, dashboardConfirmed: state.dashboardConfirmed && !event.offline };

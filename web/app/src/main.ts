@@ -3,13 +3,22 @@ import { api, ApiError } from './lib/api';
 import { html, raw, type Html } from './lib/html';
 import {
   browserStorage,
+  clearAccountScopedData,
   clearDashboardCache,
   readDashboardCache,
+  readIdentity,
   readTheme,
   validDashboard,
   writeDashboardCache,
+  writeIdentity,
   writeTheme,
 } from './lib/cache';
+import {
+  parseEmailInput,
+  readAccountEmails,
+  setAccountEmail,
+  type AccountEmails,
+} from './lib/account-emails';
 import type { CreatedDeviceToken, DashboardResponse, RefreshOutcome, Theme, VaultEntry } from './lib/types';
 import {
   moveItem,
@@ -30,6 +39,10 @@ import {
   type NewSecret,
   type SettingsCache,
 } from './lib/state';
+import {
+  createDashboardLoadQueue,
+  type DashboardLoadOptions,
+} from './lib/dashboard-load';
 import { copyWithFeedback } from './ui/components/copy-feedback';
 import { renderTopbar, type TopbarView } from './ui/components/topbar';
 import { renderGate } from './ui/components/gate';
@@ -39,6 +52,11 @@ import {
   cardTimeLabels,
   renderProviderGroup,
   renderProviderList,
+  dashboardFilterParts,
+  groupsForTag,
+  renderTagFilter,
+  tagKey,
+  usedTags,
 } from './ui/components/provider-card';
 import { renderSummary } from './ui/components/summary';
 import { renderSettings } from './ui/components/settings';
@@ -83,6 +101,29 @@ const storage = browserStorage();
 let dashboardLayout = readDashboardLayout(storage);
 const activeAccounts = new Map<string, string>();
 
+/*
+ * The signed-in app user whose browser-local data may be shown. It is read
+ * only from the dashboard payload, never guessed from GitHub identity, and it
+ * drops to null the instant the session ends, so a second user on this browser
+ * sees none of the first one's saved account emails even on colliding ids.
+ */
+let identity: string | null = readIdentity(storage);
+let accountEmails: AccountEmails = readAccountEmails(storage, identity);
+
+/** Adopt the app user a dashboard payload names; another user starts empty. */
+function adoptIdentity(user: string | undefined): void {
+  const next = typeof user === 'string' && user ? user : null;
+  if (next === identity) return;
+  identity = next;
+  accountEmails = readAccountEmails(storage, identity);
+  writeIdentity(storage, identity);
+}
+
+/** The saved emails, but only once we know whose they are. */
+function shownEmails(): AccountEmails {
+  return identity ? accountEmails : {};
+}
+
 const prefersDark = (): boolean =>
   typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)').matches : true;
 
@@ -94,6 +135,9 @@ function initialTheme(): Theme {
 
 /* Boot from cache on frame 0: the dashboard paints before any network call. */
 const cached = readDashboardCache(storage);
+/* A cached payload names its app user, so frame 0 can show that user's own
+   saved emails without waiting on the network. */
+if (cached?.user) adoptIdentity(cached.user);
 const offlineAtBoot = typeof navigator !== 'undefined' ? !navigator.onLine : false;
 
 let state: AppState = initialAppState(initialTheme(), offlineAtBoot);
@@ -103,8 +147,6 @@ let pollTimer: number | undefined;
 let sheetOpener: string | null = null;
 let secretOpener: string | null = null;
 let sessionVersion = 0;
-let dashboardRequest = 0;
-let dashboardPending = false;
 let flowVersion = 0;
 let settingsRequest = 0;
 let settingsFlight: Promise<void> | null = null;
@@ -128,6 +170,7 @@ function renderDashboard(background = false): Html {
     `;
   }
   const visible = visibleSnapshots(data.snapshots, dashboardLayout);
+  const filter = activeTag();
   return html`
     <main${raw(mainId)} class="stack">
       ${state.dashboardError
@@ -135,13 +178,23 @@ function renderDashboard(background = false): Html {
         : null}
       ${visible.length ? html`
         ${dashboardSummary(data)}
-        ${renderProviderList(visible, openDetails(), showingSavedReadings(), dashboardLayout, activeAccounts)}
+        ${visible.length > 1 ? renderTagFilter(dashboardLayout, filter) : null}
+        ${renderProviderList(visible, openDetails(), showingSavedReadings(), dashboardLayout, activeAccounts, filter, shownEmails())}
       ` : html`<section aria-labelledby="all-hidden-title">
         <h1 id="all-hidden-title">All accounts are hidden</h1>
         <a href="#dashboard-layout" data-layout-link>Manage dashboard layout</a>
       </section>`}
     </main>
   `;
+}
+
+/** The tag filter only applies while it still matches something the user saved. */
+function activeTag(): string | null {
+  const tag = state.filterTag;
+  if (!tag) return null;
+  const key = tagKey(tag);
+  const used = usedTags(dashboardLayout);
+  return used.find(item => tagKey(item) === key) ?? null;
 }
 
 function showingSavedReadings(): boolean {
@@ -183,7 +236,7 @@ function focusTemplateFilter(): void {
 function renderBody(screen: AppScreen): Html {
   switch (screen.kind) {
     case 'settings':
-      return renderSettings(settingsForRender(state), renderDashboardLayout(state.dashboard?.snapshots ?? [], dashboardLayout));
+      return renderSettings(settingsForRender(state), renderDashboardLayout(state.dashboard?.snapshots ?? [], dashboardLayout, shownEmails()));
     case 'connect-mac':
       return renderSheetFrame(
         { title: screen.template.title, badge: providerMark(screen.template.key, 20), brand: screen.template.key },
@@ -357,16 +410,18 @@ function dispatch(event: AppEvent): void {
   if (event.type === 'UNAUTH_401' || event.type === 'SIGN_OUT') {
     window.clearTimeout(resetRefreshFeedback);
     sessionVersion++;
-    dashboardRequest++;
     settingsRequest++;
     settingsFlight = null;
+    dashboardQueue.invalidate();
     flowVersion++;
-    dashboardPending = false;
     expandedProviders.clear();
     activeAccounts.clear();
     pickerQueries['first-account'] = '';
     pickerQueries['add-account'] = '';
     clearDashboardCache(storage);
+    clearAccountScopedData(storage);
+    identity = null;
+    accountEmails = {};
     stopPolling();
   }
   if (event.type === 'REFRESH_STARTED' || event.type === 'REFRESH_FINISHED' || event.type === 'REFRESH_FAILED') {
@@ -429,13 +484,14 @@ function patchDashboard(previous: DashboardResponse | null, wasShowingSaved: boo
   providerGroups(data.snapshots, dashboardLayout).forEach((group, index) => {
     const old = rows.get(group.id);
     rows.delete(group.id);
-    const row = group.accounts[activeAccountIndex(group, activeAccounts)];
+    const position = activeAccountIndex(group, activeAccounts, dashboardLayout.accounts);
+    const row = group.accounts[position];
     const oldGroup = oldGroups.get(group.id);
     const oldRow = oldGroup?.accounts.find(item => item.provider_id === row.provider_id);
     const reused = old && list.children[index] === old && wasShowingSaved === saved &&
       old.getAttribute('data-active-account') === row.provider_id &&
       oldGroup?.accounts.length === group.accounts.length &&
-      oldGroup?.accounts.findIndex(item => item.provider_id === row.provider_id) === activeAccountIndex(group, activeAccounts) &&
+      oldGroup?.accounts.findIndex(item => item.provider_id === row.provider_id) === position &&
       JSON.stringify(oldRow) === JSON.stringify(row);
     if (reused) {
       const labels = cardTimeLabels(row, saved);
@@ -446,7 +502,7 @@ function patchDashboard(previous: DashboardResponse | null, wasShowingSaved: boo
       return;
     }
     const next = document.createElement('template');
-    next.innerHTML = renderProviderGroup(group, index, openDetails(), saved, dashboardLayout, activeAccounts).value;
+    next.innerHTML = renderProviderGroup(group, index, openDetails(), saved, dashboardLayout, activeAccounts, shownEmails()).value;
     old?.remove();
     list.insertBefore(next.content, list.children[index] ?? null);
   });
@@ -466,40 +522,41 @@ function isUnauthorized(error: unknown): boolean {
   return error instanceof ApiError && error.status === 401;
 }
 
-async function loadDashboard(background = false): Promise<boolean> {
-  if (background && dashboardPending) return false;
-  const request = ++dashboardRequest;
-  dashboardPending = true;
-  try {
-    const data = await api.dashboard();
-    if (request !== dashboardRequest) return false;
-    if (!validDashboard(data)) throw new Error('Invalid dashboard payload');
-    writeDashboardCache(storage, data);
-    dispatch({ type: 'LOADED', dashboard: data });
-    startPolling();
-    return true;
-  } catch (error) {
-    if (request !== dashboardRequest) return false;
-    if (isUnauthorized(error)) {
-      dispatch({ type: 'UNAUTH_401' });
-      return false;
-    }
-    if (state.dashboard) {
+/**
+ * One dashboard read at a time, however many passive triggers fire (poll,
+ * visibility, reconnect). Passive callers join the flight in progress; a caller
+ * that just changed the server passes `fresh` so it never adopts a response
+ * that predates its write. Every result is applied only while its ticket is
+ * still the newest, so a late success, error or 401 from a superseded request
+ * is discarded rather than overwriting the change that followed it.
+ */
+const dashboardQueue = createDashboardLoadQueue();
+
+function loadDashboard(options: DashboardLoadOptions = {}): Promise<boolean> {
+  return dashboardQueue.load(async request => {
+    try {
+      const data = await api.dashboard();
+      if (!dashboardQueue.isCurrent(request)) return false;
+      if (!validDashboard(data)) throw new Error('Invalid dashboard payload');
+      adoptIdentity(data.user);
+      writeDashboardCache(storage, data);
+      dispatch({ type: 'LOADED', dashboard: data });
+      startPolling();
+      return true;
+    } catch (error) {
+      if (!dashboardQueue.isCurrent(request)) return false;
+      if (isUnauthorized(error)) {
+        dispatch({ type: 'UNAUTH_401' });
+        return false;
+      }
       dispatch({
         type: 'LOAD_FAILED',
-        message: error instanceof ApiError ? error.message : 'Could not refresh.',
+        message: error instanceof ApiError ? error.message : state.dashboard ? 'Could not refresh.' : 'Could not load.',
       });
-      startPolling();
+      if (state.dashboard) startPolling();
       return false;
     }
-    dispatch({
-      type: 'LOAD_FAILED',
-      message: error instanceof ApiError ? error.message : 'Could not load.',
-    });
-    return false;
-  } finally {
-    if (request === dashboardRequest) dashboardPending = false;
-  }
+  }, options);
 }
 
 async function bootstrap(): Promise<void> {
@@ -511,7 +568,7 @@ function startPolling(): void {
   stopPolling();
   pollTimer = window.setInterval(() => {
     if (document.visibilityState === 'visible' && state.screen.kind === 'dashboard') {
-      void loadDashboard(true);
+      void loadDashboard();
     }
   }, POLL_INTERVAL_MS);
 }
@@ -569,7 +626,7 @@ async function handleRefresh(): Promise<void> {
     failure = error instanceof ApiError ? error.message : 'Refresh failed.';
   }
   if (version !== sessionVersion) return;
-  const loaded = await loadDashboard();
+  const loaded = await loadDashboard({ fresh: true });
   if (version !== sessionVersion) return;
   if (failure) {
     dispatch({ type: 'REFRESH_FAILED', message: failure });
@@ -681,7 +738,10 @@ function startEditEntry(id: string): void {
     return;
   }
   const form = templateFormFor(templateId, true);
-  if (entry.kind !== 'openai_budget') {
+  /* The manual plan's allotment is in credits, not USD, so it survives the
+     generic budget reset below and is restored from `monthlyBudget`. */
+  const manualPlan = template.kind === 'manual_credits';
+  if (entry.kind !== 'openai_budget' && !manualPlan) {
     form.budget = '';
     form.resetDay = '';
   }
@@ -690,8 +750,18 @@ function startEditEntry(id: string): void {
   /* Exa and Higgsfield carry extra config no other lookup surfaces. */
   if (typeof entry.apiKeyId === 'string') form.apiKeyId = entry.apiKeyId;
   if (typeof entry.creditBalance === 'number') form.creditBalance = String(entry.creditBalance);
+  /* A manual plan has no live read, so the card's last reported figure is the
+     only balance the form can offer; without it an edit would ask the user to
+     retype a number the card already shows. */
+  const manualReading = manualPlan ? state.dashboard?.snapshots.find(row => row.provider_id === entry.provider_id) : undefined;
+  if (manualPlan && form.creditBalance === '' && typeof manualReading?.remaining_usd === 'number') {
+    form.creditBalance = String(manualReading.remaining_usd);
+  }
+  /* A manual plan's renewal date is the user's own; a legacy entry has none. */
+  if (manualPlan && typeof entry.renewalAt === 'string' && entry.renewalAt) form.renewalAt = entry.renewalAt.slice(0, 10);
   /* Any entry carrying a budget (OpenAI, or Anthropic's optional budget) pre-fills it. */
   if (entry.monthlyBudgetUSD !== undefined) form.budget = String(entry.monthlyBudgetUSD);
+  if (manualPlan && entry.monthlyBudget !== undefined) form.budget = String(entry.monthlyBudget);
   if (entry.resetDayOfMonth !== undefined) form.resetDay = String(entry.resetDayOfMonth);
   if (entry.kind === 'custom_endpoint') {
     form.url = entry.url ?? '';
@@ -735,6 +805,7 @@ async function submitTemplate(formElement: HTMLFormElement): Promise<void> {
     secret: values.secret ?? form.secret,
     apiKeyId: values.apiKeyId ?? form.apiKeyId,
     creditBalance: values.creditBalance ?? form.creditBalance,
+    renewalAt: values.renewalAt ?? form.renewalAt,
     budget: values.budget ?? form.budget,
     resetDay: values.resetDay ?? form.resetDay,
     url: values.url ?? form.url,
@@ -756,7 +827,12 @@ async function submitTemplate(formElement: HTMLFormElement): Promise<void> {
     if (version !== flowVersion) return;
     const config = parsed.body.config;
     if (screen.editing) {
-      if (screen.editing.monthlyBudget !== undefined) config.monthlyBudget = screen.editing.monthlyBudget;
+      /* A manual plan's allotment is typed into this form, not carried over:
+         restoring the old figure would silently undo a cleared field. Every
+         other entry keeps its stored budget when its form has no budget input. */
+      if (screen.template.kind !== 'manual_credits' && screen.editing.monthlyBudget !== undefined) {
+        config.monthlyBudget = screen.editing.monthlyBudget;
+      }
       if (screen.editing.currency) config.currency = screen.editing.currency;
       if (!['openai', 'claudeplatform', 'exa', 'gemini'].includes(screen.template.id)) {
         if (screen.editing.monthlyBudgetUSD !== undefined) config.monthlyBudgetUSD = screen.editing.monthlyBudgetUSD;
@@ -784,7 +860,7 @@ async function submitTemplate(formElement: HTMLFormElement): Promise<void> {
   dispatch({ type: 'CLOSE_FLOW' });
   state = { ...state, settingsLoaded: false };
   announce(`${accountLabel(screen.template.title, working.accountName)} saved.`);
-  await loadDashboard();
+  await loadDashboard({ fresh: true });
 }
 
 async function deleteEntry(id: string): Promise<void> {
@@ -809,7 +885,7 @@ async function deleteEntry(id: string): Promise<void> {
   /* The worker deletes the orphaned snapshot too; reload the dashboard so the
      removed card disappears from the grid before the next poll. */
   if (entry) expandedProviders.delete(entry.provider_id);
-  await Promise.all([reloadSettings(), loadDashboard()]);
+  await Promise.all([reloadSettings(), loadDashboard({ fresh: true })]);
 }
 
 /** The vault entry backing a dashboard card, if this provider is cloud-configured. */
@@ -877,7 +953,7 @@ async function removeProvider(providerId: string): Promise<void> {
   }
   expandedProviders.delete(providerId);
   announce(`${name} removed.`);
-  await Promise.all([reloadSettings(), loadDashboard()]);
+  await Promise.all([reloadSettings(), loadDashboard({ fresh: true })]);
 }
 
 /** The card's own label when no vault entry names the provider. */
@@ -1033,7 +1109,7 @@ async function completeOAuth(input: string, accountName: string): Promise<void> 
   dispatch({ type: 'CLOSE_FLOW' });
   state = { ...state, settingsLoaded: false };
   announce(`${screen.template.title} connected.`);
-  await loadDashboard();
+  await loadDashboard({ fresh: true });
 }
 
 /* ---------- Grok token ---------- */
@@ -1078,7 +1154,7 @@ async function submitGrokToken(input: string, accountName: string): Promise<void
   dispatch({ type: 'CLOSE_FLOW' });
   state = { ...state, settingsLoaded: false };
   announce(`${screen.template.title} connected.`);
-  await loadDashboard();
+  await loadDashboard({ fresh: true });
 }
 
 async function generateMacCode(): Promise<void> {
@@ -1141,27 +1217,116 @@ function toggleDetails(providerId: string): void {
   card?.focus({ preventScroll: true });
 }
 
+/**
+ * Reveal the exact account named on the summary. It does not reorder, tag or
+ * promote anything: it selects that account's slide in its own group, brings
+ * the group into view, and lands focus on the card so the next keystroke
+ * continues from there. A sibling that was behind the carousel becomes the
+ * visible card; a card already on screen is only scrolled to and focused.
+ */
+function revealAccount(providerId: string): void {
+  if (state.screen.kind !== 'dashboard') return;
+  /* Whether a filter may hide the target is decided against the unfiltered
+     slides: a group can survive the filter while its matching sibling is the
+     target, so checking the filtered list alone is not enough. */
+  const allGroups = visibleGroups(null);
+  const owner = allGroups.find(item => item.accounts.some(row => row.provider_id === providerId));
+  if (!owner) return;
+  let filter = activeTag();
+  const underFilter = visibleGroups(filter).find(item => item.accounts.some(row => row.provider_id === providerId));
+  if (filter && !underFilter) {
+    /* The active tag would hide the exact account the summary named; the tag
+       yields so the reveal lands. Clearing keeps the layout order and siblings. */
+    dispatch({ type: 'SET_FILTER_TAG', tag: null });
+    filter = null;
+  }
+  const groups = visibleGroups(filter);
+  const group = groups.find(item => item.accounts.some(row => row.provider_id === providerId)) ?? owner;
+  const target = group.accounts.find(row => row.provider_id === providerId)!;
+  activeAccounts.set(group.id, providerId);
+  const index = groups.indexOf(group);
+  const selector = `.dashboard-provider[data-group-id="${CSS.escape(group.id)}"]`;
+  const name = cardAccountName(target);
+  const current = root.querySelector<HTMLElement>(selector);
+  if (current) {
+    /* Re-render just this group with the target selected. The dispatch above
+       repainted nothing else, so the grid is otherwise intact. */
+    current.outerHTML = renderProviderGroup(group, index, openDetails(), showingSavedReadings(), dashboardLayout, activeAccounts, shownEmails()).value;
+    root.querySelector<HTMLElement>(selector)?.scrollIntoView({ block: 'center' });
+    root.querySelector<HTMLElement>(`${selector} .provider-hit`)?.focus({ preventScroll: true });
+    announce(`${name} shown.`);
+    return;
+  }
+  /* The group was not on screen at all: repaint the dashboard (filter now
+     cleared) and land focus on the exact card. */
+  render();
+  const revealed = root.querySelector<HTMLElement>(selector);
+  revealed?.scrollIntoView({ block: 'center' });
+  revealed?.querySelector<HTMLElement>('.provider-hit')?.focus({ preventScroll: true });
+  announce(`${name} shown.`);
+}
+
+/** The provider groups the dashboard currently shows, honoring the tag filter. */
+function visibleGroups(filter: string | null): ReturnType<typeof providerGroups> {
+  const snapshots = visibleSnapshots(state.dashboard?.snapshots ?? [], dashboardLayout);
+  return groupsForTag(providerGroups(snapshots, dashboardLayout), filter, dashboardLayout);
+}
+
 function stepAccount(groupId: string, direction: -1 | 1, restoreButton = false): void {
   if (state.screen.kind !== 'dashboard') return;
   const groups = providerGroups(state.dashboard?.snapshots ?? [], dashboardLayout);
   const index = groups.findIndex(group => group.id === groupId);
   const group = groups[index];
   if (!group || group.accounts.length < 2) return;
-  const position = (activeAccountIndex(group, activeAccounts) + direction + group.accounts.length) % group.accounts.length;
+  const position = (activeAccountIndex(group, activeAccounts, dashboardLayout.accounts) + direction + group.accounts.length) % group.accounts.length;
   const account = group.accounts[position];
   activeAccounts.set(groupId, account.provider_id);
   const selector = `.dashboard-provider[data-group-id="${CSS.escape(groupId)}"]`;
   const current = root.querySelector<HTMLElement>(selector);
   if (!current) return;
   const restoreCard = current.contains(document.activeElement);
-  current.outerHTML = renderProviderGroup(group, index, openDetails(), showingSavedReadings(), dashboardLayout, activeAccounts).value;
+  current.outerHTML = renderProviderGroup(group, index, openDetails(), showingSavedReadings(), dashboardLayout, activeAccounts, shownEmails()).value;
   if (restoreButton) focusAction(`${selector} button[value="${direction}"]`, `${selector} .provider-hit`);
   else if (restoreCard) focusAction(null, `${selector} .provider-hit`);
   announce(`${cardAccountName(account)}, account ${position + 1} of ${group.accounts.length}`);
 }
 
+/**
+ * Narrow the grid to one saved tag. The chip row and the list are replaced
+ * together so the pressed state, the "All" chip and the cards always agree;
+ * focus returns to the chip for the selection just made, so a keyboard sweep
+ * can continue from where it left off. Pressing the active tag clears it.
+ */
+function filterTag(tag: string | null): void {
+  if (state.screen.kind !== 'dashboard') return;
+  /* Pressing the active chip clears it; case and spacing never split a chip. */
+  const current = state.filterTag === null ? null : tagKey(state.filterTag);
+  const next = tag !== null && current === tagKey(tag) ? null : tag;
+  dispatch({ type: 'SET_FILTER_TAG', tag: next });
+  const parts = dashboardFilterParts(
+    visibleSnapshots(state.dashboard?.snapshots ?? [], dashboardLayout),
+    openDetails(), showingSavedReadings(), dashboardLayout, activeAccounts, activeTag(), shownEmails(),
+  );
+  for (const part of parts) {
+    const existing = root.querySelector<HTMLElement>(`main#main > ${part.selector}`);
+    if (!existing) continue;
+    const holder = document.createElement('template');
+    holder.innerHTML = part.value;
+    existing.replaceWith(...holder.content.children);
+  }
+  /* Land on the chip for the state just chosen; clearing lands on the first tag. */
+  const chips = root.querySelectorAll<HTMLButtonElement>('main#main > .tag-filter .tag-chip');
+  const pressed = [...chips].find(chip => chip.getAttribute('aria-pressed') === 'true');
+  (next === null && chips.length ? chips[chips.length - 1] : pressed)?.focus({ preventScroll: true });
+  announce(next ? `Showing accounts tagged ${next}.` : 'Showing all accounts.');
+}
+
 function saveLayout(form: HTMLFormElement, submitter: HTMLElement | null): void {
   if (state.screen.kind !== 'settings') return;
+  if (form.dataset.form === 'layout-email') {
+    saveAccountEmail(form);
+    return;
+  }
   const groups = providerGroups(state.dashboard?.snapshots ?? [], dashboardLayout, true);
   const { groupId, accountId } = form.dataset;
   const group = groups.find(item => groupId ? item.id === groupId : item.accounts.some(row => row.provider_id === accountId));
@@ -1201,7 +1366,7 @@ function saveLayout(form: HTMLFormElement, submitter: HTMLElement | null): void 
   const attribute = accountId ? 'account-id' : 'group-id';
   const selector = `form[data-form="${CSS.escape(form.dataset.form ?? 'layout')}"][data-${attribute}="${CSS.escape(accountId ?? groupId ?? '')}"]`;
   const section = root.querySelector('#dashboard-layout');
-  if (section) section.outerHTML = renderDashboardLayout(state.dashboard?.snapshots ?? [], dashboardLayout).value;
+  if (section) section.outerHTML = renderDashboardLayout(state.dashboard?.snapshots ?? [], dashboardLayout, shownEmails()).value;
   /* Saving tags keeps the caret in the field; every other control lands back on its button. */
   if (operation === 'tags') {
     root.querySelector<HTMLInputElement>(`${selector} input[name="tags"]`)?.focus({ preventScroll: true });
@@ -1209,6 +1374,34 @@ function saveLayout(form: HTMLFormElement, submitter: HTMLElement | null): void 
     focusAction(`${selector} button[value="${CSS.escape(operation)}"]:not(:disabled)`, `${selector} button:not(:disabled)`);
   }
   announce(saved ? 'Dashboard layout saved.' : 'Layout updated for this session. Browser storage is unavailable.');
+}
+
+/**
+ * Save or clear the optional email the user typed for one account. It is
+ * stored only in this browser, scoped to the signed-in app user and that
+ * account's id, and never inferred: an empty field clears it. Nothing is sent
+ * anywhere, so the card is the only place it can appear.
+ */
+function saveAccountEmail(form: HTMLFormElement): void {
+  const accountId = form.dataset.accountId;
+  /* No known owner means we cannot tell whose address this would be; refuse. */
+  if (!accountId || !identity) {
+    announce('Sign in again before saving an account email.');
+    return;
+  }
+  const parsed = parseEmailInput(String(new FormData(form).get('email') ?? ''));
+  if (!parsed) {
+    announce('Enter a valid email address, or leave it blank to clear it.');
+    root.querySelector<HTMLInputElement>(`form[data-form="layout-email"][data-account-id="${CSS.escape(accountId)}"] input[name="email"]`)?.focus({ preventScroll: true });
+    return;
+  }
+  const saved = setAccountEmail(storage, identity, accountId, parsed.email);
+  accountEmails = readAccountEmails(storage, identity);
+  const section = root.querySelector('#dashboard-layout');
+  if (section) section.outerHTML = renderDashboardLayout(state.dashboard?.snapshots ?? [], dashboardLayout, shownEmails()).value;
+  root.querySelector<HTMLInputElement>(`form[data-form="layout-email"][data-account-id="${CSS.escape(accountId)}"] input[name="email"]`)?.focus({ preventScroll: true });
+  if (!saved) announce('Email updated for this session. Browser storage is unavailable.');
+  else announce(parsed.email ? 'Account email saved in this browser.' : 'Account email cleared.');
 }
 
 /* Account paging gestures. A card that holds several accounts keeps vertical
@@ -1269,6 +1462,8 @@ const clickHandlers: ClickHandlers = {
     }
   },
   toggleDetails: (providerId) => toggleDetails(providerId),
+  revealAccount: (providerId) => revealAccount(providerId),
+  filterTag: (tag) => filterTag(tag),
   addEntry: openTemplates,
   pickTemplate: (id) => startTemplate(id),
   oauthStart: () => retryAuthorize(),
@@ -1331,7 +1526,7 @@ document.addEventListener('submit', (event) => {
   const formElement = event.target;
   if (!(formElement instanceof HTMLFormElement)) return;
   const kind = formElement.dataset.form;
-  if (kind === 'layout' || kind === 'layout-tags' || kind === 'account-carousel') {
+  if (kind === 'layout' || kind === 'layout-tags' || kind === 'layout-email' || kind === 'account-carousel') {
     event.preventDefault();
     const submitter = (event as SubmitEvent).submitter;
     if (kind === 'account-carousel') {
@@ -1371,7 +1566,7 @@ document.addEventListener('input', (event) => {
   if (target.dataset.filter === 'templates') {
     setTemplateFilter(target);
   } else if (screen.kind === 'template-form' && target.form?.dataset.form === 'template') {
-    if (['secret','accountName','apiKeyId','creditBalance','budget','resetDay','url','path','limitPath','resetAtPath'].includes(name)) {
+    if (['secret','accountName','apiKeyId','creditBalance','renewalAt','budget','resetDay','url','path','limitPath','resetAtPath'].includes(name)) {
       state = { ...state, screen: { ...screen, form: { ...screen.form, [name]: value } } };
     }
   } else if (screen.kind === 'oauth' && (name === 'input' || name === 'accountName')) {

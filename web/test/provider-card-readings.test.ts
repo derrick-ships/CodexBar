@@ -21,13 +21,16 @@ describe('retained account readings', () => {
     expect(card).toMatch(/data-card-observation>Last known · 2h ago<\/span>\s*<span class="hero metric">\$108\.00/);
     expect(card).toContain('data-retained');
     expect(card).toContain('aria-valuetext="Previously reported, 43.2% remaining"');
-    expect(card).toContain('Scheduled reset');
+    /* The reset is measured from the reading that produced it, never from now:
+       the reading was 2h before a reset 1h earlier, so the reset already passed
+       relative to the observation and only the clock label survives. */
+    expect(card).toContain('data-card-reset');
     expect(card).not.toContain('Resets now');
   });
 
   it('keeps an initial failure distinct from a zero balance and a legacy reading of unknown age', () => {
     const never = renderProviderCard(account({ status: 'error', last_success_at: null }), 0, true).value;
-    expect(never).toContain('No successful reading');
+    expect(never).toContain('No reading');
     expect(never).not.toContain('$108');
     expect(never).not.toContain('role="progressbar"');
     const exhausted = renderProviderCard(account({ status: 'stale', remaining_usd: 0, remaining_percent: 0 }), 0, false).value;
@@ -74,7 +77,7 @@ describe('account and quota names', () => {
       const visible = renderProviderCard(account({ display_name: `OpenAI${separator}Editorial` }), 0, true).value;
       expect(visible).toContain('aria-label="Remove OpenAI Editorial"');
       expect(visible).toContain('aria-label="Update credentials for OpenAI Editorial"');
-      expect(visible).toContain('aria-label="OpenAI Editorial remaining"');
+      expect(visible).toContain('aria-label="OpenAI Editorial balance"');
     }
     for (const slug of ['work', 'personal']) {
       const standalone = renderCardActions(`openai:${slug}`).value;

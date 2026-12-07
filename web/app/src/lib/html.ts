@@ -60,3 +60,14 @@ export function cls(...parts: Array<string | false | null | undefined>): string 
 export function attr(fragment: string | false | null | undefined): Html {
   return raw(fragment ? ` ${fragment}` : '');
 }
+
+/**
+ * A single `name="value"` attribute whose *value* is untrusted. The value is
+ * escaped before it is folded into the raw fragment, so a server- or
+ * vault-supplied string (a provider id, a label) can never break out of the
+ * attribute. `false`/null omit the attribute entirely.
+ */
+export function attrValue(name: string, value: string | number | null | false | undefined): Html {
+  if (value === false || value === null || value === undefined) return raw('');
+  return raw(` ${name}="${escapeHtml(String(value))}"`);
+}

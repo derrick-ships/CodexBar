@@ -1,6 +1,6 @@
 import { attr, html, type Html } from '../../lib/html';
 import { icons } from '../../lib/icons';
-import { absoluteTime, relativeTime } from '../../lib/format';
+import { relativeTime } from '../../lib/format';
 import { baseProviderId, brandFor, providerMark } from '../../lib/providers';
 import type { DeviceToken, VaultEntry } from '../../lib/types';
 
@@ -118,7 +118,7 @@ function renderToken(token: DeviceToken): Html {
       <div>
         <p class="entry-title">${token.name}</p>
         <p class="entry-sub">${token.last_seen_at
-          ? html`Last seen <time datetime="${token.last_seen_at}" title="${absoluteTime(token.last_seen_at)}">${relativeTime(token.last_seen_at).toLowerCase()}</time>`
+          ? html`Last seen <time datetime="${token.last_seen_at}">${relativeTime(token.last_seen_at).toLowerCase()}</time>`
           : 'Waiting for first sync'}</p>
       </div>
       <button
