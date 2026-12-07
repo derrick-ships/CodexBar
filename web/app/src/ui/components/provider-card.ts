@@ -1,9 +1,9 @@
+import { providerGroups, readDashboardLayout, type DashboardLayout, type ProviderGroup } from '../../lib/dashboard-layout';
 import { attr, html, type Html } from '../../lib/html';
 import { icons } from '../../lib/icons';
 import { absoluteTime, money, percent, prettyProvider, relativeTime, resetLine, updatedAgo } from '../../lib/format';
 import {
   accountSlug,
-  baseProviderId,
   brandFor,
   providerDisplayName,
   providerKey,
@@ -251,7 +251,10 @@ export function cardTimeLabels(snapshot: Snapshot, offline = false) {
   return { reset, observation };
 }
 
-export function renderProviderCard(snapshot: Snapshot, index: number, openDetails: boolean, offline = false): Html {
+export function renderProviderCard(
+  snapshot: Snapshot, index: number, openDetails: boolean, offline = false,
+  tags: readonly string[] = [], grouped = false,
+): Html {
   const brand = cardBrand(snapshot);
   const key = providerKey(snapshot.provider_id);
   const name = baseCardName(snapshot);
@@ -291,7 +294,7 @@ export function renderProviderCard(snapshot: Snapshot, index: number, openDetail
           <span class="provider-badge" data-brand="${key}" aria-hidden="true">${providerMark(key, 20)}</span>
           <span class="provider-title" id="provider-name-${index}">
             <span class="provider-name">${name}</span>
-            ${tag ? html`<span class="account-tag">${tag}</span>` : null}
+            ${tag || grouped ? html`<span class="account-tag">${tag ?? 'Default account'}</span>` : null}
           </span>
           ${
             snapshot.status === 'ok'
@@ -303,6 +306,9 @@ export function renderProviderCard(snapshot: Snapshot, index: number, openDetail
           <span class="tier-pill">${tier}</span>
         </span>
 
+        ${tags.length ? html`<span class="dashboard-tags">
+          ${tags.map(item => html`<span>${item}</span>`)}
+        </span>` : null}
         <span class="limit-row">
           <span class="limit-label">${limit}</span>
           ${retained
@@ -375,24 +381,45 @@ export function renderProviderCard(snapshot: Snapshot, index: number, openDetail
   `;
 }
 
-export function orderedSnapshots(snapshots: Snapshot[]): Snapshot[] {
-  const groups = new Map<string, Snapshot[]>();
-  for (const snapshot of snapshots) {
-    const provider = baseProviderId(snapshot.provider_id);
-    const siblings = groups.get(provider);
-    if (siblings) siblings.push(snapshot);
-    else groups.set(provider, [snapshot]);
-  }
-  return Array.from(groups.values()).flat();
+/**
+ * Which account a provider card shows. The user's last choice wins; otherwise
+ * the provider's base account (`apify`, not `apify:work`) is the stable default,
+ * so a card never changes identity just because a poll re-sorted the rows.
+ */
+export function activeAccountIndex(group: ProviderGroup, active: ReadonlyMap<string, string>): number {
+  const chosen = group.accounts.findIndex(row => row.provider_id === active.get(group.id));
+  if (chosen >= 0) return chosen;
+  const base = group.accounts.findIndex(row => row.provider_id === group.id);
+  return Math.max(0, base);
 }
 
-export function renderProviderList(snapshots: Snapshot[], open: Set<string>, offline = false): Html {
-  if (snapshots.length === 0) {
-    /* No dead empty card: the live template grid is the empty state. */
-    return renderEmptyDashboard();
-  }
-  return html`<div class="grid" role="list">${orderedSnapshots(snapshots).map(
-    (snapshot, index) =>
-      html`<div role="listitem" data-account="${snapshot.provider_id}">${renderProviderCard(snapshot, index, open.has(snapshot.provider_id), offline)}</div>`,
-  )}</div>`;
+export function renderProviderGroup(
+  group: ProviderGroup, index: number, open: Set<string>, offline: boolean,
+  layout: DashboardLayout, active: ReadonlyMap<string, string>,
+): Html {
+  const position = activeAccountIndex(group, active);
+  const row = group.accounts[position];
+  const grouped = group.accounts.length > 1;
+  const name = baseCardName(row);
+  return html`<div role="listitem" class="dashboard-provider" data-group-id="${group.id}"
+    data-active-account="${row.provider_id}"${attr(grouped && 'data-grouped')}>
+    ${renderProviderCard(row, index, open.has(row.provider_id), offline, layout.tags[row.provider_id], grouped)}
+    ${grouped ? html`<form class="account-carousel" data-form="account-carousel" data-group-id="${group.id}"
+      aria-label="${name} accounts, ${position + 1} of ${group.accounts.length}">
+      <button class="btn btn-secondary" name="step" value="-1" aria-label="Previous ${name} account">Previous</button>
+      <span class="account-position">${position + 1} of ${group.accounts.length}</span>
+      <button class="btn btn-secondary" name="step" value="1" aria-label="Next ${name} account">Next</button>
+    </form>` : null}
+  </div>`;
+}
+
+export function renderProviderList(
+  snapshots: Snapshot[], open: Set<string>, offline = false,
+  layout = readDashboardLayout(null), active: ReadonlyMap<string, string> = new Map(),
+): Html {
+  if (snapshots.length === 0) return renderEmptyDashboard();
+  const groups = providerGroups(snapshots, layout);
+  return html`<div class="grid" role="list">
+    ${groups.map((group, index) => renderProviderGroup(group, index, open, offline, layout, active))}
+  </div>`;
 }

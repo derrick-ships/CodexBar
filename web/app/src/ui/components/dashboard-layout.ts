@@ -1,0 +1,64 @@
+import { providerGroups, type DashboardLayout } from '../../lib/dashboard-layout';
+import { attr, html, type Html } from '../../lib/html';
+import { brandFor } from '../../lib/providers';
+import type { Snapshot } from '../../lib/types';
+import { accountTag, baseCardName, cardAccountName } from './provider-card';
+
+function orderButtons(name: string, index: number, count: number): Html {
+  if (count < 2) return html``;
+  return html`
+    <button class="btn btn-secondary" name="operation" value="up" aria-label="Move ${name} up"${attr(index === 0 && 'disabled')}>Move up</button>
+    <button class="btn btn-secondary" name="operation" value="down" aria-label="Move ${name} down"${attr(index === count - 1 && 'disabled')}>Move down</button>
+  `;
+}
+
+export function renderDashboardLayout(snapshots: Snapshot[], layout: DashboardLayout): Html {
+  const groups = providerGroups(snapshots, layout, true);
+  return html`<section class="section dashboard-layout" id="dashboard-layout" aria-labelledby="dashboard-layout-title">
+    <h2 class="section-title" id="dashboard-layout-title" tabindex="-1">Dashboard layout</h2>
+    <p class="hint">Customize this browser. Hidden accounts stay connected and keep syncing.</p>
+    ${groups.length ? html`<ul class="layout-providers">
+      ${groups.map((group, index) => {
+        const name = group.accounts.length === 1 ? baseCardName(group.accounts[0]) : brandFor(group.id).name;
+        const allHidden = group.accounts.every(row => layout.hidden.includes(row.provider_id));
+        const groupOrder = orderButtons(name, index, groups.length);
+        const groupVisibility = group.accounts.length > 1
+          ? html`<button class="btn btn-secondary" name="operation" value="visibility"
+              aria-label="${allHidden ? 'Show' : 'Hide'} all ${name} accounts">${allHidden ? 'Show all' : 'Hide all'}</button>`
+          : null;
+        return html`<li class="layout-provider">
+          <h3 class="layout-provider-title">${name}</h3>
+          ${groupOrder.value || groupVisibility ? html`<form data-form="layout" data-group-id="${group.id}" class="layout-actions">
+            ${groupOrder}${groupVisibility}
+          </form>` : null}
+          <ul class="layout-accounts">
+            ${group.accounts.map((row, accountIndex) => {
+              const accountName = cardAccountName(row);
+              const hidden = layout.hidden.includes(row.provider_id);
+              return html`<li>
+                <div class="layout-account">
+                  <p class="entry-title">${accountTag(row) ?? (group.accounts.length > 1 ? 'Default account' : accountName)}
+                    ${hidden ? html`<span class="hint"> · Hidden</span>` : null}
+                  </p>
+                  <form data-form="layout" data-account-id="${row.provider_id}" class="layout-actions">
+                    <button class="btn btn-secondary" name="operation" value="visibility"
+                      aria-label="${hidden ? 'Show' : 'Hide'} ${accountName}">${hidden ? 'Show' : 'Hide'}</button>
+                    ${orderButtons(accountName, accountIndex, group.accounts.length)}
+                  </form>
+                  <form data-form="layout-tags" data-account-id="${row.provider_id}" class="layout-tag-form">
+                    <label class="layout-tag-field">
+                      <span>Tags<span class="sr-only"> for ${accountName}</span></span>
+                      <input class="input" type="text" name="tags" value="${(layout.tags[row.provider_id] ?? []).join(', ')}"
+                        maxlength="280" placeholder="Separate tags with commas">
+                    </label>
+                    <button class="btn btn-secondary" aria-label="Save tags for ${accountName}">Save tags</button>
+                  </form>
+                </div>
+              </li>`;
+            })}
+          </ul>
+        </li>`;
+      })}
+    </ul>` : html`<p class="hint">Accounts appear here after their first reading.</p>`}
+  </section>`;
+}

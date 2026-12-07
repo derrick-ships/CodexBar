@@ -12,6 +12,15 @@ import {
 } from './lib/cache';
 import type { CreatedDeviceToken, DashboardResponse, RefreshOutcome, Theme, VaultEntry } from './lib/types';
 import {
+  moveItem,
+  parseTags,
+  providerGroups,
+  readDashboardLayout,
+  visibleSnapshots,
+  visibleSummary,
+  writeDashboardLayout,
+} from './lib/dashboard-layout';
+import {
   initialAppState,
   reduceState,
   settingsForRender,
@@ -24,9 +33,16 @@ import {
 import { copyWithFeedback } from './ui/components/copy-feedback';
 import { renderTopbar, type TopbarView } from './ui/components/topbar';
 import { renderGate } from './ui/components/gate';
-import { cardTimeLabels, orderedSnapshots, renderProviderCard, renderProviderList } from './ui/components/provider-card';
+import {
+  activeAccountIndex,
+  cardAccountName,
+  cardTimeLabels,
+  renderProviderGroup,
+  renderProviderList,
+} from './ui/components/provider-card';
 import { renderSummary } from './ui/components/summary';
 import { renderSettings } from './ui/components/settings';
+import { renderDashboardLayout } from './ui/components/dashboard-layout';
 import { renderSecretDialog } from './ui/components/secrets-dialog';
 import {
   accountEntryId,
@@ -64,6 +80,8 @@ if (!mount) throw new Error('Missing #app root');
 const root: HTMLElement = mount;
 
 const storage = browserStorage();
+let dashboardLayout = readDashboardLayout(storage);
+const activeAccounts = new Map<string, string>();
 
 const prefersDark = (): boolean =>
   typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: dark)').matches : true;
@@ -109,13 +127,19 @@ function renderDashboard(background = false): Html {
       </main>
     `;
   }
+  const visible = visibleSnapshots(data.snapshots, dashboardLayout);
   return html`
     <main${raw(mainId)} class="stack">
       ${state.dashboardError
         ? html`<p class="form-error" role="alert">${state.dashboardError}</p>`
         : null}
-      ${dashboardSummary(data)}
-      ${renderProviderList(data.snapshots, openDetails(), showingSavedReadings())}
+      ${visible.length ? html`
+        ${dashboardSummary(data)}
+        ${renderProviderList(visible, openDetails(), showingSavedReadings(), dashboardLayout, activeAccounts)}
+      ` : html`<section aria-labelledby="all-hidden-title">
+        <h1 id="all-hidden-title">All accounts are hidden</h1>
+        <a href="#dashboard-layout" data-layout-link>Manage dashboard layout</a>
+      </section>`}
     </main>
   `;
 }
@@ -125,7 +149,12 @@ function showingSavedReadings(): boolean {
 }
 
 function dashboardSummary(data: DashboardResponse): Html {
-  return renderSummary(data.summary, { snapshots: data.snapshots, offline: state.offline, cached: !state.dashboardConfirmed });
+  const snapshots = visibleSnapshots(data.snapshots, dashboardLayout);
+  return renderSummary(visibleSummary(data.summary, data.snapshots, dashboardLayout), {
+    snapshots,
+    offline: state.offline,
+    cached: !state.dashboardConfirmed,
+  });
 }
 
 /** Which provider cards are expanded. Kept out of the union: it is view chrome, not a screen. */
@@ -154,7 +183,7 @@ function focusTemplateFilter(): void {
 function renderBody(screen: AppScreen): Html {
   switch (screen.kind) {
     case 'settings':
-      return renderSettings(settingsForRender(state));
+      return renderSettings(settingsForRender(state), renderDashboardLayout(state.dashboard?.snapshots ?? [], dashboardLayout));
     case 'connect-mac':
       return renderSheetFrame(
         { title: screen.template.title, badge: providerMark(screen.template.key, 20), brand: screen.template.key },
@@ -236,6 +265,7 @@ function render(): void {
   if (state.newSecret) openModal();
   if (sheet) focusSheet();
   if (sheet && screen.kind === 'templates') focusTemplateFilter();
+  if (screen.kind === 'settings' && layoutFocusPending) focusLayoutSection();
   if (field?.id && (sheet || field.dataset.picker === 'first-account')) {
     const replacement = document.getElementById(field.id);
     if (replacement instanceof HTMLInputElement && !replacement.closest('[inert]') && replacement.form?.dataset.form === field.form?.dataset.form) {
@@ -256,6 +286,17 @@ function isSheetScreen(screen: AppScreen): boolean {
     screen.kind === 'oauth' ||
     screen.kind === 'grok-token'
   );
+}
+
+/** The "Manage dashboard layout" dashboard link lands on this section. */
+let layoutFocusPending = false;
+
+function focusLayoutSection(): void {
+  layoutFocusPending = false;
+  const section = root.querySelector<HTMLElement>('#dashboard-layout');
+  if (!section) return;
+  section.scrollIntoView({ block: 'start' });
+  root.querySelector<HTMLElement>('#dashboard-layout-title')?.focus({ preventScroll: true });
 }
 
 /** Move focus into the sheet so the first control is one swipe away. */
@@ -322,6 +363,7 @@ function dispatch(event: AppEvent): void {
     flowVersion++;
     dashboardPending = false;
     expandedProviders.clear();
+    activeAccounts.clear();
     pickerQueries['first-account'] = '';
     pickerQueries['add-account'] = '';
     clearDashboardCache(storage);
@@ -361,28 +403,40 @@ function patchDashboard(previous: DashboardResponse | null, wasShowingSaved: boo
     main.querySelector(':scope > [role="alert"]')?.remove();
     return true;
   }
-  if (!main || !list || !data?.snapshots.length || !previous) return false;
+  /* A poll can re-render the card a gesture started on; never page a stale group. */
+  swipeStart = null;
+  if (!main || !data?.snapshots.length || !previous) return false;
+  if (!list && (!main.querySelector('#all-hidden-title') || visibleSnapshots(data.snapshots, dashboardLayout).length)) return false;
 
   const alert = main.querySelector(':scope > [role="alert"]');
   if (!state.dashboardError) alert?.remove();
   else if (alert) alert.textContent = state.dashboardError;
   else main.insertAdjacentHTML('afterbegin', html`<p role="alert" class="form-error">${state.dashboardError}</p>`.value);
 
+  if (!list) return true;
+  if (visibleSnapshots(data.snapshots, dashboardLayout).length === 0) return false;
   const summary = main.querySelector('.summary');
   const nextSummary = dashboardSummary(data).value.trim();
   if (summary && summary.outerHTML !== nextSummary) summary.outerHTML = nextSummary;
 
   const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  const focusedId = focused?.dataset.provider;
-  const focusedAction = focused?.dataset.action;
-  const rows = new Map(Array.from(list.children, item => [item.getAttribute('data-account'), item]));
+  const focusActionSelector = focusSelector(focused);
+  const carouselForm = focused?.closest<HTMLFormElement>('[data-form="account-carousel"]');
+  const carouselValue = focused instanceof HTMLButtonElement ? focused.value : '';
+  const rows = new Map(Array.from(list.children, item => [item.getAttribute('data-group-id'), item]));
   const saved = showingSavedReadings();
-  const previousRows = new Map(previous.snapshots.map(row => [row.provider_id, row]));
-  orderedSnapshots(data.snapshots).forEach((row, index) => {
-    const old = rows.get(row.provider_id);
-    rows.delete(row.provider_id);
+  const oldGroups = new Map(providerGroups(previous.snapshots, dashboardLayout).map(group => [group.id, group]));
+  providerGroups(data.snapshots, dashboardLayout).forEach((group, index) => {
+    const old = rows.get(group.id);
+    rows.delete(group.id);
+    const row = group.accounts[activeAccountIndex(group, activeAccounts)];
+    const oldGroup = oldGroups.get(group.id);
+    const oldRow = oldGroup?.accounts.find(item => item.provider_id === row.provider_id);
     const reused = old && list.children[index] === old && wasShowingSaved === saved &&
-      JSON.stringify(previousRows.get(row.provider_id)) === JSON.stringify(row);
+      old.getAttribute('data-active-account') === row.provider_id &&
+      oldGroup?.accounts.length === group.accounts.length &&
+      oldGroup?.accounts.findIndex(item => item.provider_id === row.provider_id) === activeAccountIndex(group, activeAccounts) &&
+      JSON.stringify(oldRow) === JSON.stringify(row);
     if (reused) {
       const labels = cardTimeLabels(row, saved);
       const reset = old.querySelector('[data-card-reset]');
@@ -391,17 +445,17 @@ function patchDashboard(previous: DashboardResponse | null, wasShowingSaved: boo
       if (observation && observation.textContent !== labels.observation) observation.textContent = labels.observation;
       return;
     }
-    const item = document.createElement('div');
-    item.setAttribute('role', 'listitem');
-    item.dataset.account = row.provider_id;
-    item.innerHTML = renderProviderCard(row, index, expandedProviders.has(row.provider_id), saved).value;
+    const next = document.createElement('template');
+    next.innerHTML = renderProviderGroup(group, index, openDetails(), saved, dashboardLayout, activeAccounts).value;
     old?.remove();
-    list.insertBefore(item, list.children[index] ?? null);
+    list.insertBefore(next.content, list.children[index] ?? null);
   });
   rows.forEach(item => item.remove());
-  if (focused && !focused.isConnected && focusedId && focusedAction) {
-    const selector = `[data-provider="${CSS.escape(focusedId)}"][data-action="${CSS.escape(focusedAction)}"]`;
-    (main.querySelector<HTMLElement>(selector) ?? root.querySelector<HTMLElement>('[data-action="add-entry"]'))?.focus({ preventScroll: true });
+  if (focused && !focused.isConnected && (focusActionSelector || carouselForm)) {
+    const selector = carouselForm
+      ? `form[data-form="account-carousel"][data-group-id="${CSS.escape(carouselForm.dataset.groupId ?? '')}"] button[value="${CSS.escape(carouselValue)}"]`
+      : focusActionSelector;
+    focusAction(selector, '[data-action="add-entry"]');
   }
   return true;
 }
@@ -1087,6 +1141,114 @@ function toggleDetails(providerId: string): void {
   card?.focus({ preventScroll: true });
 }
 
+function stepAccount(groupId: string, direction: -1 | 1, restoreButton = false): void {
+  if (state.screen.kind !== 'dashboard') return;
+  const groups = providerGroups(state.dashboard?.snapshots ?? [], dashboardLayout);
+  const index = groups.findIndex(group => group.id === groupId);
+  const group = groups[index];
+  if (!group || group.accounts.length < 2) return;
+  const position = (activeAccountIndex(group, activeAccounts) + direction + group.accounts.length) % group.accounts.length;
+  const account = group.accounts[position];
+  activeAccounts.set(groupId, account.provider_id);
+  const selector = `.dashboard-provider[data-group-id="${CSS.escape(groupId)}"]`;
+  const current = root.querySelector<HTMLElement>(selector);
+  if (!current) return;
+  const restoreCard = current.contains(document.activeElement);
+  current.outerHTML = renderProviderGroup(group, index, openDetails(), showingSavedReadings(), dashboardLayout, activeAccounts).value;
+  if (restoreButton) focusAction(`${selector} button[value="${direction}"]`, `${selector} .provider-hit`);
+  else if (restoreCard) focusAction(null, `${selector} .provider-hit`);
+  announce(`${cardAccountName(account)}, account ${position + 1} of ${group.accounts.length}`);
+}
+
+function saveLayout(form: HTMLFormElement, submitter: HTMLElement | null): void {
+  if (state.screen.kind !== 'settings') return;
+  const groups = providerGroups(state.dashboard?.snapshots ?? [], dashboardLayout, true);
+  const { groupId, accountId } = form.dataset;
+  const group = groups.find(item => groupId ? item.id === groupId : item.accounts.some(row => row.provider_id === accountId));
+  if (!group) return;
+  const operation = form.dataset.form === 'layout-tags'
+    ? 'tags'
+    : submitter instanceof HTMLButtonElement ? submitter.value : '';
+  let next = dashboardLayout;
+  const ids = group.accounts.map(row => row.provider_id);
+  if (operation === 'visibility') {
+    const targets = accountId ? [accountId] : ids;
+    const show = targets.every(id => dashboardLayout.hidden.includes(id));
+    const hidden = new Set(dashboardLayout.hidden);
+    for (const id of targets) {
+      if (show) hidden.delete(id);
+      else hidden.add(id);
+    }
+    next = { ...dashboardLayout, hidden: [...hidden] };
+  } else if (operation === 'tags' && accountId) {
+    next = { ...dashboardLayout, tags: { ...dashboardLayout.tags, [accountId]: parseTags(String(new FormData(form).get('tags') ?? '')) } };
+  } else if (operation === 'up' || operation === 'down') {
+    const direction = operation === 'up' ? -1 : 1;
+    if (accountId) {
+      const order = moveItem(ids, accountId, direction);
+      if (order === ids) return;
+      next = { ...dashboardLayout, accounts: [...dashboardLayout.accounts.filter(id => !ids.includes(id)), ...order] };
+    } else if (groupId) {
+      const groupIds = groups.map(item => item.id);
+      const order = moveItem(groupIds, groupId, direction);
+      if (order === groupIds) return;
+      next = { ...dashboardLayout, providers: order };
+    }
+  }
+  if (next === dashboardLayout) return;
+  dashboardLayout = next;
+  const saved = writeDashboardLayout(storage, next);
+  const attribute = accountId ? 'account-id' : 'group-id';
+  const selector = `form[data-form="${CSS.escape(form.dataset.form ?? 'layout')}"][data-${attribute}="${CSS.escape(accountId ?? groupId ?? '')}"]`;
+  const section = root.querySelector('#dashboard-layout');
+  if (section) section.outerHTML = renderDashboardLayout(state.dashboard?.snapshots ?? [], dashboardLayout).value;
+  /* Saving tags keeps the caret in the field; every other control lands back on its button. */
+  if (operation === 'tags') {
+    root.querySelector<HTMLInputElement>(`${selector} input[name="tags"]`)?.focus({ preventScroll: true });
+  } else {
+    focusAction(`${selector} button[value="${CSS.escape(operation)}"]:not(:disabled)`, `${selector} button:not(:disabled)`);
+  }
+  announce(saved ? 'Dashboard layout saved.' : 'Layout updated for this session. Browser storage is unavailable.');
+}
+
+/* Account paging gestures. A card that holds several accounts keeps vertical
+   scrolling native (touch-action: pan-y), so only a clearly horizontal flick
+   pages to the next account. The page buttons remain the keyboard path. */
+let swipeStart: { group: string; x: number; y: number } | null = null;
+/* Swiping a card must not also trigger the click its touch generates on that
+   card face. The suppression is bound to one provider and one browser-timed
+   click, so a deliberate next tap on another card or control still works. */
+let suppressClick: { group: string; x: number; y: number; until: number } | null = null;
+root.addEventListener('touchstart', event => {
+  swipeStart = null;
+  /* A new touch is a deliberate gesture: drop any leftover swipe guard. */
+  suppressClick = null;
+  if (event.touches.length !== 1 || !(event.target instanceof Element)) return;
+  if (event.target.closest('form, a, input, label, .card-actions')) return;
+  /* The card face is itself a button; only its own toggle counts as swipe surface. */
+  const button = event.target.closest('button');
+  if (button && !button.classList.contains('provider-hit')) return;
+  const card = event.target.closest<HTMLElement>('.dashboard-provider[data-grouped]');
+  if (!card?.dataset.groupId) return;
+  const { clientX: x, clientY: y } = event.touches[0];
+  swipeStart = { group: card.dataset.groupId, x, y };
+}, { passive: true });
+
+root.addEventListener('touchend', event => {
+  const start = swipeStart;
+  swipeStart = null;
+  if (!start || event.touches.length || event.changedTouches.length !== 1) return;
+  const touch = event.changedTouches[0];
+  const dx = touch.clientX - start.x;
+  const dy = touch.clientY - start.y;
+  if (Math.abs(dx) < 48 || Math.abs(dx) <= Math.abs(dy) * 1.5) return;
+  /* A completed page flick must not also toggle the card it started on. */
+  suppressClick = { group: start.group, x: touch.clientX, y: touch.clientY, until: Date.now() + 600 };
+  if (event.cancelable) event.preventDefault();
+  stepAccount(start.group, dx < 0 ? 1 : -1);
+}, { passive: false });
+root.addEventListener('touchcancel', () => { swipeStart = null; });
+
 /** Every click action, bound to this shell's state and API calls. */
 const clickHandlers: ClickHandlers = {
   toggleTheme,
@@ -1128,6 +1290,26 @@ const clickHandlers: ClickHandlers = {
 };
 
 document.addEventListener('click', (event) => {
+  if (suppressClick) {
+    const guard = suppressClick;
+    suppressClick = null;
+    /* Only the swipe's own generated click is dropped: same card, pointer
+       generated (detail > 0), near the release point, and in time. Anything
+       else — another card, a menu, a keyboard click — goes through. */
+    const card = event.target instanceof Element ? event.target.closest<HTMLElement>('.dashboard-provider[data-group-id]') : null;
+    if (Date.now() < guard.until && event.detail > 0 && card?.dataset.groupId === guard.group &&
+        Math.hypot(event.clientX - guard.x, event.clientY - guard.y) <= 40) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+  }
+  if (event.target instanceof Element && event.target.closest('[data-layout-link]')) {
+    event.preventDefault();
+    layoutFocusPending = true;
+    openSettings();
+    return;
+  }
   handleClick(event.target as HTMLElement | null, clickHandlers);
 });
 
@@ -1149,6 +1331,18 @@ document.addEventListener('submit', (event) => {
   const formElement = event.target;
   if (!(formElement instanceof HTMLFormElement)) return;
   const kind = formElement.dataset.form;
+  if (kind === 'layout' || kind === 'layout-tags' || kind === 'account-carousel') {
+    event.preventDefault();
+    const submitter = (event as SubmitEvent).submitter;
+    if (kind === 'account-carousel') {
+      if (submitter instanceof HTMLButtonElement && formElement.dataset.groupId) {
+        stepAccount(formElement.dataset.groupId, submitter.value === '-1' ? -1 : 1, true);
+      }
+    } else {
+      saveLayout(formElement, submitter);
+    }
+    return;
+  }
   if (kind === 'template') {
     event.preventDefault();
     void submitTemplate(formElement);

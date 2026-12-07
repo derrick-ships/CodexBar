@@ -134,7 +134,7 @@ function renderToken(token: DeviceToken): Html {
   `;
 }
 
-export function renderSettings(state: SettingsState): Html {
+export function renderSettings(state: SettingsState, layout?: Html): Html {
   return html`
     <main class="settings" id="main">
       <section class="section">
@@ -170,6 +170,8 @@ export function renderSettings(state: SettingsState): Html {
         ${state.tokens.length || state.tokenError ? html`<button type="button" class="section-action" data-action="reload"
           ${attr((state.loadingTokens || state.creatingToken) && 'disabled')}>${icons.refresh()}Check Mac connection</button>` : null}
       </section>
+
+      ${layout}
 
       <section class="section">
         <button type="button" class="btn btn-danger btn-block" data-action="logout">

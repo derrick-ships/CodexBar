@@ -37,6 +37,7 @@ import {
 import { renderGate } from '../app/src/ui/components/gate';
 import { renderSummary } from '../app/src/ui/components/summary';
 import { defaultSettingsState, renderSettings } from '../app/src/ui/components/settings';
+import { renderDashboardLayout } from '../app/src/ui/components/dashboard-layout';
 import {
   API_TEMPLATES,
   PLAN_TEMPLATES,
@@ -2182,6 +2183,13 @@ describe('data-action audit', () => {
     ['gate error', str(renderGate('Session expired'))],
     ['templates', str(renderTemplatesScreen())],
     ['dashboard', str(renderProviderList([snapshot({ provider_id: 'refuseless', details_json: '{"spent":1}' })], new Set(['refuseless'])))],
+    [
+      'dashboard layout',
+      str(renderDashboardLayout([
+        snapshot({ provider_id: 'apify' }),
+        snapshot({ provider_id: 'apify:work', display_name: 'Apify · Work' }),
+      ], { providers: [], accounts: [], hidden: [], tags: {} })),
+    ],
     ['topbar', str(renderTopbar({ theme: 'dark', view: 'dashboard', refreshing: false }))],
     [
       'settings',
@@ -2238,7 +2246,7 @@ describe('data-action audit', () => {
     const main = readFileSync('app/src/main.ts', 'utf8');
     const kinds = new Set<string>();
     for (const [, markup] of screens()) for (const kind of formsIn(markup)) kinds.add(kind);
-    expect([...kinds].sort()).toEqual(['grok', 'oauth', 'template']);
+    expect([...kinds].sort()).toEqual(['grok', 'layout', 'layout-tags', 'oauth', 'template']);
     for (const kind of kinds) {
       expect(main, kind).toContain(`kind === '${kind}'`);
     }
