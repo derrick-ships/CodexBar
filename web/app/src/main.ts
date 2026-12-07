@@ -25,10 +25,29 @@ import {
   parseTags,
   providerGroups,
   readDashboardLayout,
-  visibleSnapshots,
   visibleSummary,
   writeDashboardLayout,
+  type CategoryId,
+  type DashboardLayout,
 } from './lib/dashboard-layout';
+import {
+  clearAllHidden,
+  deleteCustomView,
+  resolveDashboardView,
+  saveCustomView,
+  selectView,
+  setAccountMeta,
+  setAccountNote,
+  setLayoutTagFilter,
+  toggleAutoHideExhausted,
+  toggleCategoryFilter,
+  toggleHideAccount,
+  toggleHideBrand,
+  toggleHideCategory,
+  toggleHideModel,
+  visiblePoolsForSnapshot,
+  type ResolvedDashboardView,
+} from './lib/dashboard-views';
 import {
   initialAppState,
   reduceState,
@@ -52,12 +71,11 @@ import {
   cardTimeLabels,
   renderProviderGroup,
   renderProviderList,
-  dashboardFilterParts,
-  groupsForTag,
   renderTagFilter,
   tagKey,
   usedTags,
 } from './ui/components/provider-card';
+import { renderEmptyViewState, renderViewBar } from './ui/components/dashboard-views';
 import { renderSummary } from './ui/components/summary';
 import { renderSettings } from './ui/components/settings';
 import { renderDashboardLayout } from './ui/components/dashboard-layout';
@@ -142,8 +160,13 @@ const offlineAtBoot = typeof navigator !== 'undefined' ? !navigator.onLine : fal
 
 let state: AppState = initialAppState(initialTheme(), offlineAtBoot);
 state = reduceState(state, { type: 'BOOT', cached, theme: state.theme });
+if (dashboardLayout.filterTag) {
+  state = reduceState(state, { type: 'SET_FILTER_TAG', tag: dashboardLayout.filterTag });
+}
 
 let pollTimer: number | undefined;
+let organizeOpen = false;
+let lastDashboardNow = Date.now();
 let sheetOpener: string | null = null;
 let secretOpener: string | null = null;
 let sessionVersion = 0;
@@ -169,21 +192,22 @@ function renderDashboard(background = false): Html {
       </main>
     `;
   }
-  const visible = visibleSnapshots(data.snapshots, dashboardLayout);
+  const now = Date.now();
+  if (!background) lastDashboardNow = now;
   const filter = activeTag();
+  const view = resolveDashboardView(data.snapshots, dashboardLayout, now, filter);
+  const tagChips = renderTagFilter(dashboardLayout, filter);
   return html`
     <main${raw(mainId)} class="stack">
       ${state.dashboardError
         ? html`<p class="form-error" role="alert">${state.dashboardError}</p>`
         : null}
-      ${visible.length ? html`
-        ${dashboardSummary(data)}
-        ${visible.length > 1 ? renderTagFilter(dashboardLayout, filter) : null}
-        ${renderProviderList(visible, openDetails(), showingSavedReadings(), dashboardLayout, activeAccounts, filter, shownEmails())}
-      ` : html`<section aria-labelledby="all-hidden-title">
-        <h1 id="all-hidden-title">All accounts are hidden</h1>
-        <a href="#dashboard-layout" data-layout-link>Manage dashboard layout</a>
-      </section>`}
+      ${dashboardSummary(data, view)}
+      ${renderViewBar(view, dashboardLayout, organizeOpen)}
+      ${view.visible.length > 0 || !view.filterTag ? tagChips : null}
+      ${view.visible.length
+        ? renderProviderList(data.snapshots, openDetails(), showingSavedReadings(), dashboardLayout, activeAccounts, filter, shownEmails(), now, organizeOpen)
+        : renderEmptyViewState(view, dashboardLayout, organizeOpen)}
     </main>
   `;
 }
@@ -201,12 +225,15 @@ function showingSavedReadings(): boolean {
   return state.offline || !state.dashboardConfirmed;
 }
 
-function dashboardSummary(data: DashboardResponse): Html {
-  const snapshots = visibleSnapshots(data.snapshots, dashboardLayout);
-  return renderSummary(visibleSummary(data.summary, data.snapshots, dashboardLayout), {
-    snapshots,
+function dashboardSummary(data: DashboardResponse, view: ResolvedDashboardView): Html {
+  return renderSummary(visibleSummary(data.summary, data.snapshots, dashboardLayout, view.visible), {
+    snapshots: view.visible,
     offline: state.offline,
     cached: !state.dashboardConfirmed,
+    viewName: view.activeViewName,
+    exhaustedHiddenCount: view.exhaustedHidden.length,
+    manualHiddenCount: view.manualHiddenCount,
+    exhaustedPoolsHiddenCount: view.exhaustedPoolsHiddenCount,
   });
 }
 
@@ -414,6 +441,7 @@ function dispatch(event: AppEvent): void {
     settingsFlight = null;
     dashboardQueue.invalidate();
     flowVersion++;
+    organizeOpen = false;
     expandedProviders.clear();
     activeAccounts.clear();
     pickerQueries['first-account'] = '';
@@ -461,38 +489,58 @@ function patchDashboard(previous: DashboardResponse | null, wasShowingSaved: boo
   /* A poll can re-render the card a gesture started on; never page a stale group. */
   swipeStart = null;
   if (!main || !data?.snapshots.length || !previous) return false;
-  if (!list && (!main.querySelector('#all-hidden-title') || visibleSnapshots(data.snapshots, dashboardLayout).length)) return false;
+
+  const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  if (focused?.closest('.organize-panel, [data-form="card-meta"]')) return true;
+
+  const now = Date.now();
+  const filter = activeTag();
+  const prevView = resolveDashboardView(previous.snapshots, dashboardLayout, lastDashboardNow, filter);
+  const nextView = resolveDashboardView(data.snapshots, dashboardLayout, now, filter);
+
+  if (!list && nextView.visible.length > 0) return false;
 
   const alert = main.querySelector(':scope > [role="alert"]');
   if (!state.dashboardError) alert?.remove();
   else if (alert) alert.textContent = state.dashboardError;
   else main.insertAdjacentHTML('afterbegin', html`<p role="alert" class="form-error">${state.dashboardError}</p>`.value);
 
-  if (!list) return true;
-  if (visibleSnapshots(data.snapshots, dashboardLayout).length === 0) return false;
+  if (!list) return nextView.visible.length === 0 && prevView.visible.length === 0;
+  if (nextView.visible.length === 0) return false;
+
   const summary = main.querySelector('.summary');
-  const nextSummary = dashboardSummary(data).value.trim();
+  const nextSummary = dashboardSummary(data, nextView).value.trim();
   if (summary && summary.outerHTML !== nextSummary) summary.outerHTML = nextSummary;
 
-  const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  if (!organizeOpen) {
+    const viewBar = main.querySelector('.view-bar');
+    const nextViewBar = renderViewBar(nextView, dashboardLayout, false).value.trim();
+    if (viewBar && viewBar.outerHTML !== nextViewBar && !viewBar.contains(focused)) {
+      viewBar.outerHTML = nextViewBar;
+    }
+  }
+
   const focusActionSelector = focusSelector(focused);
   const carouselForm = focused?.closest<HTMLFormElement>('[data-form="account-carousel"]');
   const carouselValue = focused instanceof HTMLButtonElement ? focused.value : '';
   const rows = new Map(Array.from(list.children, item => [item.getAttribute('data-group-id'), item]));
   const saved = showingSavedReadings();
-  const oldGroups = new Map(providerGroups(previous.snapshots, dashboardLayout).map(group => [group.id, group]));
-  providerGroups(data.snapshots, dashboardLayout).forEach((group, index) => {
+  const oldGroups = new Map(prevView.groups.map(group => [group.id, group]));
+  nextView.groups.forEach((group, index) => {
     const old = rows.get(group.id);
     rows.delete(group.id);
     const position = activeAccountIndex(group, activeAccounts, dashboardLayout.accounts);
     const row = group.accounts[position];
     const oldGroup = oldGroups.get(group.id);
     const oldRow = oldGroup?.accounts.find(item => item.provider_id === row.provider_id);
+    const prevPools = oldRow ? visiblePoolsForSnapshot(oldRow, dashboardLayout, lastDashboardNow).visible : null;
+    const nextPools = visiblePoolsForSnapshot(row, dashboardLayout, now).visible;
     const reused = old && list.children[index] === old && wasShowingSaved === saved &&
       old.getAttribute('data-active-account') === row.provider_id &&
       oldGroup?.accounts.length === group.accounts.length &&
       oldGroup?.accounts.findIndex(item => item.provider_id === row.provider_id) === position &&
-      JSON.stringify(oldRow) === JSON.stringify(row);
+      JSON.stringify(oldRow) === JSON.stringify(row) &&
+      JSON.stringify(prevPools) === JSON.stringify(nextPools);
     if (reused) {
       const labels = cardTimeLabels(row, saved);
       const reset = old.querySelector('[data-card-reset]');
@@ -502,11 +550,12 @@ function patchDashboard(previous: DashboardResponse | null, wasShowingSaved: boo
       return;
     }
     const next = document.createElement('template');
-    next.innerHTML = renderProviderGroup(group, index, openDetails(), saved, dashboardLayout, activeAccounts, shownEmails()).value;
+    next.innerHTML = renderProviderGroup(group, index, openDetails(), saved, dashboardLayout, activeAccounts, shownEmails(), now).value;
     old?.remove();
     list.insertBefore(next.content, list.children[index] ?? null);
   });
   rows.forEach(item => item.remove());
+  lastDashboardNow = now;
   if (focused && !focused.isConnected && (focusActionSelector || carouselForm)) {
     const selector = carouselForm
       ? `form[data-form="account-carousel"][data-group-id="${CSS.escape(carouselForm.dataset.groupId ?? '')}"] button[value="${CSS.escape(carouselValue)}"]`
@@ -1219,64 +1268,149 @@ function toggleDetails(providerId: string): void {
   card?.focus({ preventScroll: true });
 }
 
-/**
- * Reveal the exact account named on the summary. It does not reorder, tag or
- * promote anything: it selects that account's slide in its own group, brings
- * the group into view, and lands focus on the card so the next keystroke
- * continues from there. A sibling that was behind the carousel becomes the
- * visible card; a card already on screen is only scrolled to and focused.
- */
-function revealAccount(providerId: string): void {
-  if (state.screen.kind !== 'dashboard') return;
-  /* Whether a filter may hide the target is decided against the unfiltered
-     slides: a group can survive the filter while its matching sibling is the
-     target, so checking the filtered list alone is not enough. */
-  const allGroups = visibleGroups(null);
-  const owner = allGroups.find(item => item.accounts.some(row => row.provider_id === providerId));
-  if (!owner) return;
-  let filter = activeTag();
-  const underFilter = visibleGroups(filter).find(item => item.accounts.some(row => row.provider_id === providerId));
-  if (filter && !underFilter) {
-    /* The active tag would hide the exact account the summary named; the tag
-       yields so the reveal lands. Clearing keeps the layout order and siblings. */
-    dispatch({ type: 'SET_FILTER_TAG', tag: null });
-    filter = null;
+function commitLayout(next: DashboardLayout, message: string, focusSelectorAfter?: string): void {
+  dashboardLayout = next;
+  const saved = writeDashboardLayout(storage, next);
+  const nextTag = next.filterTag ?? null;
+  if (state.filterTag !== nextTag) {
+    state = reduceState(state, { type: 'SET_FILTER_TAG', tag: nextTag });
   }
-  const groups = visibleGroups(filter);
-  const group = groups.find(item => item.accounts.some(row => row.provider_id === providerId)) ?? owner;
-  const target = group.accounts.find(row => row.provider_id === providerId)!;
-  activeAccounts.set(group.id, providerId);
-  const index = groups.indexOf(group);
-  const selector = `.dashboard-provider[data-group-id="${CSS.escape(group.id)}"]`;
-  const name = cardAccountName(target);
-  const current = root.querySelector<HTMLElement>(selector);
-  if (current) {
-    /* Re-render just this group with the target selected. The dispatch above
-       repainted nothing else, so the grid is otherwise intact. */
-    current.outerHTML = renderProviderGroup(group, index, openDetails(), showingSavedReadings(), dashboardLayout, activeAccounts, shownEmails()).value;
-    root.querySelector<HTMLElement>(selector)?.scrollIntoView({ block: 'center' });
-    root.querySelector<HTMLElement>(`${selector} .provider-hit`)?.focus({ preventScroll: true });
-    announce(`${name} shown.`);
-    return;
-  }
-  /* The group was not on screen at all: repaint the dashboard (filter now
-     cleared) and land focus on the exact card. */
   render();
-  const revealed = root.querySelector<HTMLElement>(selector);
-  revealed?.scrollIntoView({ block: 'center' });
-  revealed?.querySelector<HTMLElement>('.provider-hit')?.focus({ preventScroll: true });
-  announce(`${name} shown.`);
+  if (focusSelectorAfter) {
+    root.querySelector<HTMLElement>(focusSelectorAfter)?.focus({ preventScroll: true });
+  }
+  announce(saved ? message : `${message} Browser storage is unavailable.`);
 }
 
-/** The provider groups the dashboard currently shows, honoring the tag filter. */
-function visibleGroups(filter: string | null): ReturnType<typeof providerGroups> {
-  const snapshots = visibleSnapshots(state.dashboard?.snapshots ?? [], dashboardLayout);
-  return groupsForTag(providerGroups(snapshots, dashboardLayout), filter, dashboardLayout);
+function onSelectView(viewId: string): void {
+  if (state.screen.kind !== 'dashboard') return;
+  const next = selectView(dashboardLayout, viewId);
+  const label = resolveDashboardView(state.dashboard?.snapshots ?? [], next, Date.now(), next.filterTag ?? null).activeViewName;
+  commitLayout(next, `Showing ${label}.`, `[data-action="select-view"][data-view-id="${CSS.escape(next.activeViewId ?? viewId)}"]`);
+}
+
+function onDeleteView(viewId: string): void {
+  if (state.screen.kind !== 'dashboard') return;
+  commitLayout(deleteCustomView(dashboardLayout, viewId), 'Saved view deleted.', '[data-action="toggle-organize"]');
+}
+
+function onToggleAutoHide(): void {
+  if (state.screen.kind !== 'dashboard') return;
+  const next = toggleAutoHideExhausted(dashboardLayout);
+  const hiding = next.autoHideExhausted !== false;
+  commitLayout(
+    next,
+    hiding ? 'Hiding exhausted usage until reset.' : 'Showing exhausted accounts.',
+    '[data-action="toggle-auto-hide"]',
+  );
+}
+
+function onToggleOrganize(): void {
+  if (state.screen.kind !== 'dashboard') return;
+  organizeOpen = !organizeOpen;
+  render();
+  root.querySelector<HTMLElement>('[data-action="toggle-organize"]')?.focus({ preventScroll: true });
+  announce(organizeOpen ? 'Organize controls opened.' : 'Organize controls closed.');
+}
+
+function onToggleCategoryFilter(category: CategoryId): void {
+  if (state.screen.kind !== 'dashboard') return;
+  commitLayout(
+    toggleCategoryFilter(dashboardLayout, category),
+    'Category filter updated.',
+    `[data-action="toggle-category-filter"][data-category="${CSS.escape(category)}"]`,
+  );
+}
+
+function onToggleHideCategory(category: CategoryId): void {
+  const next = toggleHideCategory(dashboardLayout, category);
+  commitLayout(
+    next,
+    'Category visibility updated.',
+    state.screen.kind === 'dashboard'
+      ? `[data-action="toggle-hide-category"][data-category="${CSS.escape(category)}"]`
+      : '#dashboard-layout-title',
+  );
+}
+
+function onToggleHideBrand(brand: string): void {
+  const next = toggleHideBrand(dashboardLayout, brand);
+  commitLayout(
+    next,
+    'Brand visibility updated.',
+    state.screen.kind === 'dashboard'
+      ? `[data-action="toggle-hide-brand"][data-brand="${CSS.escape(brand)}"]`
+      : '#dashboard-layout-title',
+  );
+}
+
+function onToggleHideModel(model: string): void {
+  const next = toggleHideModel(dashboardLayout, model);
+  commitLayout(
+    next,
+    'Model visibility updated.',
+    state.screen.kind === 'dashboard'
+      ? `[data-action="toggle-hide-model"][data-model="${CSS.escape(model)}"]`
+      : '#dashboard-layout-title',
+  );
+}
+
+function onToggleHideAccount(providerId: string): void {
+  const next = toggleHideAccount(dashboardLayout, providerId);
+  commitLayout(
+    next,
+    'Account visibility updated.',
+    state.screen.kind === 'dashboard'
+      ? `[data-action="toggle-hide-account"][data-provider="${CSS.escape(providerId)}"]`
+      : '#dashboard-layout-title',
+  );
+}
+
+function onClearHidden(): void {
+  commitLayout(
+    clearAllHidden(dashboardLayout),
+    'All hidden items restored.',
+    state.screen.kind === 'dashboard' ? '[data-action="toggle-organize"]' : '#dashboard-layout-title',
+  );
+}
+
+function onSaveCustomView(form: HTMLFormElement): void {
+  if (state.screen.kind !== 'dashboard') return;
+  const viewName = String(new FormData(form).get('viewName') ?? '');
+  const next = saveCustomView(dashboardLayout, viewName);
+  if (next === dashboardLayout) {
+    announce('Enter a name for the view.');
+    form.querySelector<HTMLInputElement>('input[name="viewName"]')?.focus({ preventScroll: true });
+    return;
+  }
+  commitLayout(
+    next,
+    `Saved view ${next.views?.find(v => v.id === next.activeViewId)?.name ?? ''}.`,
+    `[data-action="select-view"][data-view-id="${CSS.escape(next.activeViewId ?? '')}"]`,
+  );
+}
+
+function onSaveCardMeta(form: HTMLFormElement): void {
+  const accountId = form.dataset.accountId;
+  if (!accountId) return;
+  const data = new FormData(form);
+  const next = setAccountMeta(
+    dashboardLayout,
+    accountId,
+    String(data.get('tags') ?? ''),
+    String(data.get('note') ?? ''),
+  );
+  commitLayout(
+    next,
+    'Tags and note saved.',
+    `form[data-form="card-meta"][data-account-id="${CSS.escape(accountId)}"] input[name="note"]`,
+  );
 }
 
 function stepAccount(groupId: string, direction: -1 | 1, restoreButton = false): void {
   if (state.screen.kind !== 'dashboard') return;
-  const groups = providerGroups(state.dashboard?.snapshots ?? [], dashboardLayout);
+  const now = Date.now();
+  const groups = resolveDashboardView(state.dashboard?.snapshots ?? [], dashboardLayout, now, activeTag()).groups;
   const index = groups.findIndex(group => group.id === groupId);
   const group = groups[index];
   if (!group || group.accounts.length < 2) return;
@@ -1287,40 +1421,28 @@ function stepAccount(groupId: string, direction: -1 | 1, restoreButton = false):
   const current = root.querySelector<HTMLElement>(selector);
   if (!current) return;
   const restoreCard = current.contains(document.activeElement);
-  current.outerHTML = renderProviderGroup(group, index, openDetails(), showingSavedReadings(), dashboardLayout, activeAccounts, shownEmails()).value;
+  current.outerHTML = renderProviderGroup(group, index, openDetails(), showingSavedReadings(), dashboardLayout, activeAccounts, shownEmails(), now).value;
   if (restoreButton) focusAction(`${selector} button[value="${direction}"]`, `${selector} .provider-hit`);
   else if (restoreCard) focusAction(null, `${selector} .provider-hit`);
   announce(`${cardAccountName(account)}, account ${position + 1} of ${group.accounts.length}`);
 }
 
 /**
- * Narrow the grid to one saved tag. The chip row and the list are replaced
- * together so the pressed state, the "All" chip and the cards always agree;
- * focus returns to the chip for the selection just made, so a keyboard sweep
- * can continue from where it left off. Pressing the active tag clears it.
+ * Narrow the grid to one saved tag. Pressing the active tag clears it.
  */
 function filterTag(tag: string | null): void {
   if (state.screen.kind !== 'dashboard') return;
   /* Pressing the active chip clears it; case and spacing never split a chip. */
   const current = state.filterTag === null ? null : tagKey(state.filterTag);
-  const next = tag !== null && current === tagKey(tag) ? null : tag;
-  dispatch({ type: 'SET_FILTER_TAG', tag: next });
-  const parts = dashboardFilterParts(
-    visibleSnapshots(state.dashboard?.snapshots ?? [], dashboardLayout),
-    openDetails(), showingSavedReadings(), dashboardLayout, activeAccounts, activeTag(), shownEmails(),
-  );
-  for (const part of parts) {
-    const existing = root.querySelector<HTMLElement>(`main#main > ${part.selector}`);
-    if (!existing) continue;
-    const holder = document.createElement('template');
-    holder.innerHTML = part.value;
-    existing.replaceWith(...holder.content.children);
-  }
-  /* Land on the chip for the state just chosen; clearing lands on the first tag. */
+  const nextTag = tag !== null && current === tagKey(tag) ? null : tag;
+  dashboardLayout = setLayoutTagFilter(dashboardLayout, nextTag);
+  writeDashboardLayout(storage, dashboardLayout);
+  dispatch({ type: 'SET_FILTER_TAG', tag: nextTag });
+  render();
   const chips = root.querySelectorAll<HTMLButtonElement>('main#main > .tag-filter .tag-chip');
   const pressed = [...chips].find(chip => chip.getAttribute('aria-pressed') === 'true');
-  (next === null && chips.length ? chips[chips.length - 1] : pressed)?.focus({ preventScroll: true });
-  announce(next ? `Showing accounts tagged ${next}.` : 'Showing all accounts.');
+  (nextTag === null && chips.length ? chips[chips.length - 1] : pressed)?.focus({ preventScroll: true });
+  announce(nextTag ? `Showing accounts tagged ${nextTag}.` : 'Showing all accounts.');
 }
 
 function saveLayout(form: HTMLFormElement, submitter: HTMLElement | null): void {
@@ -1335,7 +1457,9 @@ function saveLayout(form: HTMLFormElement, submitter: HTMLElement | null): void 
   if (!group) return;
   const operation = form.dataset.form === 'layout-tags'
     ? 'tags'
-    : submitter instanceof HTMLButtonElement ? submitter.value : '';
+    : form.dataset.form === 'layout-note'
+      ? 'note'
+      : submitter instanceof HTMLButtonElement ? submitter.value : '';
   let next = dashboardLayout;
   const ids = group.accounts.map(row => row.provider_id);
   if (operation === 'visibility') {
@@ -1349,6 +1473,8 @@ function saveLayout(form: HTMLFormElement, submitter: HTMLElement | null): void 
     next = { ...dashboardLayout, hidden: [...hidden] };
   } else if (operation === 'tags' && accountId) {
     next = { ...dashboardLayout, tags: { ...dashboardLayout.tags, [accountId]: parseTags(String(new FormData(form).get('tags') ?? '')) } };
+  } else if (operation === 'note' && accountId) {
+    next = setAccountNote(dashboardLayout, accountId, String(new FormData(form).get('note') ?? ''));
   } else if (operation === 'up' || operation === 'down') {
     const direction = operation === 'up' ? -1 : 1;
     if (accountId) {
@@ -1362,16 +1488,18 @@ function saveLayout(form: HTMLFormElement, submitter: HTMLElement | null): void 
       next = { ...dashboardLayout, providers: order };
     }
   }
-  if (next === dashboardLayout) return;
+  if (next === dashboardLayout && operation !== 'note') return;
   dashboardLayout = next;
   const saved = writeDashboardLayout(storage, next);
   const attribute = accountId ? 'account-id' : 'group-id';
   const selector = `form[data-form="${CSS.escape(form.dataset.form ?? 'layout')}"][data-${attribute}="${CSS.escape(accountId ?? groupId ?? '')}"]`;
   const section = root.querySelector('#dashboard-layout');
   if (section) section.outerHTML = renderDashboardLayout(state.dashboard?.snapshots ?? [], dashboardLayout, shownEmails()).value;
-  /* Saving tags keeps the caret in the field; every other control lands back on its button. */
+  /* Saving tags/notes keeps the caret in the field; every other control lands back on its button. */
   if (operation === 'tags') {
     root.querySelector<HTMLInputElement>(`${selector} input[name="tags"]`)?.focus({ preventScroll: true });
+  } else if (operation === 'note') {
+    root.querySelector<HTMLInputElement>(`${selector} input[name="note"]`)?.focus({ preventScroll: true });
   } else {
     focusAction(`${selector} button[value="${CSS.escape(operation)}"]:not(:disabled)`, `${selector} button:not(:disabled)`);
   }
@@ -1419,7 +1547,7 @@ root.addEventListener('touchstart', event => {
   /* A new touch is a deliberate gesture: drop any leftover swipe guard. */
   suppressClick = null;
   if (event.touches.length !== 1 || !(event.target instanceof Element)) return;
-  if (event.target.closest('form, a, input, label, .card-actions')) return;
+  if (event.target.closest('form, a, input, label, .card-actions, .card-organize')) return;
   /* The card face is itself a button; only its own toggle counts as swipe surface. */
   const button = event.target.closest('button');
   if (button && !button.classList.contains('provider-hit')) return;
@@ -1464,7 +1592,16 @@ const clickHandlers: ClickHandlers = {
     }
   },
   toggleDetails: (providerId) => toggleDetails(providerId),
-  revealAccount: (providerId) => revealAccount(providerId),
+  selectView: (viewId) => onSelectView(viewId),
+  deleteView: (viewId) => onDeleteView(viewId),
+  toggleAutoHide: () => onToggleAutoHide(),
+  toggleOrganize: () => onToggleOrganize(),
+  toggleCategoryFilter: (category) => onToggleCategoryFilter(category),
+  toggleHideCategory: (category) => onToggleHideCategory(category),
+  toggleHideBrand: (brand) => onToggleHideBrand(brand),
+  toggleHideModel: (model) => onToggleHideModel(model),
+  toggleHideAccount: (providerId) => onToggleHideAccount(providerId),
+  clearHidden: () => onClearHidden(),
   filterTag: (tag) => filterTag(tag),
   addEntry: openTemplates,
   pickTemplate: (id) => startTemplate(id),
@@ -1528,7 +1665,17 @@ document.addEventListener('submit', (event) => {
   const formElement = event.target;
   if (!(formElement instanceof HTMLFormElement)) return;
   const kind = formElement.dataset.form;
-  if (kind === 'layout' || kind === 'layout-tags' || kind === 'layout-email' || kind === 'account-carousel') {
+  if (kind === 'save-view') {
+    event.preventDefault();
+    onSaveCustomView(formElement);
+    return;
+  }
+  if (kind === 'card-meta') {
+    event.preventDefault();
+    onSaveCardMeta(formElement);
+    return;
+  }
+  if (kind === 'layout' || kind === 'layout-tags' || kind === 'layout-note' || kind === 'layout-email' || kind === 'account-carousel') {
     event.preventDefault();
     const submitter = (event as SubmitEvent).submitter;
     if (kind === 'account-carousel') {

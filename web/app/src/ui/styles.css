@@ -1913,3 +1913,179 @@ svg.mark {
 .bar-pool .bar-fill {
   background: var(--pool-accent, var(--accent));
 }
+
+/* ---------- Views, organize panel, and inline card metadata ---------- */
+
+.view-bar {
+  display: grid;
+  gap: var(--space-sm);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.view-bar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.view-chips,
+.view-controls,
+.organize-chips,
+.view-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.view-chip,
+.organize-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.75rem;
+  max-width: 100%;
+  padding: 0 0.95rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.94rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.view-chip:hover,
+.organize-chip:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.view-chip[aria-pressed="true"],
+.view-chip[aria-expanded="true"],
+.organize-chip[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  color: var(--text);
+}
+
+.organize-chip-danger {
+  border-color: color-mix(in srgb, var(--bad) 45%, var(--border));
+  color: var(--bad);
+}
+
+.organize-panel {
+  display: grid;
+  gap: var(--space-md);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: var(--space-md) var(--space-lg);
+}
+
+.organize-section {
+  display: grid;
+  gap: var(--space-xs);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.organize-title {
+  font-size: 0.9rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.organize-view-form,
+.card-meta-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-sm);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.organize-view-field,
+.card-meta-field {
+  display: grid;
+  gap: 0.25rem;
+  flex: 1 1 11rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.card-meta-field > span {
+  font-size: 0.88rem;
+  font-weight: 650;
+  color: var(--muted);
+}
+
+.account-note {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  font-size: 0.92rem;
+  line-height: 1.35;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.card-organize {
+  display: grid;
+  gap: var(--space-sm);
+  margin-top: var(--space-md);
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--border);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.card-quick-hide {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.card-quick-hide button {
+  min-height: 2.75rem;
+}
+
+.view-empty {
+  display: grid;
+  gap: var(--space-md);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: var(--space-lg);
+}
+
+.tag-empty.view-empty {
+  padding: 0;
+  justify-items: start;
+}
+
+.layout-hidden-summary {
+  margin-block: var(--space-sm) var(--space-md);
+}

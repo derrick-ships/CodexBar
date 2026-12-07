@@ -1,5 +1,18 @@
 import { validEmail, type AccountEmails } from '../../lib/account-emails';
-import { providerGroups, readDashboardLayout, type DashboardLayout, type ProviderGroup } from '../../lib/dashboard-layout';
+import {
+  readDashboardLayout,
+  type DashboardLayout,
+  type ProviderGroup,
+} from '../../lib/dashboard-layout';
+import {
+  categoryForProvider,
+  categoryLabel,
+  resolveDashboardView,
+  tagKey,
+  usedTags,
+  visiblePoolsForSnapshot,
+  type HiddenPoolSummary,
+} from '../../lib/dashboard-views';
 import { attr, attrValue, html, type Html } from '../../lib/html';
 import { icons } from '../../lib/icons';
 import {
@@ -19,8 +32,24 @@ import {
   providerMark,
   type ProviderBrand,
 } from '../../lib/providers';
+import {
+  brandId,
+  detailString,
+  manualProvenance,
+  modelKey,
+  parsedDetails,
+  prettifyKey,
+  quotaPools,
+  remainingPercent,
+  type QuotaPool,
+  type QuotaWindow,
+} from '../../lib/snapshot-usage';
 import type { Snapshot } from '../../lib/types';
+import { renderEmptyViewState, renderTagFilter } from './dashboard-views';
 import { renderEmptyDashboard } from './templates';
+
+export { manualProvenance, quotaPools, remainingPercent, type QuotaPool, type QuotaWindow };
+export { renderTagFilter, tagKey, usedTags };
 
 export interface DetailRow {
   key: string;
@@ -45,14 +74,6 @@ export function detailRows(raw: string | null): DetailRow[] {
   }));
 }
 
-function prettifyKey(key: string): string {
-  const spaced = key
-    .replace(/[_-]+/g, ' ')
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .trim();
-  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
-}
-
 function formatDetailValue(value: unknown): string {
   if (value === null || value === undefined) return '—';
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
@@ -61,20 +82,6 @@ function formatDetailValue(value: unknown): string {
   }
   if (typeof value === 'string') return value;
   return JSON.stringify(value);
-}
-
-function clampPercent(value: number | null): number | null {
-  if (value === null || !Number.isFinite(value)) return null;
-  return Math.min(100, Math.max(0, value));
-}
-
-export function remainingPercent(snapshot: Snapshot): number | null {
-  const explicit = clampPercent(snapshot.remaining_percent);
-  if (explicit !== null) return explicit;
-  if (snapshot.remaining_usd !== null && snapshot.limit_usd !== null && snapshot.limit_usd > 0) {
-    return clampPercent((100 * snapshot.remaining_usd) / snapshot.limit_usd);
-  }
-  return null;
 }
 
 export function cardBrand(snapshot: Pick<Snapshot, 'provider_id' | 'display_name'>): ProviderBrand {
@@ -125,22 +132,6 @@ function metricLabel(snapshot: Snapshot, pct: number | null, retained: boolean):
   }
   if (windowName) return windowName;
   return limitLabel(snapshot);
-}
-
-function parsedDetails(snapshot: Snapshot): Record<string, unknown> | null {
-  if (!snapshot.details_json) return null;
-  try {
-    const parsed: unknown = JSON.parse(snapshot.details_json);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    return parsed as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-}
-
-function detailString(details: Record<string, unknown> | null, key: string): string | null {
-  const value = details?.[key];
-  return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
 /**
@@ -247,30 +238,10 @@ export function cardAccountName(snapshot: Pick<Snapshot, 'provider_id' | 'displa
  */
 export type Readiness = 'usable' | 'exhausted' | 'unknown';
 
-/**
- * Provenance for a manually reported plan: no request was made, so nothing on
- * the card may present the figure as a fresh measurement. `reported_at` is the
- * user's own edit time when the worker kept it; legacy rows may carry none.
- */
-export function manualProvenance(snapshot: Snapshot): { reportedAt: string | null } | null {
-  const details = parsedDetails(snapshot);
-  if (details?.manual !== true && details?.source !== 'manual') return null;
-  const reportedAt = detailString(details, 'reported_at');
-  return { reportedAt: reportedAt && Number.isFinite(Date.parse(reportedAt)) ? reportedAt : null };
-}
-
-export interface QuotaWindow {
-  id: string | null;
-  label: string;
-  remaining_percent: number | null;
-  reset_at: string | null;
-  disabled: boolean;
-}
-
-export interface QuotaPool {
-  name: string;
-  accent: string | null;
-  windows: QuotaWindow[];
+export interface ProviderCardOptions {
+  note?: string | null;
+  visiblePools?: QuotaPool[];
+  hiddenPools?: HiddenPoolSummary[];
 }
 
 function snapshotObservedAt(snapshot: Snapshot): string | null | undefined {
@@ -278,72 +249,6 @@ function snapshotObservedAt(snapshot: Snapshot): string | null | undefined {
   return snapshot.last_success_at === undefined && snapshot.status !== 'error'
     ? snapshot.updated_at
     : snapshot.last_success_at;
-}
-
-const POOL_WINDOW_META: Record<string, { order: number; label: string }> = {
-  '5h': { order: 0, label: '5-hour' },
-  session: { order: 0, label: '5-hour' },
-  weekly: { order: 1, label: 'Weekly' },
-  monthly: { order: 2, label: 'Monthly' },
-};
-
-/**
- * Grouped quota pools (for example Antigravity's Gemini vs Claude/GPT limits)
- * parsed from `details_json.groups`. Only activates when multiple pools or
- * windows are reported so single-window plans keep the compact single bar.
- */
-export function quotaPools(snapshot: Snapshot): QuotaPool[] {
-  if (snapshot.measurement_kind !== 'quota' && (snapshot.remaining_usd !== null || snapshot.limit_usd !== null)) {
-    return [];
-  }
-  const rawGroups = parsedDetails(snapshot)?.groups;
-  if (!Array.isArray(rawGroups) || rawGroups.length === 0) return [];
-
-  const grouped = new Map<string, Array<QuotaWindow & { order: number }>>();
-  for (const item of rawGroups) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const rec = item as Record<string, unknown>;
-    const groupName = typeof rec.group === 'string' ? rec.group.trim() : '';
-    if (!groupName) continue;
-    const disabled = rec.disabled === true;
-    const remaining = disabled
-      ? null
-      : clampPercent(typeof rec.remaining_percent === 'number' && Number.isFinite(rec.remaining_percent) ? rec.remaining_percent : null);
-    if (!disabled && remaining === null) continue;
-    const rawReset = typeof rec.reset_at === 'string' ? rec.reset_at.trim() : '';
-    const resetMs = rawReset ? Date.parse(rawReset) : NaN;
-    const reset_at = Number.isFinite(resetMs) && resetMs > 0 ? rawReset : null;
-    const id = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : null;
-    const rawWindow = typeof rec.window === 'string' ? rec.window.trim() : '';
-    const meta = POOL_WINDOW_META[rawWindow.toLowerCase()];
-    const list = grouped.get(groupName) ?? [];
-    list.push({
-      id,
-      label: meta?.label ?? prettifyKey(rawWindow || 'Quota'),
-      remaining_percent: remaining,
-      reset_at,
-      disabled,
-      order: meta?.order ?? 3,
-    });
-    if (!grouped.has(groupName)) grouped.set(groupName, list);
-  }
-
-  const pools: QuotaPool[] = [];
-  let totalWindows = 0;
-  for (const [name, list] of grouped) {
-    const windows = [...list]
-      .sort((a, b) => a.order - b.order)
-      .map(({ order: _order, ...win }) => win);
-    totalWindows += windows.length;
-    const accent =
-      windows.some((win) => win.id?.startsWith('gemini-')) || /gemini|google/i.test(name)
-        ? '#4285F4'
-        : windows.some((win) => win.id?.startsWith('3p-')) || /claude|anthropic/i.test(name)
-          ? '#D97757'
-          : null;
-    pools.push({ name, accent, windows });
-  }
-  return pools.length >= 2 || totalWindows >= 2 ? pools : [];
 }
 
 /** Provider-verified account email embedded by the collector, when valid. */
@@ -442,6 +347,7 @@ function hasMeasuredWindow(snapshot: Snapshot, pct: number | null, readinessStat
 export function renderProviderCard(
   snapshot: Snapshot, index: number, openDetails: boolean, offline = false,
   tags: readonly string[] = [], grouped = false, email: string | null = null,
+  cardOptions?: ProviderCardOptions,
 ): Html {
   const brand = cardBrand(snapshot);
   const key = providerKey(snapshot.provider_id);
@@ -451,7 +357,9 @@ export function renderProviderCard(
   const retained = offline || snapshot.status !== 'ok';
   const hasReading = snapshot.last_success_at !== null;
   const pct = hasReading ? remainingPercent(snapshot) : null;
-  const pools = hasReading ? quotaPools(snapshot) : [];
+  const rawPools = hasReading ? quotaPools(snapshot) : [];
+  const pools = cardOptions?.visiblePools ?? rawPools;
+  const note = cardOptions?.note?.trim() || null;
   const displayEmail = email ?? verifiedSnapshotEmail(snapshot);
   const observedAt = snapshotObservedAt(snapshot);
   const panelId = `provider-details-${index}`;
@@ -530,6 +438,7 @@ export function renderProviderCard(
         ${tags.length ? html`<span class="dashboard-tags">
           ${tags.map(item => html`<span>${item}</span>`)}
         </span>` : null}
+        ${note ? html`<span class="account-note" data-account-note>${note}</span>` : null}
 
         ${
           pools.length
@@ -595,7 +504,7 @@ export function renderProviderCard(
         }
 
         ${
-          !pools.length && pct !== null
+          !rawPools.length && pct !== null
             ? html`
                 <span
                   class="bar"
@@ -621,6 +530,18 @@ export function renderProviderCard(
       ${snapshot.status === 'error' ? html`<div class="card-actions error-actions">${renderCardActions(snapshot.provider_id, accountName)}</div>` : null}
       <div class="details" id="${panelId}" ${attr(!openDetails && 'hidden')}>
          ${openDetails ? html`<dl>
+                  <dt>Category</dt><dd>${categoryLabel(categoryForProvider(snapshot.provider_id))}</dd>
+                  ${
+                    cardOptions?.hiddenPools?.length
+                      ? html`<dt>Hidden models</dt><dd>${cardOptions.hiddenPools.map(item => {
+                          if (item.reason === 'manual') return `${item.name} (hidden)`;
+                          const winReset = item.resetAt ? resetLine(item.resetAt) : null;
+                          return winReset && winReset !== 'Resets now'
+                            ? `${item.name} (${winReset.toLowerCase()})`
+                            : `${item.name} (exhausted)`;
+                        }).join(', ')}</dd>`
+                      : null
+                  }
                   ${
                     snapshot.status === 'error'
                       ? html`<dt>Status</dt><dd>${icons.warning()}${limitKind === 'quota' ? 'Quota limit' : limitKind === 'throttled' ? 'Rate limited' : 'Error'}</dd>`
@@ -633,7 +554,7 @@ export function renderProviderCard(
                       : null
                   }
                   ${detailRows(snapshot.details_json)
-                    .filter((row) => !pools.length || (row.key !== 'Groups' && row.key !== 'Account email'))
+                    .filter((row) => !rawPools.length || (row.key !== 'Groups' && row.key !== 'Account email'))
                     .map((row) => html`<dt>${row.key}</dt><dd>${row.value}</dd>`)}
                   ${
                     hero && hero !== metric
@@ -641,6 +562,33 @@ export function renderProviderCard(
                       : null
                   }
                 </dl>
+                <div class="card-organize">
+                  <form data-form="card-meta" data-account-id="${snapshot.provider_id}" class="card-meta-form">
+                    <label class="card-meta-field">
+                      <span>Tags<span class="sr-only"> for ${accountName}</span></span>
+                      <input class="input" type="text" name="tags" value="${tags.join(', ')}" maxlength="280" placeholder="Work, Personal" autocomplete="off">
+                    </label>
+                    <label class="card-meta-field">
+                      <span>Note<span class="sr-only"> for ${accountName}</span></span>
+                      <input class="input" type="text" name="note" value="${note ?? ''}" maxlength="280" placeholder="Add a short note" autocomplete="off">
+                    </label>
+                    <button class="btn btn-secondary btn-sm" aria-label="Save tags and note for ${accountName}">Save</button>
+                  </form>
+                  <div class="card-quick-hide">
+                    <button type="button" class="btn btn-secondary btn-sm" data-action="toggle-hide-account"
+                      data-provider="${snapshot.provider_id}" aria-label="Hide ${accountName}">Hide account</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-action="toggle-hide-brand"
+                      data-brand="${brandId(snapshot.provider_id)}" aria-label="Hide all ${brand.name} accounts">Hide ${brand.name}</button>
+                    ${pools.map(pool => html`
+                      <button type="button" class="btn btn-secondary btn-sm" data-action="toggle-hide-model"
+                        data-model="${modelKey(pool.name)}" aria-label="Hide model ${pool.name}">Hide ${pool.name}</button>
+                    `)}
+                    ${(cardOptions?.hiddenPools ?? []).filter(item => item.reason === 'manual').map(item => html`
+                      <button type="button" class="btn btn-secondary btn-sm" data-action="toggle-hide-model"
+                        data-model="${item.key}" aria-label="Show model ${item.name}">Show ${item.name}</button>
+                    `)}
+                  </div>
+                </div>
                 ${snapshot.status === 'error' ? null : renderCardActions(snapshot.provider_id, accountName)}` : null}
       </div>
     </article>
@@ -675,15 +623,21 @@ export function activeAccountIndex(
 export function renderProviderGroup(
   group: ProviderGroup, index: number, open: Set<string>, offline: boolean,
   layout: DashboardLayout, active: ReadonlyMap<string, string>, emails: AccountEmails = {},
+  now = Date.now(),
 ): Html {
   const position = activeAccountIndex(group, active, layout.accounts);
   const row = group.accounts[position];
   const grouped = group.accounts.length > 1;
   const name = baseCardName(row);
   const total = group.accounts.length;
+  const poolsResult = visiblePoolsForSnapshot(row, layout, now);
+  const cardOptions: ProviderCardOptions = {
+    note: layout.notes?.[row.provider_id] ?? null,
+    ...(poolsResult.hidden.length ? { visiblePools: poolsResult.visible, hiddenPools: poolsResult.hidden } : {}),
+  };
   return html`<div role="listitem" class="dashboard-provider" data-group-id="${group.id}"
     data-active-account="${row.provider_id}"${attr(grouped && 'data-grouped')}>
-    ${renderProviderCard(row, index, open.has(row.provider_id), offline, layout.tags[row.provider_id], grouped, emails[row.provider_id] ?? null)}
+    ${renderProviderCard(row, index, open.has(row.provider_id), offline, layout.tags[row.provider_id], grouped, emails[row.provider_id] ?? null, cardOptions)}
     ${grouped ? html`<form class="account-carousel" data-form="account-carousel" data-group-id="${group.id}"
       aria-label="${name} accounts, ${position + 1} of ${total}">
       <span class="account-ticks" aria-hidden="true" data-position="${position}">
@@ -695,14 +649,6 @@ export function renderProviderGroup(
       </span>
     </form>` : null}
   </div>`;
-}
-
-/**
- * The identity of a tag for comparison: case and surrounding space folded, so
- * "Client A" and "client a" are the same chip and the same filter.
- */
-export function tagKey(tag: string): string {
-  return tag.trim().toLowerCase();
 }
 
 /**
@@ -722,33 +668,6 @@ export function groupsForTag<T extends { id: string; accounts: readonly Snapshot
   });
 }
 
-/** Tags actually in use, de-duplicated case-insensitively, sorted for scanning. */
-export function usedTags(layout: DashboardLayout): string[] {
-  const seen = new Map<string, string>();
-  for (const tags of Object.values(layout.tags)) {
-    for (const tag of tags) {
-      const key = tagKey(tag);
-      if (!seen.has(key)) seen.set(key, tag.trim());
-    }
-  }
-  return [...seen.values()].sort((a, b) => a.localeCompare(b));
-}
-
-export function renderTagFilter(layout: DashboardLayout, selected: string | null): Html {
-  const tags = usedTags(layout);
-  if (!tags.length) return html``;
-  /* A group of two-state chips: selecting one shades it and pressing the
-     selected chip returns to All, so only one tag is ever active. Pressed
-     state folds case, so a chip and its filter never disagree over casing. */
-  const active = selected === null ? null : tagKey(selected);
-  return html`<div class="tag-filter" role="group" aria-label="Filter accounts by tag">
-    ${tags.map(tag => html`<button type="button" class="tag-chip" data-action="filter-tag" data-tag="${tag}"
-      aria-pressed="${active !== null && tagKey(tag) === active ? 'true' : 'false'}">${tag}</button>`)}
-    ${selected ? html`<button type="button" class="tag-chip tag-chip-all" data-action="filter-tag" data-tag=""
-      aria-pressed="false">All</button>` : null}
-  </div>`;
-}
-
 /**
  * The dashboard's tag row and card list, for a full render and for the
  * in-place refresh after a chip is pressed. Each part pairs a selector with
@@ -757,7 +676,7 @@ export function renderTagFilter(layout: DashboardLayout, selected: string | null
 export function dashboardFilterParts(
   snapshots: Snapshot[], open: Set<string>, offline: boolean,
   layout: DashboardLayout, active: ReadonlyMap<string, string>, filter: string | null,
-  emails: AccountEmails = {},
+  emails: AccountEmails = {}, organizeOpen = false, now = Date.now(),
 ): { selector: string; value: string }[] {
   if (snapshots.length === 0) return [];
   const parts: { selector: string; value: string }[] = [];
@@ -765,7 +684,7 @@ export function dashboardFilterParts(
   if (row.value) parts.push({ selector: '.tag-filter', value: row.value });
   parts.push({
     selector: '.grid[role="list"]',
-    value: renderProviderList(snapshots, open, offline, layout, active, filter, emails).value,
+    value: renderProviderList(snapshots, open, offline, layout, active, filter, emails, now, organizeOpen).value,
   });
   return parts;
 }
@@ -774,18 +693,18 @@ export function renderProviderList(
   snapshots: Snapshot[], open: Set<string>, offline = false,
   layout = readDashboardLayout(null), active: ReadonlyMap<string, string> = new Map(),
   filter: string | null = null, emails: AccountEmails = {},
+  now = Date.now(), organizeOpen = false,
 ): Html {
   if (snapshots.length === 0) return renderEmptyDashboard();
-  const groups = groupsForTag(providerGroups(snapshots, layout), filter, layout);
-  if (groups.length === 0) {
+  const view = resolveDashboardView(snapshots, layout, now, filter);
+  if (view.groups.length === 0) {
     return html`<div class="grid" role="list">
       <div class="tag-empty" role="listitem">
-        <p class="hint">No shown account is tagged ${filter}.</p>
-        ${renderTagFilter(layout, filter)}
+        ${renderEmptyViewState(view, layout, organizeOpen)}
       </div>
     </div>`;
   }
   return html`<div class="grid" role="list">
-    ${groups.map((group, index) => renderProviderGroup(group, index, open, offline, layout, active, emails))}
+    ${view.groups.map((group, index) => renderProviderGroup(group, index, open, offline, layout, active, emails, now))}
   </div>`;
 }

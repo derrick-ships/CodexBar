@@ -1,5 +1,6 @@
 import type { AccountEmails } from '../../lib/account-emails';
 import { providerGroups, type DashboardLayout } from '../../lib/dashboard-layout';
+import { categoryLabel } from '../../lib/dashboard-views';
 import { attr, html, type Html } from '../../lib/html';
 import { brandFor } from '../../lib/providers';
 import type { Snapshot } from '../../lib/types';
@@ -20,9 +21,32 @@ function orderButtons(name: string, index: number, count: number): Html {
  */
 export function renderDashboardLayout(snapshots: Snapshot[], layout: DashboardLayout, emails: AccountEmails = {}): Html {
   const groups = providerGroups(snapshots, layout, true);
+  const hiddenBrands = layout.hiddenBrands ?? [];
+  const hiddenCategories = layout.hiddenCategories ?? [];
+  const hiddenModels = layout.hiddenModels ?? [];
+  const hasGroupHides = hiddenBrands.length > 0 || hiddenCategories.length > 0 || hiddenModels.length > 0 || layout.hidden.length > 0;
   return html`<section class="section dashboard-layout" id="dashboard-layout" aria-labelledby="dashboard-layout-title">
     <h2 class="section-title" id="dashboard-layout-title" tabindex="-1">Dashboard layout</h2>
     <p class="hint">Customize this browser. Hidden accounts stay connected and keep syncing.</p>
+    ${hasGroupHides ? html`
+      <div class="layout-hidden-summary">
+        <div class="organize-chips" role="group" aria-label="Hidden brands, categories, and models">
+          ${hiddenCategories.map(cat => html`
+            <button type="button" class="organize-chip" data-action="toggle-hide-category" data-category="${cat}"
+              aria-label="Show category ${categoryLabel(cat)}">Show ${categoryLabel(cat)}</button>
+          `)}
+          ${hiddenBrands.map(brand => html`
+            <button type="button" class="organize-chip" data-action="toggle-hide-brand" data-brand="${brand}"
+              aria-label="Show brand ${brandFor(brand).name}">Show ${brandFor(brand).name}</button>
+          `)}
+          ${hiddenModels.map(model => html`
+            <button type="button" class="organize-chip" data-action="toggle-hide-model" data-model="${model}"
+              aria-label="Show model ${model}">Show ${model}</button>
+          `)}
+          <button type="button" class="btn btn-secondary btn-sm" data-action="clear-hidden">Show all hidden</button>
+        </div>
+      </div>
+    ` : null}
     ${groups.length ? html`<ul class="layout-providers">
       ${groups.map((group, index) => {
         const name = group.accounts.length === 1 ? baseCardName(group.accounts[0]) : brandFor(group.id).name;
@@ -41,6 +65,7 @@ export function renderDashboardLayout(snapshots: Snapshot[], layout: DashboardLa
             ${group.accounts.map((row, accountIndex) => {
               const accountName = cardAccountName(row);
               const hidden = layout.hidden.includes(row.provider_id);
+              const note = layout.notes?.[row.provider_id] ?? '';
               return html`<li>
                 <div class="layout-account">
                   <p class="entry-title">${accountTag(row) ?? (group.accounts.length > 1 ? 'Default account' : accountName)}
@@ -58,6 +83,14 @@ export function renderDashboardLayout(snapshots: Snapshot[], layout: DashboardLa
                         maxlength="280" placeholder="Separate tags with commas">
                     </label>
                     <button class="btn btn-secondary" aria-label="Save tags for ${accountName}">Save tags</button>
+                  </form>
+                  <form data-form="layout-note" data-account-id="${row.provider_id}" class="layout-tag-form">
+                    <label class="layout-tag-field">
+                      <span>Note<span class="sr-only"> for ${accountName}</span></span>
+                      <input class="input" type="text" name="note" value="${note}"
+                        maxlength="280" placeholder="Add a short note">
+                    </label>
+                    <button class="btn btn-secondary" aria-label="Save note for ${accountName}">Save note</button>
                   </form>
                   <form data-form="layout-email" data-account-id="${row.provider_id}" class="layout-tag-form">
                     <label class="layout-tag-field">

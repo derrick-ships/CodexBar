@@ -1,3 +1,4 @@
+import { isCategoryId, type CategoryId } from '../lib/dashboard-layout';
 import { pickTemplateId, type TemplateId } from './components/templates';
 
 /** The slice of an element a tap needs: its own dataset and its nearest action owner. */
@@ -16,8 +17,16 @@ export interface ClickHandlers {
   refresh(): void;
   reload(): void;
   toggleDetails(providerId: string): void;
-  /** Show the exact account named on the summary and move focus to its card. */
-  revealAccount(providerId: string): void;
+  selectView(viewId: string): void;
+  deleteView(viewId: string): void;
+  toggleAutoHide(): void;
+  toggleOrganize(): void;
+  toggleCategoryFilter(category: CategoryId): void;
+  toggleHideCategory(category: CategoryId): void;
+  toggleHideBrand(brand: string): void;
+  toggleHideModel(model: string): void;
+  toggleHideAccount(providerId: string): void;
+  clearHidden(): void;
   /** Narrow the dashboard to one saved tag, or null for every account. */
   filterTag(tag: string | null): void;
   addEntry(): void;
@@ -73,12 +82,57 @@ export function handleClick(target: ActionTarget | null, handlers: ClickHandlers
       handlers.toggleDetails(provider);
       return true;
     }
-    case 'reveal-account': {
-      const provider = element.dataset.provider;
-      if (!provider) return false;
-      handlers.revealAccount(provider);
+    case 'select-view': {
+      const viewId = element.dataset.viewId;
+      if (!viewId) return false;
+      handlers.selectView(viewId);
       return true;
     }
+    case 'delete-view': {
+      const viewId = element.dataset.viewId;
+      if (!viewId) return false;
+      handlers.deleteView(viewId);
+      return true;
+    }
+    case 'toggle-auto-hide':
+      handlers.toggleAutoHide();
+      return true;
+    case 'toggle-organize':
+      handlers.toggleOrganize();
+      return true;
+    case 'toggle-category-filter': {
+      const category = element.dataset.category;
+      if (!isCategoryId(category)) return false;
+      handlers.toggleCategoryFilter(category);
+      return true;
+    }
+    case 'toggle-hide-category': {
+      const category = element.dataset.category;
+      if (!isCategoryId(category)) return false;
+      handlers.toggleHideCategory(category);
+      return true;
+    }
+    case 'toggle-hide-brand': {
+      const brand = element.dataset.brand;
+      if (!brand) return false;
+      handlers.toggleHideBrand(brand);
+      return true;
+    }
+    case 'toggle-hide-model': {
+      const model = element.dataset.model;
+      if (!model) return false;
+      handlers.toggleHideModel(model);
+      return true;
+    }
+    case 'toggle-hide-account': {
+      const provider = element.dataset.provider;
+      if (!provider) return false;
+      handlers.toggleHideAccount(provider);
+      return true;
+    }
+    case 'clear-hidden':
+      handlers.clearHidden();
+      return true;
     case 'filter-tag': {
       /* An empty data-tag is the "All" chip, which is a value, not a failure. */
       handlers.filterTag(element.dataset.tag || null);

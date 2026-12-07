@@ -38,6 +38,8 @@ import { renderGate } from '../app/src/ui/components/gate';
 import { renderSummary } from '../app/src/ui/components/summary';
 import { defaultSettingsState, renderSettings } from '../app/src/ui/components/settings';
 import { renderDashboardLayout } from '../app/src/ui/components/dashboard-layout';
+import { renderViewBar } from '../app/src/ui/components/dashboard-views';
+import { resolveDashboardView } from '../app/src/lib/dashboard-views';
 import {
   API_TEMPLATES,
   PLAN_TEMPLATES,
@@ -1977,14 +1979,14 @@ describe('iOS horizontal clipping', () => {
     };
     /* The rules that actually exist: the dead aliases were removed with the
        markup they described, so the test tracks the shipped selectors. */
-    for (const selector of ['.card', '.provider', '.provider-hit', '.provider-head', '.limit-row', '.card-foot']) {
+    for (const selector of ['.card', '.provider', '.provider-hit', '.provider-head', '.limit-row', '.card-foot', '.view-bar', '.organize-panel', '.card-organize', '.account-note']) {
       const row = blockFor(selector);
       expect(row, selector).toContain('min-width: 0');
       expect(row, selector).toContain('max-width: 100%');
       expect(row, selector).toContain('box-sizing: border-box');
     }
     /* New controls follow the 44px-plus target and never force the card wider. */
-    for (const selector of ['.tag-chip', '.account-step']) {
+    for (const selector of ['.tag-chip', '.account-step', '.view-chip', '.organize-chip']) {
       const row = blockFor(selector);
       expect(row, selector).toContain('min-height: 2.75rem');
     }
@@ -2346,23 +2348,44 @@ describe('data-action audit', () => {
     ['gate', str(renderGate(null))],
     ['gate error', str(renderGate('Session expired'))],
     ['templates', str(renderTemplatesScreen())],
-    /* The dashboard is a summary, a tag row and the cards — mirror all three
-       so the audit sees exactly the actions a real render emits. */
-    ['dashboard', [
-      str(renderSummary(
-        { total_remaining_usd: 0, active_providers: 1, last_mac_sync_at: null, last_cloud_refresh_at: null },
-        { snapshots: [snapshot({ provider_id: 'codex', measurement_kind: 'quota', remaining_usd: null, remaining_percent: 40, reset_at: null })] },
-      )),
-      str(renderTagFilter({ providers: [], accounts: [], hidden: [], tags: { refuseless: ['Team'] } }, 'Team')),
-      str(renderProviderList(
-        [snapshot({ provider_id: 'refuseless', details_json: '{"spent":1}' })],
-        new Set(['refuseless']),
-        false,
-        { providers: [], accounts: [], hidden: [], tags: { refuseless: ['Team'] } },
-        new Map(),
-        'Team',
-      )),
-    ].join('')],
+    /* The dashboard is a summary, view bar + organize panel, tag row, and the
+       cards — mirror all parts so the audit sees every rendered control. */
+    ['dashboard', (() => {
+      const auditLayout = {
+        providers: [],
+        accounts: [],
+        hidden: ['apify:hidden'],
+        tags: { refuseless: ['Team'] },
+        notes: { refuseless: 'Primary' },
+        views: [{ id: 'view:focus', name: 'Focus', categories: ['plans' as const], tags: [], brands: [], autoHideExhausted: true }],
+      };
+      const auditSnapshots = [
+        snapshot({
+          provider_id: 'antigravity',
+          measurement_kind: 'quota',
+          remaining_usd: null,
+          remaining_percent: 40,
+          details_json: JSON.stringify({
+            groups: [
+              { id: 'gemini-5h', group: 'Gemini Models', window: '5h', remaining_percent: 40 },
+              { id: '3p-5h', group: 'Claude and GPT models', window: '5h', remaining_percent: 20 },
+            ],
+          }),
+        }),
+        snapshot({ provider_id: 'refuseless', details_json: '{"spent":1}' }),
+        snapshot({ provider_id: 'apify:hidden' }),
+      ];
+      const auditView = resolveDashboardView(auditSnapshots, auditLayout, Date.now(), 'Team');
+      return [
+        str(renderSummary(
+          { total_remaining_usd: 0, active_providers: 1, last_mac_sync_at: null, last_cloud_refresh_at: null },
+          { snapshots: [snapshot({ provider_id: 'codex', measurement_kind: 'quota', remaining_usd: null, remaining_percent: 40, reset_at: null })], viewName: 'Available', exhaustedHiddenCount: 1 },
+        )),
+        str(renderViewBar(auditView, auditLayout, true)),
+        str(renderTagFilter(auditLayout, 'Team')),
+        str(renderProviderList(auditSnapshots, new Set(['refuseless']), false, auditLayout, new Map(), 'Team')),
+      ].join('');
+    })()],
     [
       'dashboard layout',
       str(renderDashboardLayout([
@@ -2426,7 +2449,7 @@ describe('data-action audit', () => {
     const main = readFileSync('app/src/main.ts', 'utf8');
     const kinds = new Set<string>();
     for (const [, markup] of screens()) for (const kind of formsIn(markup)) kinds.add(kind);
-    expect([...kinds].sort()).toEqual(['grok', 'layout', 'layout-email', 'layout-tags', 'oauth', 'template']);
+    expect([...kinds].sort()).toEqual(['card-meta', 'grok', 'layout', 'layout-email', 'layout-note', 'layout-tags', 'oauth', 'save-view', 'template']);
     for (const kind of kinds) {
       expect(main, kind).toContain(`kind === '${kind}'`);
     }
@@ -2442,7 +2465,11 @@ describe('data-action audit', () => {
         )[0]!;
         /* A handler with the required data is a live route, not a dead attribute. */
         if (action === 'pick-template') target.attrs.set('data-id', 'codex');
-        if (action === 'toggle-details' || action === 'reveal-account') target.attrs.set('data-provider', 'refuseless');
+        if (action === 'toggle-details' || action === 'toggle-hide-account') target.attrs.set('data-provider', 'refuseless');
+        if (action === 'select-view' || action === 'delete-view') target.attrs.set('data-view-id', 'plans');
+        if (action === 'toggle-category-filter' || action === 'toggle-hide-category') target.attrs.set('data-category', 'plans');
+        if (action === 'toggle-hide-brand') target.attrs.set('data-brand', 'openai');
+        if (action === 'toggle-hide-model') target.attrs.set('data-model', 'gemini models');
         if (action === 'update-credentials' || action === 'remove-provider') target.attrs.set('data-provider', 'refuseless');
         if (['edit-entry', 'delete-entry', 'revoke-token'].includes(action)) target.attrs.set('data-id', 'x');
         if (['copy-mac-code', 'copy-endpoint', 'copy-token'].includes(action)) target.attrs.set('data-token', 't');
@@ -2455,6 +2482,7 @@ describe('data-action audit', () => {
     expect([...seen].sort()).toEqual(
       [
         'add-entry',
+        'clear-hidden',
         'close-secret',
         'close-sheet',
         'copy-endpoint',
@@ -2462,7 +2490,9 @@ describe('data-action audit', () => {
         'copy-oauth-link',
         'copy-token',
         'delete-entry',
+        'delete-view',
         'edit-entry',
+        'filter-tag',
         'generate-mac-code',
         'logout',
         'new-code',
@@ -2471,11 +2501,17 @@ describe('data-action audit', () => {
         'pick-template',
         'refresh',
         'reload',
-        'reveal-account',
-        'filter-tag',
-        'revoke-token',
         'remove-provider',
+        'revoke-token',
+        'select-view',
+        'toggle-auto-hide',
+        'toggle-category-filter',
         'toggle-details',
+        'toggle-hide-account',
+        'toggle-hide-brand',
+        'toggle-hide-category',
+        'toggle-hide-model',
+        'toggle-organize',
         'toggle-theme',
         'toggle-view',
         'update-credentials',
@@ -2483,23 +2519,20 @@ describe('data-action audit', () => {
     );
   });
 
-  it('routes the summary recommendation to its exact account and both carousel directions', () => {
-    /* The summary names one account; activating its control must reveal that
-       exact id — not the provider's base card, not a sibling. */
+  it('routes the exhausted toggle on the summary and both carousel directions', () => {
     const rows = [
-      snapshot({ provider_id: 'codex:work', display_name: 'ChatGPT · Work', measurement_kind: 'quota', remaining_usd: null, limit_usd: null, remaining_percent: 0 }),
+      snapshot({ provider_id: 'codex:work', display_name: 'ChatGPT · Work', measurement_kind: 'quota', remaining_usd: null, limit_usd: null, remaining_percent: 40 }),
       snapshot({ provider_id: 'codex:personal', display_name: 'ChatGPT · Personal', measurement_kind: 'quota', remaining_usd: null, limit_usd: null, remaining_percent: 28 }),
     ];
     const summaryDom = parseDom(str(renderSummary(
       { total_remaining_usd: 0, active_providers: 2, last_mac_sync_at: null, last_cloud_refresh_at: null },
-      { snapshots: rows },
+      { snapshots: rows, viewName: 'Available', exhaustedHiddenCount: 1 },
     )));
-    const reveal = summaryDom.findAll(element => element.attrs.get('data-action') === 'reveal-account')[0]!;
-    expect(reveal.tag).toBe('button');
-    expect(reveal.dataset.provider).toBe('codex:personal');
-    const revealEvents: AppEvent[] = [];
-    expect(handleClick(reveal, recorder(revealEvents))).toBe(true);
-    expect(revealEvents).toEqual([{ type: 'APP_ERROR', message: 'reveal-account:codex:personal' }]);
+    const toggle = summaryDom.findAll(element => element.attrs.get('data-action') === 'toggle-auto-hide')[0]!;
+    expect(toggle.tag).toBe('button');
+    const toggleEvents: AppEvent[] = [];
+    expect(handleClick(toggle, recorder(toggleEvents))).toBe(true);
+    expect(toggleEvents).toEqual([{ type: 'APP_ERROR', message: 'toggle-auto-hide' }]);
 
     /* A grouped card exposes a labeled Previous and Next, each a native button,
        so Enter/Space on either pages the carousel by keyboard. */
@@ -2551,7 +2584,16 @@ function recorder(events: AppEvent[]): ClickHandlers {
     refresh: () => note('refresh'),
     reload: () => note('reload'),
     toggleDetails: (providerId) => note(`toggle-details:${providerId}`),
-    revealAccount: (providerId) => note(`reveal-account:${providerId}`),
+    selectView: (viewId) => note(`select-view:${viewId}`),
+    deleteView: (viewId) => note(`delete-view:${viewId}`),
+    toggleAutoHide: () => note('toggle-auto-hide'),
+    toggleOrganize: () => note('toggle-organize'),
+    toggleCategoryFilter: (category) => note(`toggle-category-filter:${category}`),
+    toggleHideCategory: (category) => note(`toggle-hide-category:${category}`),
+    toggleHideBrand: (brand) => note(`toggle-hide-brand:${brand}`),
+    toggleHideModel: (model) => note(`toggle-hide-model:${model}`),
+    toggleHideAccount: (providerId) => note(`toggle-hide-account:${providerId}`),
+    clearHidden: () => note('clear-hidden'),
     filterTag: (tag) => note(`filter-tag:${tag ?? 'all'}`),
     addEntry: () => note('add-entry'),
     pickTemplate: (id) => events.push({ type: 'PICK_TEMPLATE', id, workerUrl: 'https://box.example.com/api' }),
