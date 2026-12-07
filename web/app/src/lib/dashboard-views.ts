@@ -69,6 +69,7 @@ const PROVIDER_CATEGORIES: Record<ProviderKey, CategoryId> = {
   brightdata: 'search-data',
   elevenlabs: 'media',
   fishaudio: 'media',
+  kieai: 'media',
   higgsfield: 'media',
   higgsfieldplan: 'media',
   custom: 'custom',

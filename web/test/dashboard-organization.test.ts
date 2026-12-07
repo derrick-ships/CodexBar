@@ -317,7 +317,7 @@ describe('dashboard organization invariants', () => {
       'deepseek', 'commandcode', 'opencode', 'opendesign', 'cursor', 'grok',
       'gemini', 'antigravity', 'tavily', 'exa', 'apify', 'scrapecreators',
       'serper', 'brightdata', 'typesafe', 'higgsfield', 'higgsfieldplan',
-      'raycast', 'elevenlabs', 'fishaudio', 'scaledown', 'custom',
+      'raycast', 'elevenlabs', 'fishaudio', 'kieai', 'scaledown', 'custom',
     ];
     for (const key of allKeys) {
       expect(['plans', 'ai-apis', 'search-data', 'media', 'custom']).toContain(categoryForProvider(key));

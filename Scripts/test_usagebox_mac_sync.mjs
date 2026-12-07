@@ -19,6 +19,7 @@ import {
   exaKeySnapshot,
   fishaudioKeySnapshot,
   geminiSnapshot,
+  kieaiKeySnapshot,
   scrapecreatorsKeySnapshot,
   syncOnce,
   syncT3AntigravityToken,
@@ -548,4 +549,34 @@ test("antigravityAccounts registers multiple accounts in defaultCollectors and r
     if (prevSession === undefined) delete process.env.USAGEBOX_CLAUDE_PLATFORM_SESSION_FILE;
     else process.env.USAGEBOX_CLAUDE_PLATFORM_SESSION_FILE = prevSession;
   }
+});
+
+test("KIE AI collects credit balance with Bearer auth and rejects code 401 or non-numeric data", async () => {
+  const okFetch = fakeFetch({
+    "https://api.kie.ai/api/v1/chat/credit": { body: { code: 200, msg: "success", data: 1080 } },
+  });
+  const row = await collectProviderKey(keyEntry("kieai"), undefined, okFetch);
+  assert.equal(row.measurement_kind, "credits");
+  assert.equal(row.primary_label, "1080 credits");
+  assert.equal(row.remaining_usd, undefined);
+  assert.equal(JSON.parse(row.details_json).remaining_credits, 1080);
+  assert.equal(okFetch.calls[0].init.headers.Authorization, `Bearer ${SECRET}`);
+  noSecret(row);
+
+  assert.throws(
+    () => kieaiKeySnapshot(keyEntry("kieai"), { code: 401, msg: "Unauthorized" }),
+    /KIE AI API key rejected/,
+  );
+  assert.throws(
+    () => kieaiKeySnapshot(keyEntry("kieai"), { code: 200, data: null }),
+    /no numeric data/,
+  );
+
+  const deniedFetch = fakeFetch({
+    "https://api.kie.ai/api/v1/chat/credit": { status: 401 },
+  });
+  await assert.rejects(
+    () => collectProviderKey(keyEntry("kieai"), undefined, deniedFetch),
+    /KIE AI API key rejected/,
+  );
 });

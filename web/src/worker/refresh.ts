@@ -15,7 +15,7 @@ export const NATIVE_API_KEY_PROVIDERS = ['refuseless','openrouter','deepseek'] a
 // Console providers authenticated by a session Cookie header (vault kind stays `api_key`).
 export const NATIVE_SESSION_PROVIDERS = ['claudeplatform','commandcode','opencode','opendesign','typesafe','raycast'] as const;
 // Credit/balance providers added for multi-account usage tracking.
-export const NATIVE_CREDIT_PROVIDERS = ['tavily','apify','scrapecreators','serper','brightdata','exa','higgsfield','higgsfield-plan','gemini','elevenlabs','fishaudio','scaledown'] as const;
+export const NATIVE_CREDIT_PROVIDERS = ['tavily','apify','scrapecreators','serper','brightdata','exa','higgsfield','higgsfield-plan','gemini','elevenlabs','fishaudio','kieai','scaledown'] as const;
 // Multi-account vault entries append `:<slug>` to the provider id (`openai:work`,
 // `refuseless:client-a`). Dispatch always keys off the base id so the same fetcher
 // serves every account, while snapshots persist under the full id so each account
@@ -819,6 +819,23 @@ async function fishAudioSnapshot(config:Record<string,unknown>, s:Snapshot) {
   s.details_json = JSON.stringify({measurement_kind:'balance',available_credit:remaining,cumulative_top_up:topUp,package_balance:packageBalance,package_total:packageTotal,...(finishedAt ? {package_finished_at:finishedAt} : {})});
 }
 
+// KIE AI: GET https://api.kie.ai/api/v1/chat/credit -> {code:200,msg,data:<credits>}.
+// Invalid credentials still return HTTP 200 with `{code: 401}`, so inspect `body.code`.
+async function kieaiSnapshot(config:Record<string,unknown>, s:Snapshot) {
+  const response = await fetchWithRetry('https://api.kie.ai/api/v1/chat/credit',{headers:{Authorization:`Bearer ${String(config.secret).trim()}`,Accept:'application/json'}});
+  if(response.status === 401 || response.status === 403) throw new Error('KIE AI API key was rejected');
+  if(!response.ok) throw failed(response);
+  const body = object(await response.json()) ?? {};
+  const code = numeric(body.code);
+  if(code === 401 || code === 403) throw new Error('KIE AI API key was rejected');
+  if(code === 429) throw new Error('Rate limited — retrying next cycle');
+  if(code !== null && code !== 200) throw new Error(`KIE AI error (${code})`);
+  const remaining = numeric(body.data);
+  if(remaining === null || remaining < 0) throw new Error('KIE AI credit response had no numeric data');
+  s.primary_label = `${remaining.toLocaleString('en-US')} credits`;
+  s.details_json = JSON.stringify({measurement_kind:'credits',remaining_credits:remaining,source:'api'});
+}
+
 // ScaleDown: GET /v1/models is a cheap key check. The API exposes no spend, so
 // the card shows a configured monthly budget or "Active".
 async function scaledownSnapshot(config:Record<string,unknown>, s:Snapshot) {
@@ -1078,6 +1095,7 @@ async function cloudSnapshot(env:Env, e:Entry, existing:Snapshot|null, now:Date)
    else if(base==='gemini' && e.kind==='api_key') await geminiSnapshot(config,s);
    else if(base==='elevenlabs' && e.kind==='api_key') await elevenlabsSnapshot(config,s);
    else if(base==='fishaudio' && e.kind==='api_key') await fishAudioSnapshot(config,s);
+   else if(base==='kieai' && e.kind==='api_key') await kieaiSnapshot(config,s);
    else if(base==='scaledown' && e.kind==='api_key') await scaledownSnapshot(config,s);
    else if(base==='raycast' && e.kind==='api_key') await raycastSnapshot(config,s);
    else if(base==='higgsfield-plan' && e.kind==='api_key') await higgsfieldPlanSnapshot(config,s,e.updated_at ?? null);

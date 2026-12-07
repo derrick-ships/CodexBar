@@ -1035,6 +1035,40 @@ describe('native fishaudio template', () => {
   });
 });
 
+describe('native kieai template', () => {
+  it('reads numeric credit balance with Bearer auth without counting as USD', async () => {
+    await seedVault('kieai','kieai','api_key',{secret:'kie-key'});
+    const spy=vi.fn(async()=>Response.json({code:200,msg:'success',data:1080.0}));
+    vi.stubGlobal('fetch', spy);
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    const row=await snapshot('kieai');
+    expect(row.status).toBe('ok');
+    expect(row.remaining_usd).toBeNull();
+    expect(row.primary_label).toBe('1,080 credits');
+    expect(JSON.parse(row.details_json)).toMatchObject({measurement_kind:'credits',remaining_credits:1080,source:'api'});
+    expect(String(spy.mock.calls[0][0])).toBe('https://api.kie.ai/api/v1/chat/credit');
+    expect((spy.mock.calls[0][1] as RequestInit).headers).toMatchObject({Authorization:'Bearer kie-key'});
+    vi.unstubAllGlobals();
+  });
+  it('maps HTTP 200 code 401 and HTTP 401 to a rejected-key message', async () => {
+    await seedVault('kieai','kieai','api_key',{secret:'kie-key'});
+    vi.stubGlobal('fetch', vi.fn(async()=>Response.json({code:401,msg:'Unauthorized'})));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    expect(JSON.parse((await snapshot('kieai')).details_json).error).toBe('KIE AI API key was rejected');
+    vi.stubGlobal('fetch', vi.fn(async()=>new Response('no',{status:401})));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    expect(JSON.parse((await snapshot('kieai')).details_json).error).toBe('KIE AI API key was rejected');
+    vi.unstubAllGlobals();
+  });
+  it('fails cleanly when data is missing or non-numeric', async () => {
+    await seedVault('kieai','kieai','api_key',{secret:'kie-key'});
+    vi.stubGlobal('fetch', vi.fn(async()=>Response.json({code:200,msg:'success',data:null})));
+    await refresh(env, new Date('2025-03-01T12:00:00Z'));
+    expect(JSON.parse((await snapshot('kieai')).details_json).error).toBe('KIE AI credit response had no numeric data');
+    vi.unstubAllGlobals();
+  });
+});
+
 describe('native scaledown template', () => {
   it('validates the key against the models API and shows Active', async () => {
     await seedVault('scaledown','scaledown','api_key',{secret:'sd-key'});

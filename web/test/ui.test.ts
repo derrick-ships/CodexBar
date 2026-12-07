@@ -206,6 +206,7 @@ describe('provider branding', () => {
     expect(brandFor('higgsfield').accent).toBe('#E11D48');
     expect(brandFor('elevenlabs').accent).toBe('#111827');
     expect(brandFor('fishaudio').accent).toBe('#0891B2');
+    expect(brandFor('kieai').accent).toBe('#4F46E5');
     expect(brandFor('scaledown').accent).toBe('#6D28D9');
     expect(brandFor('custom').accent).toBe('#255429');
   });
@@ -330,6 +331,7 @@ describe('provider branding', () => {
       'higgsfield',
       'elevenlabs',
       'fishaudio',
+      'kieai',
       'scaledown',
       'custom',
     ] as const) {
@@ -785,6 +787,7 @@ describe('provider templates', () => {
     'higgsfield',
     'elevenlabs',
     'fishaudio',
+    'kieai',
     'scaledown',
     'commandcode',
     'opencode',
@@ -792,13 +795,13 @@ describe('provider templates', () => {
     'custom',
   ];
 
-  it('ships all 27 templates split into plans and APIs', () => {
+  it('ships all 28 templates split into plans and APIs', () => {
     /* Source order is not render order: the sheet groups plans first. Assert
        the two groups by id, and that together they cover every template once. */
     expect(PLAN_TEMPLATES.map((template) => template.id)).toEqual(PLAN_IDS);
     expect(API_TEMPLATES.map((template) => template.id)).toEqual(API_IDS);
     expect([...PLAN_IDS, ...API_IDS].sort()).toEqual(TEMPLATES.map((template) => template.id).sort());
-    expect(TEMPLATES).toHaveLength(27);
+    expect(TEMPLATES).toHaveLength(28);
     /* Four Mac-sync plans; Gemini, a plan row, saves through the key path. */
     for (const id of ['codex', 'claude', 'grok', 'antigravity'] as const) {
       expect(templateById(id)).toMatchObject({ kind: 'mac_plan', group: 'plan' });
@@ -882,6 +885,7 @@ describe('provider templates', () => {
       raycast: '#FF6363',
       elevenlabs: '#111827',
       fishaudio: '#0891B2',
+      kieai: '#4F46E5',
       scaledown: '#6D28D9',
       commandcode: '#0EA5E9',
       opencode: '#8B5CF6',
@@ -1123,6 +1127,7 @@ describe('provider templates', () => {
       'typesafe',
       'elevenlabs',
       'fishaudio',
+      'kieai',
       'commandcode',
       'opencode',
     ] as const) {
@@ -1182,8 +1187,8 @@ describe('provider templates', () => {
     expect(badBalance.ok).toBe(false);
   });
 
-  it('gives the voice and SLM APIs a key form, and ScaleDown an optional budget', () => {
-    for (const id of ['elevenlabs', 'fishaudio'] as const) {
+  it('gives the voice and media/SLM APIs a key form, and ScaleDown an optional budget', () => {
+    for (const id of ['elevenlabs', 'fishaudio', 'kieai'] as const) {
       const out = str(renderTemplateForm(templateFormFor(id)));
       expect(out).toContain('name="secret"');
       expect((out.match(/<input/g) ?? []).length).toBe(2);
@@ -1202,8 +1207,9 @@ describe('provider templates', () => {
     expect(badBudget.ok).toBe(false);
   });
 
-  it('matches the new voice and SLM aliases in the provider filter', () => {
+  it('matches the new voice, media, and SLM aliases in the provider filter', () => {
     expect(filterTemplates('tts').map((t) => t.id)).toEqual(['elevenlabs', 'fishaudio']);
+    expect(filterTemplates('kie').map((t) => t.id)).toEqual(['kieai']);
     expect(filterTemplates('slm').map((t) => t.id)).toEqual(['scaledown']);
     expect(filterTemplates('jev').map((t) => t.id)).toEqual(['typesafe']);
   });

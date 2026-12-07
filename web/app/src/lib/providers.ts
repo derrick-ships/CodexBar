@@ -27,6 +27,7 @@ export type ProviderKey =
   | 'raycast'
   | 'elevenlabs'
   | 'fishaudio'
+  | 'kieai'
   | 'scaledown'
   | 'custom';
 
@@ -65,6 +66,7 @@ const BRANDS: Record<ProviderKey, ProviderBrand> = {
   raycast: { key: 'raycast', name: 'Raycast', accent: '#FF6363' },
   elevenlabs: { key: 'elevenlabs', name: 'ElevenLabs', accent: '#111827' },
   fishaudio: { key: 'fishaudio', name: 'Fish Audio', accent: '#0891B2' },
+  kieai: { key: 'kieai', name: 'KIE AI', accent: '#4F46E5' },
   scaledown: { key: 'scaledown', name: 'ScaleDown', accent: '#6D28D9' },
   custom: { key: 'custom', name: 'Custom', accent: FOREST },
 };
@@ -109,6 +111,10 @@ const ALIASES: Record<string, ProviderKey> = {
   fishaudio: 'fishaudio',
   'fish-audio': 'fishaudio',
   fish: 'fishaudio',
+  kieai: 'kieai',
+  'kie-ai': 'kieai',
+  'kie.ai': 'kieai',
+  kie: 'kieai',
   scaledown: 'scaledown',
   'scale-down': 'scaledown',
   custom: 'custom',
@@ -279,6 +285,10 @@ const ELEVENLABS =
 const FISHAUDIO =
   'M2.2 12c2.6-3.5 5.8-5.3 9.5-5.3 3.4 0 6 1.3 8 3.9l2.1-2.3v7.4l-2.1-2.3c-2 2.6-4.6 3.9-8 3.9-3.7 0-6.9-1.8-9.5-5.3Zm13.4-.9a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4Z';
 
+/* KIE AI: geometric K paired with a four-point spark, strokes. */
+const KIEAI =
+  'M4.5 4.5v15M4.5 12l6.5-6.5M7.2 9.8l4.8 9.2M17 4.5l1.2 3.3 3.3 1.2-3.3 1.2L17 13.5l-1.2-3.3-3.3-1.2 3.3-1.2Z';
+
 /* ScaleDown: three descending bars under a compression arrow, fill. */
 const SCALEDOWN =
   'M4 4.4h16v2.2H4Zm3 4h10v2.2H7Zm3 4h4v2.2h-4Zm-1.4 5.2h1.9v2.7h2.2l-3.2 2.6-3.2-2.6h2.3Z';
@@ -379,6 +389,8 @@ export function providerMark(key: ProviderKey, size = 20): Html {
       return fillMark(`<path d="${ELEVENLABS}"/>`, size);
     case 'fishaudio':
       return fillMark(`<path fill-rule="evenodd" clip-rule="evenodd" d="${FISHAUDIO}"/>`, size);
+    case 'kieai':
+      return strokeMark(`<path d="${KIEAI}"/>`, size, { strokeWidth: 2.1 });
     case 'scaledown':
       return fillMark(`<path fill-rule="evenodd" clip-rule="evenodd" d="${SCALEDOWN}"/>`, size);
     case 'custom':

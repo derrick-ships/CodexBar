@@ -935,6 +935,7 @@ const PROVIDER_KEY_TYPES = new Set([
   "brightdata",
   "elevenlabs",
   "fishaudio",
+  "kieai",
   "scaledown",
   "typesafe",
   "exa",
@@ -1065,6 +1066,22 @@ export function fishaudioKeySnapshot(entry, root, pkg = null) {
       remaining_usd: round2(remaining),
       cumulative_top_up: Number.isFinite(topUp) ? round2(topUp) : null,
     }),
+  });
+}
+
+export function kieaiKeySnapshot(entry, root) {
+  const code = numeric(root?.code);
+  if (code === 401 || code === 403) throw new SyncError("KIE AI API key rejected");
+  if (code === 429) throw new SyncError("Rate limited — retrying next cycle");
+  if (code !== null && code !== 200) throw new SyncError(`KIE AI error (${code})`);
+  const remaining = numeric(root?.data);
+  if (!Number.isFinite(remaining) || remaining < 0) {
+    throw new SyncError("KIE AI credit response had no numeric data");
+  }
+  return providerKeyRow(entry, {
+    primary_label: `${trimNumber(remaining)} credits`,
+    measurement_kind: "credits",
+    details_json: JSON.stringify({ remaining_credits: round2(remaining), source: "kieai" }),
   });
 }
 
@@ -1205,6 +1222,12 @@ export async function collectProviderKey(entry, signal, fetchImpl = fetch) {
         // Package detail only enriches the limit; wallet credit alone is enough.
       }
       return fishaudioKeySnapshot(entry, root, pkg);
+    }
+    case "kieai": {
+      const response = await providerKeyResponse(fetchImpl, "https://api.kie.ai/api/v1/chat/credit", bearer, signal);
+      if (response.status === 401 || response.status === 403) throw new SyncError("KIE AI API key rejected");
+      if (response.status === 429) throw new SyncError("Rate limited — retrying next cycle");
+      return kieaiKeySnapshot(entry, await providerKeyJson(response, "KIE AI credits"));
     }
     case "scaledown": {
       const response = await providerKeyResponse(fetchImpl, "https://api.scaledown.ai/v1/models", { "x-api-key": secret }, signal);

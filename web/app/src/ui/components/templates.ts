@@ -28,6 +28,7 @@ export type TemplateId =
   | 'raycast'
   | 'elevenlabs'
   | 'fishaudio'
+  | 'kieai'
   | 'scaledown'
   | 'commandcode'
   | 'opencode'
@@ -292,6 +293,17 @@ export const TEMPLATES: ProviderTemplate[] = [
     defaults: {},
     keyHint: 'From fish.audio; shows the remaining API credit wallet.',
     aliases: ['voice', 'tts'],
+  },
+  {
+    id: 'kieai',
+    key: 'kieai',
+    title: 'KIE AI',
+    group: 'api',
+    kind: 'api_key',
+    providerId: 'kieai',
+    defaults: {},
+    keyHint: 'From kie.ai/api-key; shows remaining API credits.',
+    aliases: ['kie', 'kie.ai', 'video', 'image', 'music', 'veo', 'suno'],
   },
   {
     id: 'scaledown',
@@ -800,6 +812,7 @@ export function renderTemplateForm(state: TemplateFormState): Html {
           'brightdata',
           'elevenlabs',
           'fishaudio',
+          'kieai',
           'commandcode',
           'opencode',
         )
