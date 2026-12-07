@@ -1,4 +1,4 @@
-import { attr, html, type Html } from '../../lib/html';
+import { attr, html, raw, type Html } from '../../lib/html';
 import { icons } from '../../lib/icons';
 import { relativeTime } from '../../lib/format';
 import { baseProviderId, brandFor, providerMark } from '../../lib/providers';
@@ -134,9 +134,11 @@ function renderToken(token: DeviceToken): Html {
   `;
 }
 
-export function renderSettings(state: SettingsState, layout?: Html): Html {
+export function renderSettings(state: SettingsState, layout?: Html, background = false): Html {
+  const mainId = background ? '' : ' id="main"';
   return html`
-    <main class="settings" id="main">
+    <main class="settings"${raw(mainId)}>
+      <h1 class="settings-title">Settings</h1>
       <section class="section">
         <h2 class="section-title">Connected Providers</h2>
         ${state.entryError ? html`<p class="form-error" role="alert">${icons.warning()}${state.entryError}</p>` : null}

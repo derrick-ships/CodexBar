@@ -27,6 +27,7 @@ export interface TemplateFormScreen {
   template: ProviderTemplate;
   form: TemplateFormState;
   editing: VaultEntry | null;
+  targetProviderId?: string;
 }
 
 export interface ConnectMacScreen {
@@ -42,6 +43,7 @@ export interface OAuthScreen {
   template: ProviderTemplate;
   signIn: OAuthState;
   editing?: VaultEntry;
+  targetProviderId?: string;
 }
 
 /** Single-field token entry for Grok Plan. */
@@ -50,6 +52,7 @@ export interface GrokTokenScreen {
   template: ProviderTemplate;
   form: GrokTokenState;
   editing?: VaultEntry;
+  targetProviderId?: string;
 }
 
 export type AppScreen =
@@ -89,6 +92,8 @@ export interface NewSecret {
 
 export interface AppState {
   screen: AppScreen;
+  /** Where cancelling an Add/Edit sheet should return ("dashboard" or "settings"). */
+  returnScreen: 'dashboard' | 'settings';
   theme: Theme;
   dashboard: DashboardResponse | null;
   dashboardError: string | null;
@@ -112,8 +117,22 @@ export type AppEvent =
   | { type: 'REFRESH_FINISHED' }
   | { type: 'REFRESH_FAILED'; message: string }
   | { type: 'OPEN_TEMPLATES' }
-  | { type: 'PICK_TEMPLATE'; id: TemplateId; workerUrl: string; editing?: VaultEntry }
-  | { type: 'EDIT_TEMPLATE'; template: ProviderTemplate; form: TemplateFormState; entry: VaultEntry | null }
+  | {
+      type: 'PICK_TEMPLATE';
+      id: TemplateId;
+      workerUrl: string;
+      editing?: VaultEntry;
+      accountName?: string;
+      targetProviderId?: string;
+      macSyncNotice?: string | null;
+    }
+  | {
+      type: 'EDIT_TEMPLATE';
+      template: ProviderTemplate;
+      form: TemplateFormState;
+      entry: VaultEntry | null;
+      targetProviderId?: string;
+    }
   | { type: 'OPEN_SETTINGS' }
   | { type: 'CLOSE_FLOW' }
   | { type: 'SET_TEMPLATE_FORM'; form: TemplateFormState }
@@ -133,6 +152,7 @@ export type AppEvent =
 export function initialAppState(theme: Theme, offline: boolean): AppState {
   return {
     screen: { kind: 'loading' },
+    returnScreen: 'dashboard',
     theme,
     dashboard: null,
     dashboardError: null,
@@ -163,6 +183,7 @@ function signedOut(state: AppState): AppState {
   return {
     ...state,
     screen: { kind: 'gate', error: null },
+    returnScreen: 'dashboard',
     dashboard: null,
     dashboardError: null,
     dashboardConfirmed: false,
@@ -179,13 +200,39 @@ export function formScreen(
   template: ProviderTemplate,
   form: TemplateFormState,
   entry: VaultEntry | null = null,
+  targetProviderId?: string,
 ): TemplateFormScreen {
-  return { kind: 'template-form', template, form, editing: entry };
+  return {
+    kind: 'template-form',
+    template,
+    form,
+    editing: entry,
+    ...(targetProviderId ? { targetProviderId } : {}),
+  };
 }
 
 /** Build the Connect Mac screen for a plan template. */
-export function connectScreen(template: ProviderTemplate, connect: ConnectMacState): ConnectMacScreen {
-  return { kind: 'connect-mac', template, connect };
+export function connectScreen(
+  template: ProviderTemplate,
+  connect: ConnectMacState,
+  providerId?: string,
+): ConnectMacScreen {
+  return { kind: 'connect-mac', template, connect, ...(providerId ? { providerId } : {}) };
+}
+
+/** Determine where closing an overlay sheet should return. */
+function flowReturnScreen(state: AppState): 'dashboard' | 'settings' {
+  if (state.screen.kind === 'settings') return 'settings';
+  if (
+    state.screen.kind === 'templates' ||
+    state.screen.kind === 'template-form' ||
+    state.screen.kind === 'connect-mac' ||
+    state.screen.kind === 'oauth' ||
+    state.screen.kind === 'grok-token'
+  ) {
+    return state.returnScreen;
+  }
+  return 'dashboard';
 }
 
 /** Build the direct mobile OAuth screen for a plan provider. */
@@ -242,33 +289,71 @@ export function reduceState(state: AppState, event: AppEvent): AppState {
 
     case 'OPEN_TEMPLATES':
       /* The + button always lands on the full grid, with or without providers. */
-      return { ...state, screen: { kind: 'templates' } };
+      return { ...state, returnScreen: flowReturnScreen(state), screen: { kind: 'templates' } };
 
     case 'PICK_TEMPLATE': {
       const template = templateById(event.id);
       if (!template) return state;
+      const returnScreen = flowReturnScreen(state);
+      const accountName = event.editing?.label.split(' · ').slice(1).join(' · ') ?? event.accountName ?? '';
+      const macSyncNotice = event.macSyncNotice ?? null;
       /* Mac-only plans (Antigravity) skip straight to a sync code. */
       if (template.id === 'antigravity') {
-        return { ...state, screen: connectScreen(template, connectMacFor(template.id, event.workerUrl)) };
+        return {
+          ...state,
+          returnScreen,
+          screen: connectScreen(template, connectMacFor(template.id, event.workerUrl), event.targetProviderId),
+        };
       }
       /* Only a Mac-plan row signs in. Plan-grouped rows that save a key or a
          typed balance (Gemini, Raycast, Higgsfield Plan) take their own form;
          routing on the group alone would send them down the OAuth path. */
       if (template.kind === 'mac_plan' && template.group === 'plan') {
         /* Plan taps go straight to mobile sign-in: the Mac is never required. */
-        const accountName = event.editing?.label.split(' · ').slice(1).join(' · ') ?? '';
         if (template.id === 'grok') {
           const screen = grokTokenScreen(template);
-          return { ...state, screen: { ...screen, editing: event.editing, form: { ...screen.form, accountName } } };
+          return {
+            ...state,
+            returnScreen,
+            screen: {
+              ...screen,
+              editing: event.editing,
+              ...(event.targetProviderId ? { targetProviderId: event.targetProviderId } : {}),
+              form: { ...screen.form, accountName, ...(macSyncNotice ? { macSyncNotice } : {}) },
+            },
+          };
         }
         const screen = oauthScreen(template);
-        return { ...state, screen: { ...screen, editing: event.editing, signIn: { ...screen.signIn, accountName } } };
+        return {
+          ...state,
+          returnScreen,
+          screen: {
+            ...screen,
+            editing: event.editing,
+            ...(event.targetProviderId ? { targetProviderId: event.targetProviderId } : {}),
+            signIn: { ...screen.signIn, accountName, ...(macSyncNotice ? { macSyncNotice } : {}) },
+          },
+        };
       }
-      return { ...state, screen: formScreen(template, templateFormFor(event.id)) };
+      const form = templateFormFor(event.id);
+      return {
+        ...state,
+        returnScreen,
+        screen: formScreen(
+          template,
+          { ...form, ...(accountName ? { accountName } : {}), ...(macSyncNotice ? { macSyncNotice } : {}) },
+          null,
+          event.targetProviderId,
+        ),
+      };
     }
 
     case 'EDIT_TEMPLATE':
-      return { ...state, screen: formScreen(event.template, event.form, event.entry) };
+      return {
+        ...state,
+        returnScreen: flowReturnScreen(state),
+        screen: formScreen(event.template, event.form, event.entry, event.targetProviderId),
+      };
 
     case 'SET_TEMPLATE_FORM':
       if (state.screen.kind !== 'template-form') return state;
@@ -301,10 +386,13 @@ export function reduceState(state: AppState, event: AppEvent): AppState {
     }
 
     case 'OPEN_SETTINGS':
-      return { ...state, screen: { kind: 'settings' } };
+      return { ...state, returnScreen: 'dashboard', screen: { kind: 'settings' } };
 
     case 'CLOSE_FLOW':
-      return { ...state, screen: { kind: 'dashboard' } };
+      if (state.screen.kind === 'settings') {
+        return { ...state, returnScreen: 'dashboard', screen: { kind: 'dashboard' } };
+      }
+      return { ...state, returnScreen: 'dashboard', screen: { kind: state.returnScreen } };
 
     case 'SET_SETTINGS':
       return { ...state, settings: event.settings, settingsLoaded: event.loaded ?? state.settingsLoaded };

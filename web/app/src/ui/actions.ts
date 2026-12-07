@@ -27,6 +27,7 @@ export interface ClickHandlers {
   toggleHideModel(model: string): void;
   toggleHideAccount(providerId: string): void;
   clearHidden(): void;
+  undoHide(): void;
   /** Narrow the dashboard to one saved tag, or null for every account. */
   filterTag(tag: string | null): void;
   addEntry(): void;
@@ -132,6 +133,9 @@ export function handleClick(target: ActionTarget | null, handlers: ClickHandlers
     }
     case 'clear-hidden':
       handlers.clearHidden();
+      return true;
+    case 'undo-hide':
+      handlers.undoHide();
       return true;
     case 'filter-tag': {
       /* An empty data-tag is the "All" chip, which is a value, not a failure. */

@@ -8,6 +8,8 @@ export interface SummaryContext {
   offline?: boolean;
   /** The dashboard has not been confirmed by the current request. */
   cached?: boolean;
+  /** Fresh cached readings are shown while background revalidation runs. */
+  updating?: boolean;
   /** Active view label when rendered inside the organized dashboard shell. */
   viewName?: string;
   /** Accounts currently auto-hidden because their quota/balance ran out. */
@@ -96,7 +98,7 @@ export function renderSummary(summary: DashboardSummary, context: SummaryContext
 
     if (context.viewName) {
       if (ready > 0 && measured.length > 0) {
-        facts.push(`${ready} ${ready === 1 ? 'plan' : 'plans'} ready`);
+        facts.push(`${ready} ${ready === 1 ? 'account' : 'accounts'} ready`);
       }
       if (exhaustedHidden > 0) {
         facts.push(`${exhaustedHidden} exhausted hidden until reset`);
@@ -119,7 +121,7 @@ export function renderSummary(summary: DashboardSummary, context: SummaryContext
       if (snapshots.length === 0 && exhaustedHidden > 0) value = 'All matching exhausted';
       else if (snapshots.length === 0) value = 'No accounts in view';
       else if (measured.length > 0 && ready === 0 && exhausted > 0 && snapshots.length === quotas.length) {
-        value = 'All plans exhausted';
+        value = 'All accounts exhausted';
       }
 
       reading = { title: context.viewName, value, facts };
@@ -131,7 +133,7 @@ export function renderSummary(summary: DashboardSummary, context: SummaryContext
       reading = ready > 0
         ? {
             title: 'Quota overview',
-            value: `${ready} of ${measured.length} ${measured.length === 1 ? 'plan' : 'plans'} ready`,
+            value: `${ready} of ${measured.length} ${measured.length === 1 ? 'account' : 'accounts'} ready`,
             facts,
           }
         : {
@@ -146,25 +148,28 @@ export function renderSummary(summary: DashboardSummary, context: SummaryContext
     } else {
       reading = { title: 'Account readings', value: reporting };
     }
-
-    const hiddenExhaustedTotal = exhaustedHidden + exhaustedPoolsHidden;
-    if (hiddenExhaustedTotal > 0) {
-      reading.action = html`<button type="button" class="summary-action" data-action="toggle-auto-hide">Show exhausted (${hiddenExhaustedTotal})</button>`;
-    }
   }
 
   const successfulSyncs = [summary.last_cloud_refresh_at, summary.last_mac_sync_at]
     .filter((date): date is string => date !== null && Number.isFinite(Date.parse(date)));
   const lastSync = successfulSyncs.sort((a, b) => Date.parse(b) - Date.parse(a))[0];
-  const syncLabel = context.offline ? 'Offline' : lastSync ? updatedAgo(lastSync, now) : 'No sync yet';
+  const updating = Boolean(!saved && context.updating);
+  const syncLabel = context.offline
+    ? 'Offline'
+    : updating
+      ? 'Updating...'
+      : lastSync
+        ? updatedAgo(lastSync, now)
+        : 'No sync yet';
+  const syncState = context.offline ? 'offline' : saved ? 'cached' : updating ? 'updating' : 'live';
 
   return html`
     <section class="card summary" aria-labelledby="summary-label summary-value">
       <div class="summary-head">
         <span class="summary-kicker">
-          <h2 class="summary-label" id="summary-label">${reading.title}</h2>
+          <h1 class="summary-label" id="summary-label">${reading.title}</h1>
         </span>
-        <p class="summary-meta" data-sync="${context.offline ? 'offline' : saved ? 'cached' : 'live'}">
+        <p class="summary-meta" data-sync="${syncState}">
           ${!saved && reading.value !== reporting ? html`<span>${reporting}</span> ` : null}<span data-sync-age>${syncLabel}</span>
         </p>
       </div>

@@ -5,6 +5,7 @@ import {
   type ResolvedDashboardView,
 } from '../../lib/dashboard-views';
 import { attr, html, type Html } from '../../lib/html';
+import { icons } from '../../lib/icons';
 import { accountSlug, brandFor, providerDisplayName } from '../../lib/providers';
 import type { Snapshot } from '../../lib/types';
 
@@ -30,7 +31,11 @@ export function renderTagFilter(layout: DashboardLayout, selected: string | null
   </div>`;
 }
 
-export function renderOrganizePanel(view: ResolvedDashboardView, layout: DashboardLayout): Html {
+export function renderOrganizePanel(
+  view: ResolvedDashboardView,
+  layout: DashboardLayout,
+  viewError: string | null = null,
+): Html {
   const customViews = layout.views ?? [];
   const hasManualHides = view.manualHiddenCount > 0 || view.manualHidden.length > 0;
   return html`
@@ -54,7 +59,7 @@ export function renderOrganizePanel(view: ResolvedDashboardView, layout: Dashboa
 
       <div class="organize-section">
         <h3 class="organize-title">Saved views</h3>
-        <form data-form="save-view" class="organize-view-form">
+        <form data-form="save-view" class="organize-view-form" novalidate>
           <label class="organize-view-field">
             <span class="sr-only">Save current filters as view</span>
             <input
@@ -64,10 +69,12 @@ export function renderOrganizePanel(view: ResolvedDashboardView, layout: Dashboa
               maxlength="40"
               autocomplete="off"
               placeholder="Save current filters as view"
+              ${attr(viewError && 'aria-invalid="true" aria-describedby="save-view-error"')}
             >
           </label>
           <button class="btn btn-secondary btn-sm">Save view</button>
         </form>
+        ${viewError ? html`<p class="form-error" id="save-view-error" role="alert">${icons.warning()}${viewError}</p>` : null}
         ${customViews.length ? html`
           <div class="organize-chips" role="group" aria-label="Delete saved views">
             ${customViews.map((item) => html`
@@ -166,11 +173,11 @@ export function renderViewBar(
   view: ResolvedDashboardView,
   layout: DashboardLayout,
   organizeOpen = false,
+  viewError: string | null = null,
 ): Html {
   const hiddenExhaustedTotal = view.exhaustedHidden.length + view.exhaustedPoolsHiddenCount;
-  const autoHideLabel = view.autoHideExhausted
-    ? (hiddenExhaustedTotal > 0 ? `Hide exhausted (${hiddenExhaustedTotal})` : 'Hide exhausted')
-    : 'Show exhausted';
+  const autoHideLabel =
+    view.autoHideExhausted && hiddenExhaustedTotal > 0 ? `Hide exhausted (${hiddenExhaustedTotal})` : 'Hide exhausted';
   const organizeLabel = view.manualHiddenCount > 0 ? `Organize (${view.manualHiddenCount} hidden)` : 'Organize';
 
   return html`
@@ -203,8 +210,22 @@ export function renderViewBar(
           >${organizeLabel}</button>
         </div>
       </div>
-      ${organizeOpen ? renderOrganizePanel(view, layout) : null}
+      ${organizeOpen ? renderOrganizePanel(view, layout, viewError) : null}
     </section>
+  `;
+}
+
+export interface UndoBanner {
+  message: string;
+  label?: string;
+}
+
+export function renderUndoToast(banner: UndoBanner): Html {
+  return html`
+    <div class="undo-toast" role="status">
+      <span class="undo-toast-text">${banner.message}</span>
+      <button type="button" class="btn btn-secondary btn-sm" data-action="undo-hide">${banner.label ?? 'Undo'}</button>
+    </div>
   `;
 }
 
@@ -217,7 +238,7 @@ export function renderEmptyViewState(
     const count = view.exhaustedHidden.length;
     return html`
       <section class="card view-empty" aria-labelledby="exhausted-empty-title">
-        <h1 id="exhausted-empty-title">All matching accounts are exhausted</h1>
+        <h2 id="exhausted-empty-title">All matching accounts are exhausted</h2>
         <p class="hint">${count} ${count === 1 ? 'account is' : 'accounts are'} hidden until usage resets.</p>
         <div class="view-empty-actions">
           <button type="button" class="btn btn-secondary btn-sm" data-action="toggle-auto-hide">Show exhausted</button>
@@ -239,7 +260,7 @@ export function renderEmptyViewState(
   if (view.filterCategories.length > 0) {
     return html`
       <section class="card view-empty" aria-labelledby="view-empty-title">
-        <h1 id="view-empty-title">No accounts match this view</h1>
+        <h2 id="view-empty-title">No accounts match this view</h2>
         <p class="hint">Choose another view or adjust hidden items.</p>
         <div class="view-empty-actions">
           <button type="button" class="btn btn-secondary btn-sm" data-action="select-view" data-view-id="available">Show Available</button>
@@ -251,7 +272,7 @@ export function renderEmptyViewState(
 
   return html`
     <section class="card view-empty" aria-labelledby="all-hidden-title">
-      <h1 id="all-hidden-title">All accounts are hidden</h1>
+      <h2 id="all-hidden-title">All accounts are hidden</h2>
       <p class="hint">Hidden accounts stay connected and keep syncing.</p>
       <div class="view-empty-actions">
         ${view.manualHiddenCount > 0 ? html`<button type="button" class="btn btn-secondary btn-sm" data-action="clear-hidden">Show all hidden</button>` : null}

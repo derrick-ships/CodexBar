@@ -127,6 +127,32 @@ export function writeIdentity(storage: StorageLike | null, identity: string | nu
   }
 }
 
+/** Maximum age for cached readings to keep live styling while background revalidation finishes. */
+export const CACHE_REVALIDATE_FRESH_MS = 15 * 60_000;
+
+/**
+ * True when cached dashboard readings were synced recently enough that an
+ * in-flight background refresh should show "Updating..." rather than
+ * flashing every reading as unconfirmed or "Last known".
+ */
+export function isFreshCachedDashboard(
+  data: DashboardResponse | null,
+  now = Date.now(),
+  maxAgeMs = CACHE_REVALIDATE_FRESH_MS,
+): boolean {
+  if (!data) return false;
+  let latestMs = Number.NEGATIVE_INFINITY;
+  const consider = (iso: string | null | undefined): void => {
+    if (!iso) return;
+    const ms = Date.parse(iso);
+    if (Number.isFinite(ms) && ms > latestMs) latestMs = ms;
+  };
+  consider(data.summary.last_mac_sync_at);
+  consider(data.summary.last_cloud_refresh_at);
+  for (const row of data.snapshots) consider(row.updated_at);
+  return latestMs !== Number.NEGATIVE_INFINITY && latestMs <= now + 60_000 && now - latestMs <= maxAgeMs;
+}
+
 /** Sign-out clears every browser-local record tied to the signed-in user. */
 export function clearAccountScopedData(storage: StorageLike | null): void {
   try {

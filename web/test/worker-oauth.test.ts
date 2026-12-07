@@ -182,11 +182,25 @@ describe('Cloud error never clobbers a fresh Mac snapshot', () => {
   const seedMac=(updatedAt:string)=>db.prepare("INSERT INTO snapshots (provider_id,display_name,source,status,remaining_usd,updated_at) VALUES ('openrouter','OpenRouter','mac','ok',42,?)").bind(updatedAt).run();
   const failFetch=()=>vi.stubGlobal('fetch', vi.fn(async()=>new Response('boom',{status:500})));
 
-  it('keeps a healthy mac snapshot updated within 15 minutes', async () => {
+  it('keeps a healthy mac snapshot updated within 15 minutes without calling cloud or counting a failure', async () => {
+    await seedVault('openrouter','api_key',{secret:'fake'},'OpenRouter');
+    await seedMac(new Date(Date.now() - 10 * 60_000).toISOString());
+    const fetchSpy = vi.fn(async()=>new Response('boom',{status:500}));
+    vi.stubGlobal('fetch', fetchSpy);
+    const outcome = await refresh(env, new Date());
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(outcome.providerFailures).toBe(0);
+    const snap = await snapshot('openrouter');
+    expect(snap).toMatchObject({source:'mac',status:'ok',remaining_usd:42});
+    vi.unstubAllGlobals();
+  });
+  it('returns skipped with zero providerFailures when a forced cloud error hits the Mac-fresh SQL guard', async () => {
     await seedVault('openrouter','api_key',{secret:'fake'},'OpenRouter');
     await seedMac(new Date(Date.now() - 10 * 60_000).toISOString());
     failFetch();
-    await refresh(env, new Date());
+    const outcome = await refresh(env, new Date(), 'openrouter');
+    expect(outcome.providerFailures).toBe(0);
+    expect(outcome.skipped).toBe(1);
     const snap = await snapshot('openrouter');
     expect(snap).toMatchObject({source:'mac',status:'ok',remaining_usd:42});
     vi.unstubAllGlobals();

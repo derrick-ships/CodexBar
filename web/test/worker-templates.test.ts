@@ -849,7 +849,7 @@ describe('native scrapecreators template', () => {
     await refresh(env, new Date('2025-03-01T12:00:00Z'));
     const row=await snapshot('scrapecreators');
     expect(row.status).toBe('ok');
-    expect(row.primary_label).toBe('4820 credits');
+    expect(row.primary_label).toBe('4,820 credits');
     expect((spy.mock.calls[0][1] as RequestInit).headers).toMatchObject({'x-api-key':'sc'});
     vi.unstubAllGlobals();
   });
@@ -863,7 +863,7 @@ describe('native serper template', () => {
     await refresh(env, new Date('2025-03-01T12:00:00Z'));
     const row=await snapshot('serper');
     expect(row.status).toBe('ok');
-    expect(row.primary_label).toBe('2500 credits');
+    expect(row.primary_label).toBe('2,500 credits');
     expect(JSON.parse(row.details_json).rateLimit).toEqual({limit:2500,used:0});
     expect((spy.mock.calls[0][1] as RequestInit).headers).toMatchObject({'X-API-KEY':'ser'});
     vi.unstubAllGlobals();

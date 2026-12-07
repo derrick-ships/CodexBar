@@ -72,17 +72,57 @@ const POOL_WINDOW_META: Record<string, { order: number; label: string }> = {
   monthly: { order: 2, label: 'Monthly' },
 };
 
+/** Parse structured window entries like Open Design's `five_hour` / `weekly`. */
+function parseStructuredWindow(id: string, label: string, raw: unknown): QuotaWindow | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const disabled = rec.disabled === true;
+  const rawPct =
+    typeof rec.remaining_percent === 'number' && Number.isFinite(rec.remaining_percent)
+      ? rec.remaining_percent
+      : typeof rec.percent === 'number' && Number.isFinite(rec.percent)
+        ? rec.percent
+        : typeof rec.used_percent === 'number' && Number.isFinite(rec.used_percent)
+          ? 100 - rec.used_percent
+          : null;
+  const remaining = disabled ? null : clampPercent(rawPct);
+  if (!disabled && remaining === null) return null;
+  const resetCandidate =
+    typeof rec.reset_at === 'string'
+      ? rec.reset_at
+      : typeof rec.resets_at === 'string'
+        ? rec.resets_at
+        : '';
+  const rawReset = resetCandidate.trim();
+  const resetMs = rawReset ? Date.parse(rawReset) : NaN;
+  const reset_at = Number.isFinite(resetMs) && resetMs > 0 ? rawReset : null;
+  return { id, label, remaining_percent: remaining, reset_at, disabled };
+}
+
 /**
- * Grouped quota pools (for example Antigravity's Gemini vs Claude/GPT limits)
- * parsed from `details_json.groups`. Only activates when multiple pools or
- * windows are reported so single-window plans keep the compact single bar.
+ * Grouped quota pools (for example Antigravity's Gemini vs Claude/GPT limits
+ * or Open Design's 5-hour + Weekly windows) parsed from `details_json`. Only
+ * activates when multiple pools or windows are reported so single-window
+ * plans keep the compact single bar.
  */
 export function quotaPools(snapshot: Snapshot): QuotaPool[] {
   if (snapshot.measurement_kind !== 'quota' && (snapshot.remaining_usd !== null || snapshot.limit_usd !== null)) {
     return [];
   }
-  const rawGroups = parsedDetails(snapshot)?.groups;
-  if (!Array.isArray(rawGroups) || rawGroups.length === 0) return [];
+  const details = parsedDetails(snapshot);
+  const rawGroups = details?.groups;
+  if (!Array.isArray(rawGroups) || rawGroups.length === 0) {
+    const structured: QuotaWindow[] = [];
+    for (const [key, id, label] of [
+      ['five_hour', '5h', '5-hour'],
+      ['weekly', 'weekly', 'Weekly'],
+      ['monthly', 'monthly', 'Monthly'],
+    ] as const) {
+      const win = parseStructuredWindow(id, label, details?.[key]);
+      if (win) structured.push(win);
+    }
+    return structured.length >= 2 ? [{ name: '', accent: null, windows: structured }] : [];
+  }
 
   const grouped = new Map<string, Array<QuotaWindow & { order: number }>>();
   for (const item of rawGroups) {

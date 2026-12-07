@@ -84,6 +84,199 @@ function formatDetailValue(value: unknown): string {
   return JSON.stringify(value);
 }
 
+const SUPPRESSED_DETAIL_KEYS = new Set([
+  'measurement_kind',
+  'rate_limited',
+  'retry_at',
+  'currency',
+  'window',
+  'groups',
+  'account_email',
+  'manual',
+  'verified',
+  'error',
+  'exponent',
+  'workspace_id',
+  'unit',
+]);
+
+const DETAIL_KEY_LABELS: Record<string, string> = {
+  used_usd: 'Used',
+  limit_usd: 'Limit',
+  spent_usd: 'Spent',
+  budget_usd: 'Budget',
+  balance_usd: 'Balance',
+  available_usd: 'Available',
+  spent_30d_usd: 'Spent (30d)',
+  monthly_budget_usd: 'Monthly budget',
+  monthly_limit_usd: 'Monthly limit',
+  primary_used: '5-hour used',
+  secondary_used: 'Weekly used',
+  five_hour: '5-hour',
+  weekly: 'Weekly',
+  monthly: 'Monthly',
+  five_hour_left: '5-hour left',
+  seven_day_left: 'Weekly left',
+  remaining_credits: 'Remaining credits',
+  limit_credits: 'Credit limit',
+  monthly_credits: 'Monthly credits',
+  monthly_budget: 'Monthly budget',
+  character_count: 'Characters used',
+  character_limit: 'Character limit',
+  remaining_chars: 'Characters left',
+  key_spent: 'Key spent',
+  keySpent: 'Key spent',
+  pending_costs: 'Pending costs',
+  cumulative_top_up: 'Total top-ups',
+  available_credit: 'Available credit',
+  package_balance: 'Package balance',
+  package_total: 'Package total',
+  package_finished_at: 'Package expires',
+  reported_at: 'Reported',
+  renewal_at: 'Renews on',
+  reset_at: 'Resets',
+  resets_at: 'Resets',
+  cycle_label: 'Cycle',
+};
+
+const USD_DETAIL_KEYS = new Set([
+  'used_usd',
+  'limit_usd',
+  'spent_usd',
+  'budget_usd',
+  'balance_usd',
+  'available_usd',
+  'spent_30d_usd',
+  'monthly_budget_usd',
+  'monthly_limit_usd',
+  'spent',
+  'balance',
+  'reserved',
+  'key_spent',
+  'keySpent',
+  'total_usage',
+  'pending_costs',
+  'cumulative_top_up',
+  'available_credit',
+]);
+
+const PERCENT_DETAIL_KEYS = new Set([
+  'primary_used',
+  'secondary_used',
+  'five_hour_left',
+  'seven_day_left',
+  'remaining_percent',
+  'used_percent',
+]);
+
+const STRUCTURED_WINDOW_KEYS = new Set(['five_hour', 'weekly', 'monthly']);
+
+const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
+
+function formatNumberLocale(value: number): string {
+  return Number.isInteger(value)
+    ? value.toLocaleString('en-US')
+    : value.toLocaleString('en-US', { maximumFractionDigits: 2 });
+}
+
+function formatMoneyForSnapshot(value: number, snapshot: Snapshot): string {
+  if (snapshot.currency && snapshot.currency !== 'USD') {
+    return `${formatNumberLocale(value)} ${snapshot.currency}`;
+  }
+  return money(value);
+}
+
+function formatStructuredWindowDetail(raw: Record<string, unknown>, unit: string | null): string | null {
+  const parts: string[] = [];
+  if (raw.disabled === true) parts.push('Disabled');
+  const rawPct =
+    typeof raw.remaining_percent === 'number' && Number.isFinite(raw.remaining_percent)
+      ? raw.remaining_percent
+      : typeof raw.percent === 'number' && Number.isFinite(raw.percent)
+        ? raw.percent
+        : typeof raw.used_percent === 'number' && Number.isFinite(raw.used_percent)
+          ? 100 - raw.used_percent
+          : null;
+  if (rawPct !== null) parts.push(`${percent(rawPct)} left`);
+  const used = typeof raw.used === 'number' && Number.isFinite(raw.used) ? raw.used : null;
+  const limit = typeof raw.limit === 'number' && Number.isFinite(raw.limit) ? raw.limit : null;
+  if (used !== null && limit !== null) {
+    const unitSuffix = unit ? ` ${unit}` : '';
+    parts.push(`${formatNumberLocale(used)} / ${formatNumberLocale(limit)}${unitSuffix}`);
+  }
+  const resetRaw =
+    typeof raw.reset_at === 'string' ? raw.reset_at : typeof raw.resets_at === 'string' ? raw.resets_at : null;
+  const absReset = resetAbsolute(resetRaw);
+  if (absReset) parts.push(`Resets ${absReset}`);
+  return parts.length ? parts.join(' · ') : null;
+}
+
+function formatHumanDetailValue(key: string, value: unknown, snapshot: Snapshot, unit: string | null): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return null;
+    if (PERCENT_DETAIL_KEYS.has(key) || key.endsWith('_percent') || key.endsWith('_used')) {
+      return percent(value);
+    }
+    if (
+      USD_DETAIL_KEYS.has(key) ||
+      key.endsWith('_usd') ||
+      (key === 'total_credits' && (snapshot.currency === 'USD' || snapshot.measurement_kind === 'balance'))
+    ) {
+      return formatMoneyForSnapshot(value, snapshot);
+    }
+    return formatNumberLocale(value);
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    if (key.endsWith('_at') || key === 'reset_at' || key === 'resets_at' || ISO_TIMESTAMP_RE.test(trimmed)) {
+      return resetAbsolute(trimmed) ?? trimmed;
+    }
+    return trimmed;
+  }
+  if (Array.isArray(value)) {
+    const items = value
+      .map((item) => (typeof item === 'string' || typeof item === 'number' ? String(item) : null))
+      .filter((item): item is string => Boolean(item));
+    return items.length ? items.join(', ') : null;
+  }
+  if (typeof value === 'object') {
+    const rec = value as Record<string, unknown>;
+    if (STRUCTURED_WINDOW_KEYS.has(key)) {
+      return formatStructuredWindowDetail(rec, unit);
+    }
+    const entries = Object.entries(rec)
+      .map(([subKey, subVal]) => {
+        const formatted = formatHumanDetailValue(subKey, subVal, snapshot, unit);
+        return formatted ? `${DETAIL_KEY_LABELS[subKey] ?? prettifyKey(subKey)}: ${formatted}` : null;
+      })
+      .filter((item): item is string => Boolean(item));
+    return entries.length ? entries.join(' · ') : null;
+  }
+  return String(value);
+}
+
+/** Format snapshot `details_json` into clean, human-readable rows for card expansion. */
+export function cardDetailRows(snapshot: Snapshot): DetailRow[] {
+  const details = parsedDetails(snapshot);
+  if (!details) return [];
+  const unit = detailString(details, 'unit');
+  const rows: DetailRow[] = [];
+  for (const [key, rawValue] of Object.entries(details)) {
+    if (SUPPRESSED_DETAIL_KEYS.has(key)) continue;
+    if (key === 'limit_usd' && snapshot.limit_usd !== null) continue;
+    const formatted = formatHumanDetailValue(key, rawValue, snapshot, unit);
+    if (formatted === null) continue;
+    rows.push({
+      key: DETAIL_KEY_LABELS[key] ?? prettifyKey(key),
+      value: formatted,
+    });
+  }
+  return rows;
+}
+
 export function cardBrand(snapshot: Pick<Snapshot, 'provider_id' | 'display_name'>): ProviderBrand {
   return brandFor(snapshot.provider_id);
 }
@@ -108,7 +301,12 @@ function metricValue(snapshot: Snapshot, pct: number | null): string | null {
   if (snapshot.measurement_kind === 'balance' && snapshot.currency && snapshot.currency !== 'USD' && typeof details?.balance === 'number') {
     return `${details.balance.toLocaleString('en-US')} ${snapshot.currency}`;
   }
-  if (snapshot.measurement_kind === 'credits' && typeof details?.remaining_credits === 'number') {
+  if (
+    pct === null &&
+    typeof details?.remaining_credits === 'number' &&
+    Number.isFinite(details.remaining_credits) &&
+    (snapshot.measurement_kind === 'credits' || snapshot.measurement_kind === 'quota')
+  ) {
     return `${details.remaining_credits.toLocaleString('en-US')} credits`;
   }
   if (pct !== null) return `${percent(pct)} left`;
@@ -122,13 +320,20 @@ function metricValue(snapshot: Snapshot, pct: number | null): string | null {
  * name, because that name describes the quota the percent measures.
  */
 function metricLabel(snapshot: Snapshot, pct: number | null, retained: boolean): string {
-  const windowName = detailString(parsedDetails(snapshot), 'window');
+  const details = parsedDetails(snapshot);
+  const windowName = detailString(details, 'window');
   if (snapshot.measurement_kind === 'configured') return snapshot.limit_usd !== null ? 'Configured budget' : 'Configuration';
   if (snapshot.measurement_kind === 'budget_headroom') return snapshot.remaining_usd !== null ? 'Budget remaining' : 'Spending';
   if (snapshot.measurement_kind === 'balance') return 'Balance';
   /* Money above the bar: name the money, never a quota window it does not show. */
   if (snapshot.remaining_usd !== null || snapshot.limit_usd !== null) {
     return snapshot.remaining_usd !== null && pct !== null && !retained ? `${percent(pct)} left` : 'Remaining';
+  }
+  if (
+    snapshot.measurement_kind === 'credits' ||
+    (pct === null && typeof details?.remaining_credits === 'number')
+  ) {
+    return windowName ?? 'Credits';
   }
   if (windowName) return windowName;
   return limitLabel(snapshot);
@@ -163,8 +368,9 @@ export function limitLabel(snapshot: Snapshot): string {
   const details = parsedDetails(snapshot);
   const windowName = detailString(details, 'window');
   if (windowName) return windowName;
+  if (snapshot.measurement_kind === 'credits' || typeof details?.remaining_credits === 'number') return 'Credits';
   const label = snapshot.primary_label?.trim();
-  if (snapshot.measurement_kind === 'quota' && label && !label.includes('%')) return label;
+  if (snapshot.measurement_kind === 'quota' && label && !label.includes('%') && !/\bcredits?\b/i.test(label)) return label;
   if (snapshot.limit_usd !== null) return 'Credits';
   if (snapshot.status === 'error') return 'Status';
   return 'Remaining';
@@ -177,14 +383,29 @@ export function credentialActionLabel(providerId: string): string {
 }
 
 /**
- * The two recovery actions on a card: re-enter this provider's credential, or
+ * The recovery actions on a card: an optional "Retry now" trigger when a
+ * scheduled retry time has arrived, re-enter this provider's credential, or
  * remove it outright. They carry their own `data-action`, so a tap routes to
- * the credential/remove handler and never bubbles into the expand toggle.
+ * the right handler and never bubbles into the expand toggle.
  */
-export function renderCardActions(providerId: string, accountName = cardAccountName({ provider_id: providerId, display_name: '' })): Html {
+export function renderCardActions(
+  providerId: string,
+  accountName = cardAccountName({ provider_id: providerId, display_name: '' }),
+  retryNow = false,
+): Html {
   const label = credentialActionLabel(providerId);
   return html`
     <div class="card-actions">
+      ${retryNow ? html`
+        <button
+          type="button"
+          class="btn btn-primary btn-sm card-action"
+          data-action="refresh"
+          aria-label="Retry ${accountName} now"
+        >
+          Retry now
+        </button>
+      ` : null}
       <button
         type="button"
         class="btn btn-secondary btn-sm card-action"
@@ -373,6 +594,8 @@ export function renderProviderCard(
   const tierRedundant = tier.trim().toLowerCase() === name.trim().toLowerCase();
   const { reset, observation } = cardTimeLabels(snapshot, offline);
   const retry = cardRetryLine(snapshot);
+  const retryReady = snapshot.status === 'error' && retry === 'Retry now';
+  const retryFoot = retry === 'Retry now' ? 'Retry ready' : retry;
   const retryAt = cardRetryAt(snapshot);
   const retryAbsolute = retryAt ? resetAbsolute(retryAt) : null;
   const limitKind = cardLimitKind(snapshot);
@@ -391,8 +614,8 @@ export function renderProviderCard(
   if (!pools.length) {
     footItems.push(html`<span class="foot-item" data-card-reset${attr(resetTitle && ` title="${resetTitle}"`)}>${reset}</span>`);
   }
-  if (retry) {
-    footItems.push(html`<span class="foot-item" data-card-retry>${retry}</span>`);
+  if (retryFoot) {
+    footItems.push(html`<span class="foot-item" data-card-retry>${retryFoot}</span>`);
   }
   if (!retained || pools.length) {
     footItems.push(html`<span class="${retained ? 'foot-item reading-age' : 'foot-item'}" data-card-observation>${observation}</span>`);
@@ -445,7 +668,7 @@ export function renderProviderCard(
             ? html`<span class="quota-pools">
                 ${pools.map((pool) => html`
                   <span class="quota-pool"${attrValue('style', pool.accent ? `--pool-accent:${pool.accent}` : null)}>
-                    <span class="quota-pool-head">${pool.name}</span>
+                    ${pool.name ? html`<span class="quota-pool-head">${pool.name}</span>` : null}
                     ${pool.windows.map((win) => {
                       const winReset = win.reset_at
                         ? (retained ? resetDisparity(win.reset_at, observedAt) ?? resetLine(win.reset_at) : resetLine(win.reset_at))
@@ -456,6 +679,9 @@ export function renderProviderCard(
                       const ariaText = win.disabled
                         ? 'Disabled while weekly limit is exhausted'
                         : `${retained ? 'Previously reported, ' : ''}${percent(win.remaining_percent)} remaining${winReset ? `, ${winReset.toLowerCase()}` : ''}`;
+                      const progressLabel = pool.name
+                        ? `${accountName} ${pool.name} ${win.label.toLowerCase()}`
+                        : `${accountName} ${win.label.toLowerCase()}`;
                       return html`
                         <span class="quota-window"${attr(win.disabled && 'data-disabled')}>
                           <span class="quota-window-row">
@@ -468,7 +694,7 @@ export function renderProviderCard(
                           <span
                             class="bar bar-pool"
                             role="progressbar"
-                            aria-label="${accountName} ${pool.name} ${win.label.toLowerCase()}"
+                            aria-label="${progressLabel}"
                             aria-valuemin="0"
                             aria-valuemax="100"
                             aria-valuenow="${pctValue}"
@@ -527,7 +753,7 @@ export function renderProviderCard(
           )}
         </span>
       </button>
-      ${snapshot.status === 'error' ? html`<div class="card-actions error-actions">${renderCardActions(snapshot.provider_id, accountName)}</div>` : null}
+      ${snapshot.status === 'error' ? html`<div class="card-actions error-actions">${renderCardActions(snapshot.provider_id, accountName, retryReady)}</div>` : null}
       <div class="details" id="${panelId}" ${attr(!openDetails && 'hidden')}>
          ${openDetails ? html`<dl>
                   <dt>Category</dt><dd>${categoryLabel(categoryForProvider(snapshot.provider_id))}</dd>
@@ -553,9 +779,7 @@ export function renderProviderCard(
                       ? html`<dt>Limit</dt><dd>${money(snapshot.limit_usd)}</dd>`
                       : null
                   }
-                  ${detailRows(snapshot.details_json)
-                    .filter((row) => !rawPools.length || (row.key !== 'Groups' && row.key !== 'Account email'))
-                    .map((row) => html`<dt>${row.key}</dt><dd>${row.value}</dd>`)}
+                  ${cardDetailRows(snapshot).map((row) => html`<dt>${row.key}</dt><dd>${row.value}</dd>`)}
                   ${
                     hero && hero !== metric
                       ? html`<dt>Remaining</dt><dd>${hero}</dd>`
@@ -579,7 +803,7 @@ export function renderProviderCard(
                       data-provider="${snapshot.provider_id}" aria-label="Hide ${accountName}">Hide account</button>
                     <button type="button" class="btn btn-secondary btn-sm" data-action="toggle-hide-brand"
                       data-brand="${brandId(snapshot.provider_id)}" aria-label="Hide all ${brand.name} accounts">Hide ${brand.name}</button>
-                    ${pools.map(pool => html`
+                    ${pools.filter(pool => pool.name).map(pool => html`
                       <button type="button" class="btn btn-secondary btn-sm" data-action="toggle-hide-model"
                         data-model="${modelKey(pool.name)}" aria-label="Hide model ${pool.name}">Hide ${pool.name}</button>
                     `)}
@@ -589,7 +813,7 @@ export function renderProviderCard(
                     `)}
                   </div>
                 </div>
-                ${snapshot.status === 'error' ? null : renderCardActions(snapshot.provider_id, accountName)}` : null}
+                ${snapshot.status === 'error' ? null : renderCardActions(snapshot.provider_id, accountName, false)}` : null}
       </div>
     </article>
   `;

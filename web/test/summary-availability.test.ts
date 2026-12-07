@@ -29,7 +29,7 @@ describe('dashboard availability', () => {
     expect(html).not.toContain('reveal-account');
     expect(html).not.toContain('data-target=');
     expect(html).toContain('Quota overview');
-    expect(html).toContain('1 of 2 plans ready');
+    expect(html).toContain('1 of 2 accounts ready');
     expect(html).toContain('1 account out of quota');
     expect(html).toContain('aria-labelledby="summary-label summary-value"');
     expect(html).not.toContain('sr-only');
@@ -50,7 +50,7 @@ describe('dashboard availability', () => {
     expect(html).toContain('2 accounts');
   });
 
-  it('offers a 1-click toggle when exhausted accounts or models are hidden until reset', () => {
+  it('reports exhausted counts in the summary without duplicating the view-bar toggle', () => {
     const healthy = quota({ provider_id: 'codex:personal', display_name: 'ChatGPT · Personal', remaining_percent: 28 });
     const html = renderSummary(summary, {
       snapshots: [healthy],
@@ -62,8 +62,8 @@ describe('dashboard availability', () => {
     expect(html).toContain('1 exhausted hidden until reset');
     expect(html).toContain('1 exhausted model hidden');
     expect(html).toContain('2 hidden');
-    expect(html).toContain('data-action="toggle-auto-hide"');
-    expect(html).toContain('Show exhausted (2)');
+    expect(html).not.toContain('data-action="toggle-auto-hide"');
+    expect(html).not.toContain('Show exhausted (2)');
   });
 
   it('names exhaustion plainly when every measured plan is spent', () => {
@@ -105,7 +105,7 @@ describe('dashboard availability', () => {
 
   it('keeps unknown accounts out of the count when some quota is measured', () => {
     const html = renderSummary(summary, { snapshots: [quota(), quota({ status: 'error' })] }).value;
-    expect(html).toContain('1 of 1 plan ready');
+    expect(html).toContain('1 of 1 account ready');
     expect(html).toContain('1 account with unconfirmed quota');
   });
 
@@ -144,7 +144,7 @@ describe('dashboard availability', () => {
     });
     const live = quota({ remaining_percent: 28 });
     const html = renderSummary(summary, { snapshots: [manual, live] }).value;
-    expect(html).toContain('1 of 1 plan ready');
+    expect(html).toContain('1 of 1 account ready');
     expect(html).not.toContain('Higgsfield');
 
     const disguised = quota({
@@ -153,7 +153,7 @@ describe('dashboard availability', () => {
     });
     const guarded = renderSummary(summary, { snapshots: [disguised] }).value;
     expect(guarded).not.toContain('Higgsfield');
-    expect(guarded).not.toContain('plans ready');
+    expect(guarded).not.toContain('accounts ready');
 
     const solo = renderSummary(summary, { snapshots: [manual] }).value;
     expect(solo).not.toContain('Best quota now');

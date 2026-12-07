@@ -1,5 +1,5 @@
 import {decrypt, encrypt} from './crypto';
-import {saveSnapshot, type Env, type Snapshot} from './types';
+import {MAC_FRESH_MS, saveSnapshot, type Env, type Snapshot} from './types';
 import {refreshAccessToken, type OAuthProvider} from './oauth-tokens';
 import {OpenAIRateLimited, acquireOpenAILease, openaiAttemptSignal, openaiScope, openaiSnapshotGuard, recordOpenAILimit, recordOpenAISuccess, releaseOpenAILease, retryAfterMs, type OpenAIGuard} from './openai-limits';
 type Entry = {id:string;provider_id:string;label:string;kind:string;encrypted_payload:string;iv:string;updated_at?:string};
@@ -729,10 +729,10 @@ async function scrapeCreatorsSnapshot(config:Record<string,unknown>, s:Snapshot)
   const body = object(await fetchJson('https://api.scrapecreators.com/v1/account/credit-balance',{'x-api-key':String(config.secret),Accept:'application/json'},'ScrapeCreators credits')) ?? {};
   const remaining = credit(body.creditCount) ?? credit(body.credits) ?? credit(body.balance) ?? credit(body.remaining);
   if(remaining === null) throw new Error('ScrapeCreators balance response had no numeric credit count');
-  s.primary_label = `${remaining} credits`;
+  s.primary_label = `${remaining.toLocaleString('en-US')} credits`;
   const budget = numeric(config.monthlyBudget);
-  if(budget !== null && budget > 0) { s.remaining_percent = clampPercent(Math.min(budget - remaining, budget), budget); s.details_json = JSON.stringify({remaining_credits:remaining,monthly_budget:budget}); }
-  else s.details_json = JSON.stringify({remaining_credits:remaining});
+  if(budget !== null && budget > 0) { s.remaining_percent = clampPercent(Math.min(budget - remaining, budget), budget); s.details_json = JSON.stringify({measurement_kind:'credits',remaining_credits:remaining,monthly_budget:budget}); }
+  else s.details_json = JSON.stringify({measurement_kind:'credits',remaining_credits:remaining});
 }
 
 // Serper: GET /account -> {balance|credits}. `rateLimit` is enrichment only.
@@ -740,8 +740,8 @@ async function serperSnapshot(config:Record<string,unknown>, s:Snapshot) {
   const body = object(await fetchJson('https://google.serper.dev/account',{'X-API-KEY':String(config.secret),Accept:'application/json'},'Serper account')) ?? {};
   const remaining = credit(body.balance) ?? credit(body.credits);
   if(remaining === null) throw new Error('Serper account response had no numeric credit balance');
-  s.primary_label = `${remaining} credits`;
-  s.details_json = JSON.stringify({remaining_credits:remaining,rateLimit:body.rateLimit ?? null});
+  s.primary_label = `${remaining.toLocaleString('en-US')} credits`;
+  s.details_json = JSON.stringify({measurement_kind:'credits',remaining_credits:remaining,rateLimit:body.rateLimit ?? null});
 }
 
 // Bright Data: GET /customer/balance -> {balance, credit, pending_costs}. A pending
@@ -893,7 +893,7 @@ async function higgsfieldSnapshot(config:Record<string,unknown>, s:Snapshot) {
   const budget = numeric(config.monthlyBudgetUSD), configured = numeric(config.creditBalance);
   if(response.status === 404 || response.status === 405) {
     if(configured === null && (budget === null || budget <= 0)) throw new Error('Higgsfield has no balance endpoint; set a credit balance or monthly budget');
-    if(configured !== null) s.primary_label = `${configured} credits (manual)`;
+    if(configured !== null) s.primary_label = `${configured.toLocaleString('en-US')} credits (manual)`;
     else { s.limit_usd = budget; s.primary_label = 'Configured budget'; }
     s.details_json = JSON.stringify({measurement_kind:'configured',source:'configured',remaining_credits:configured});
     return;
@@ -902,7 +902,7 @@ async function higgsfieldSnapshot(config:Record<string,unknown>, s:Snapshot) {
   const body = object(await response.json()) ?? {};
   const balance = numeric(body.balance) ?? numeric(body.credits) ?? numeric(object(body.data)?.balance);
   if(balance === null) throw new Error('Higgsfield balance response had no numeric balance');
-  s.primary_label = `${balance} credits`;
+  s.primary_label = `${balance.toLocaleString('en-US')} credits`;
   s.details_json = JSON.stringify({measurement_kind:'credits',remaining_credits:balance,source:'api'});
 }
 
@@ -1128,7 +1128,7 @@ export async function refreshEntry(env:Env, e:Entry, existing:Snapshot|null, now
   // response was produced under, so a stale response cannot overwrite a newer
   // reading or recreate a row for a credential that was rotated or deleted.
   // The lease is held until that write lands, then released for the next run.
-  try { const saved = await saveSnapshot(env.DB,s,openai ? openaiSnapshotGuard(openai) : undefined); if(s.status === 'ok' && !saved.meta.changes) return null; }
+  try { const saved = await saveSnapshot(env.DB,s,openai ? openaiSnapshotGuard(openai) : undefined); if(!saved.meta.changes) return null; }
   catch(error) { throw new Error(`${e.provider_id} snapshot write failed: ${message(error)}`); }
   finally { if(openai) await releaseOpenAILease(env.DB, openai.scope, openai.owner); }
   return s;
@@ -1153,12 +1153,13 @@ export async function refresh(env:Env, now=new Date(), only?:string) {
     : 0;
   const canSkip = (e:Entry) => {
     if(only) return false;
-    const cooldown = cooldownFor(e);
-    if(cooldown === 0) return false;
     const row = existing.get(e.provider_id);
     if(!row || row.status !== 'ok') return false;
     const updated = Date.parse(row.updated_at);
-    return Number.isFinite(updated) && now.getTime() - updated < cooldown;
+    if(!Number.isFinite(updated)) return false;
+    if(row.source === 'mac' && now.getTime() - updated < MAC_FRESH_MS) return true;
+    const cooldown = cooldownFor(e);
+    return cooldown > 0 && now.getTime() - updated < cooldown;
   };
   // Fan out every provider at once; a rejection or hang is contained per entry.
   // OpenAI API entries are the exception: every attempt for one organization

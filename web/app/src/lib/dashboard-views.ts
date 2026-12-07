@@ -60,7 +60,7 @@ const PROVIDER_CATEGORIES: Record<ProviderKey, CategoryId> = {
   scaledown: 'ai-apis',
   commandcode: 'ai-apis',
   opencode: 'ai-apis',
-  opendesign: 'ai-apis',
+  opendesign: 'plans',
   tavily: 'search-data',
   exa: 'search-data',
   serper: 'search-data',
@@ -156,7 +156,7 @@ export function visiblePoolsForSnapshot(
 
   for (const pool of pools) {
     const key = modelKey(pool.name);
-    if (hiddenModels.has(key)) {
+    if (key && hiddenModels.has(key)) {
       hiddenManual.push(pool);
       hidden.push({ key, name: pool.name, reason: 'manual', resetAt: poolResetAt(pool, now) });
       continue;
@@ -455,28 +455,43 @@ function viewIdForName(name: string, existing: readonly SavedView[]): string {
   return candidate;
 }
 
-export function saveCustomView(layout: DashboardLayout, rawName: string): DashboardLayout {
+export type ViewNameValidation =
+  | { ok: true; name: string }
+  | { ok: false; message: string };
+
+export function validateCustomViewName(layout: DashboardLayout, rawName: string): ViewNameValidation {
   const name = parseViewName(rawName);
-  if (!name) return layout;
+  if (!name) return { ok: false, message: 'Enter a name for the view.' };
+  const lower = name.toLowerCase();
+  if (BUILTIN_VIEWS.some((v) => v.name.toLowerCase() === lower)) {
+    return { ok: false, message: `A view named "${name}" already exists.` };
+  }
   const existing = layout.views ?? [];
-  const existingByName = existing.find((v) => v.name.toLowerCase() === name.toLowerCase());
-  if (!existingByName && existing.length >= 20) return layout;
-  const id = viewIdForName(name, existing);
-  const current = existingByName && existingByName.id === id ? existingByName : null;
+  if (existing.some((v) => v.name.toLowerCase() === lower)) {
+    return { ok: false, message: `A view named "${name}" already exists.` };
+  }
+  if (existing.length >= 20) {
+    return { ok: false, message: 'You can save up to 20 custom views.' };
+  }
+  return { ok: true, name };
+}
+
+export function saveCustomView(layout: DashboardLayout, rawName: string): DashboardLayout {
+  const check = validateCustomViewName(layout, rawName);
+  if (!check.ok) return layout;
+  const existing = layout.views ?? [];
+  const id = viewIdForName(check.name, existing);
   const nextView: SavedView = {
     id,
-    name,
+    name: check.name,
     categories: [...(layout.filterCategories ?? [])],
     tags: layout.filterTag ? [layout.filterTag] : [],
-    brands: current?.brands ? [...current.brands] : [],
+    brands: [],
     autoHideExhausted: isAutoHideEnabled(layout),
   };
-  const nextViews = existingByName
-    ? existing.map((v) => (v.id === existingByName.id ? nextView : v))
-    : [...existing, nextView];
   return compactLayout({
     ...layout,
-    views: nextViews,
+    views: [...existing, nextView],
     activeViewId: id,
   });
 }

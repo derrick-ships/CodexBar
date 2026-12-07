@@ -46,7 +46,6 @@ export function renderTopbar(state: TopbarState): Html {
           data-action="toggle-theme"
           aria-label="Switch to ${nextTheme} theme"
           title="Switch to ${nextTheme} theme"
-          aria-pressed="${state.theme === 'dark' ? 'true' : 'false'}"
         >
           ${state.theme === 'dark' ? icons.sun() : icons.moon()}
         </button>
@@ -56,7 +55,7 @@ export function renderTopbar(state: TopbarState): Html {
           data-action="toggle-view"
           aria-label="${state.view === 'settings' ? 'Close menu' : 'Open menu'}"
           title="${state.view === 'settings' ? 'Close menu' : 'Open menu'}"
-          aria-pressed="${state.view === 'settings' ? 'true' : 'false'}"
+          aria-expanded="${state.view === 'settings' ? 'true' : 'false'}"
         >
           ${state.view === 'settings' ? icons.close() : icons.settings()}
         </button>

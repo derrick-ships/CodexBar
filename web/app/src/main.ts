@@ -5,6 +5,7 @@ import {
   browserStorage,
   clearAccountScopedData,
   clearDashboardCache,
+  isFreshCachedDashboard,
   readDashboardCache,
   readIdentity,
   readTheme,
@@ -45,6 +46,7 @@ import {
   toggleHideBrand,
   toggleHideCategory,
   toggleHideModel,
+  validateCustomViewName,
   visiblePoolsForSnapshot,
   type ResolvedDashboardView,
 } from './lib/dashboard-views';
@@ -66,6 +68,7 @@ import { copyWithFeedback } from './ui/components/copy-feedback';
 import { renderTopbar, type TopbarView } from './ui/components/topbar';
 import { renderGate } from './ui/components/gate';
 import {
+  accountTag,
   activeAccountIndex,
   cardAccountName,
   cardTimeLabels,
@@ -75,7 +78,7 @@ import {
   tagKey,
   usedTags,
 } from './ui/components/provider-card';
-import { renderEmptyViewState, renderViewBar } from './ui/components/dashboard-views';
+import { renderEmptyViewState, renderUndoToast, renderViewBar } from './ui/components/dashboard-views';
 import { renderSummary } from './ui/components/summary';
 import { renderSettings } from './ui/components/settings';
 import { renderDashboardLayout } from './ui/components/dashboard-layout';
@@ -84,7 +87,6 @@ import {
   accountEntryId,
   accountLabel,
   parseTemplateForm,
-  pasteLabel,
   renderConnectMac,
   renderEmptyDashboard,
   renderGrokToken,
@@ -166,6 +168,11 @@ if (dashboardLayout.filterTag) {
 
 let pollTimer: number | undefined;
 let organizeOpen = false;
+let viewFormError: string | null = null;
+const openLayoutGroups = new Set<string>();
+let layoutFilterQuery = '';
+let undoState: { message: string; restore: () => void | Promise<void> } | null = null;
+let undoTimer: number | undefined;
 let lastDashboardNow = Date.now();
 let sheetOpener: string | null = null;
 let secretOpener: string | null = null;
@@ -173,6 +180,21 @@ let sessionVersion = 0;
 let flowVersion = 0;
 let settingsRequest = 0;
 let settingsFlight: Promise<void> | null = null;
+
+function clearUndo(): void {
+  window.clearTimeout(undoTimer);
+  undoTimer = undefined;
+  undoState = null;
+}
+
+function showUndo(message: string, restore: () => void | Promise<void>): void {
+  window.clearTimeout(undoTimer);
+  undoState = { message, restore };
+  undoTimer = window.setTimeout(() => {
+    undoState = null;
+    if (state.screen.kind === 'dashboard') render();
+  }, 12_000);
+}
 
 document.documentElement.dataset.theme = state.theme;
 
@@ -203,10 +225,11 @@ function renderDashboard(background = false): Html {
         ? html`<p class="form-error" role="alert">${state.dashboardError}</p>`
         : null}
       ${dashboardSummary(data, view)}
-      ${renderViewBar(view, dashboardLayout, organizeOpen)}
+      ${undoState && !background ? renderUndoToast({ message: undoState.message }) : null}
+      ${renderViewBar(view, dashboardLayout, organizeOpen, viewFormError)}
       ${view.visible.length > 0 || !view.filterTag ? tagChips : null}
       ${view.visible.length
-        ? renderProviderList(data.snapshots, openDetails(), showingSavedReadings(), dashboardLayout, activeAccounts, filter, shownEmails(), now, organizeOpen)
+        ? renderProviderList(data.snapshots, openDetails(), showingSavedReadings(now), dashboardLayout, activeAccounts, filter, shownEmails(), now, organizeOpen)
         : renderEmptyViewState(view, dashboardLayout, organizeOpen)}
     </main>
   `;
@@ -221,15 +244,23 @@ function activeTag(): string | null {
   return used.find(item => tagKey(item) === key) ?? null;
 }
 
-function showingSavedReadings(): boolean {
-  return state.offline || !state.dashboardConfirmed;
+function revalidatingFreshCache(now = Date.now()): boolean {
+  return !state.offline && !state.dashboardConfirmed && !state.dashboardError && isFreshCachedDashboard(state.dashboard, now);
+}
+
+function showingSavedReadings(now = Date.now()): boolean {
+  if (state.offline) return true;
+  if (state.dashboardConfirmed) return false;
+  return !revalidatingFreshCache(now);
 }
 
 function dashboardSummary(data: DashboardResponse, view: ResolvedDashboardView): Html {
+  const freshRevalidate = revalidatingFreshCache();
   return renderSummary(visibleSummary(data.summary, data.snapshots, dashboardLayout, view.visible), {
     snapshots: view.visible,
     offline: state.offline,
-    cached: !state.dashboardConfirmed,
+    cached: !state.dashboardConfirmed && !freshRevalidate,
+    updating: freshRevalidate,
     viewName: view.activeViewName,
     exhaustedHiddenCount: view.exhaustedHidden.length,
     manualHiddenCount: view.manualHiddenCount,
@@ -260,10 +291,17 @@ function focusTemplateFilter(): void {
   if (input instanceof HTMLInputElement) input.focus({ preventScroll: true });
 }
 
-function renderBody(screen: AppScreen): Html {
+function layoutSectionMarkup(): Html {
+  return renderDashboardLayout(state.dashboard?.snapshots ?? [], dashboardLayout, shownEmails(), {
+    openGroups: openLayoutGroups,
+    query: layoutFilterQuery,
+  });
+}
+
+function renderBody(screen: AppScreen, background = false): Html {
   switch (screen.kind) {
     case 'settings':
-      return renderSettings(settingsForRender(state), renderDashboardLayout(state.dashboard?.snapshots ?? [], dashboardLayout, shownEmails()));
+      return renderSettings(settingsForRender(state), layoutSectionMarkup(), background);
     case 'connect-mac':
       return renderSheetFrame(
         { title: screen.template.title, badge: providerMark(screen.template.key, 20), brand: screen.template.key },
@@ -330,6 +368,12 @@ function render(): void {
   }
 
   const sheet = isSheetScreen(screen);
+  const backdrop =
+    sheet && state.returnScreen === 'settings'
+      ? renderBody({ kind: 'settings' }, true)
+      : sheet
+        ? renderDashboard(true)
+        : renderBody(screen);
   /* The sheet is a sibling of `.app`: inside the inert shell it could not be tapped. */
   root.innerHTML = renderScaffold({
     inert: sheet,
@@ -337,7 +381,7 @@ function render(): void {
       ${state.offline ? html`<p class="offline-banner" role="status">Offline</p>` : null}
       ${renderTopbar({ theme: state.theme, view: topbarView(screen), refreshing: state.refreshing })}
     `,
-    body: sheet ? renderDashboard(true) : renderBody(screen),
+    body: backdrop,
     overlay: sheet ? renderBody(screen) : null,
   }).value;
   if (state.newSecret) root.insertAdjacentHTML('beforeend', renderModal(state.newSecret).value);
@@ -436,12 +480,16 @@ function dispatch(event: AppEvent): void {
   if (['OPEN_TEMPLATES', 'PICK_TEMPLATE', 'EDIT_TEMPLATE', 'OPEN_SETTINGS', 'CLOSE_FLOW', 'OPEN_MAC_SYNC'].includes(event.type)) flowVersion++;
   if (event.type === 'UNAUTH_401' || event.type === 'SIGN_OUT') {
     window.clearTimeout(resetRefreshFeedback);
+    clearUndo();
     sessionVersion++;
     settingsRequest++;
     settingsFlight = null;
     dashboardQueue.invalidate();
     flowVersion++;
     organizeOpen = false;
+    viewFormError = null;
+    openLayoutGroups.clear();
+    layoutFilterQuery = '';
     expandedProviders.clear();
     activeAccounts.clear();
     pickerQueries['first-account'] = '';
@@ -505,16 +553,25 @@ function patchDashboard(previous: DashboardResponse | null, wasShowingSaved: boo
   else if (alert) alert.textContent = state.dashboardError;
   else main.insertAdjacentHTML('afterbegin', html`<p role="alert" class="form-error">${state.dashboardError}</p>`.value);
 
-  if (!list) return nextView.visible.length === 0 && prevView.visible.length === 0;
-  if (nextView.visible.length === 0) return false;
-
   const summary = main.querySelector('.summary');
   const nextSummary = dashboardSummary(data, nextView).value.trim();
   if (summary && summary.outerHTML !== nextSummary) summary.outerHTML = nextSummary;
 
+  const existingToast = main.querySelector(':scope > .undo-toast');
+  if (!undoState) existingToast?.remove();
+  else {
+    const nextToast = renderUndoToast({ message: undoState.message }).value.trim();
+    if (existingToast) existingToast.outerHTML = nextToast;
+    else if (summary) summary.insertAdjacentHTML('afterend', nextToast);
+    else main.insertAdjacentHTML('afterbegin', nextToast);
+  }
+
+  if (!list) return nextView.visible.length === 0 && prevView.visible.length === 0;
+  if (nextView.visible.length === 0) return false;
+
   if (!organizeOpen) {
     const viewBar = main.querySelector('.view-bar');
-    const nextViewBar = renderViewBar(nextView, dashboardLayout, false).value.trim();
+    const nextViewBar = renderViewBar(nextView, dashboardLayout, false, viewFormError).value.trim();
     if (viewBar && viewBar.outerHTML !== nextViewBar && !viewBar.contains(focused)) {
       viewBar.outerHTML = nextViewBar;
     }
@@ -868,13 +925,17 @@ async function submitTemplate(formElement: HTMLFormElement): Promise<void> {
   if (!parsed.ok) {
     dispatch({ type: 'SET_TEMPLATE_FORM', form: { ...working, error: parsed.message } });
     const field = document.getElementById(`field-${parsed.field}`);
+    const details = field?.closest('details');
+    if (details) details.open = true;
     field?.focus({ preventScroll: true });
     return;
   }
   dispatch({ type: 'SET_TEMPLATE_FORM', form: { ...working, busy: true, error: null } });
-  /* An update keeps its exact id; a new account gets a fresh base or base:slug. */
+  /* An update keeps its exact id; a Mac-only upgrade targets its snapshot id; a new account gets a fresh id. */
   try {
-    const id = screen.editing?.id ?? await nextAccountId(parsed.body.provider_id, working.accountName);
+    const id = screen.targetProviderId && !screen.editing
+      ? screen.targetProviderId
+      : (screen.editing?.id ?? await nextAccountId(parsed.body.provider_id, working.accountName));
     if (version !== flowVersion) return;
     const config = parsed.body.config;
     if (screen.editing) {
@@ -911,14 +972,15 @@ async function submitTemplate(formElement: HTMLFormElement): Promise<void> {
   dispatch({ type: 'CLOSE_FLOW' });
   state = { ...state, settingsLoaded: false };
   announce(`${accountLabel(screen.template.title, working.accountName)} saved.`);
-  await loadDashboard({ fresh: true });
+  if (state.screen.kind === 'settings') await Promise.all([reloadSettings(), loadDashboard({ fresh: true })]);
+  else await loadDashboard({ fresh: true });
 }
 
 async function deleteEntry(id: string): Promise<void> {
   const version = sessionVersion;
   const entry = state.settings.entries.find((item) => item.id === id);
   const name = entry?.label ?? 'this provider';
-  if (!window.confirm(`Remove ${name}?`)) return;
+  if (!window.confirm(`Remove ${name}?\n\nThis deletes the saved cloud credential and its reading from UsageBox. This cannot be undone.`)) return;
   try {
     await api.vault.remove(id);
     if (version !== sessionVersion) return;
@@ -959,8 +1021,8 @@ function templateIdForProvider(providerId: string): TemplateId {
 
 /**
  * "Update credentials" / "Sign in again" on a card: jump straight into that
- * provider's credential form, pre-filled from its vault entry when one exists.
- * A Mac-only card has nothing to pre-fill, so it opens the template fresh.
+ * provider's credential form, pre-filled from its vault entry when one exists,
+ * or pre-filled with the Mac-synced account identity and notice otherwise.
  */
 async function updateCredentials(providerId: string): Promise<void> {
   const version = flowVersion;
@@ -975,13 +1037,46 @@ async function updateCredentials(providerId: string): Promise<void> {
     startEditEntry(entry.id);
     return;
   }
-  startTemplate(templateIdForProvider(providerId));
+  const templateId = templateIdForProvider(providerId);
+  const snap = state.dashboard?.snapshots.find((item) => item.provider_id === providerId);
+  const displayName = providerDisplayName(providerId);
+  const existingName = snap ? (accountTag(snap) ?? '') : (accountSlug(providerId) ?? '');
+  const macSyncNotice = `${displayName} currently syncs from your Mac. Saving adds a cloud credential for this account.`;
+  const route = templateRoute(templateId);
+  if (route.view !== 'template-form') {
+    pickerQueries['add-account'] = '';
+    dispatch({
+      type: 'PICK_TEMPLATE',
+      id: templateId,
+      workerUrl: workerUrl(),
+      accountName: existingName,
+      targetProviderId: providerId,
+      macSyncNotice,
+    });
+    if (state.screen.kind === 'connect-mac') {
+      focusFirstField();
+      return;
+    }
+    if (route.view === 'oauth' && state.screen.kind === 'oauth') {
+      void prefetchAuthorize();
+      return;
+    }
+    focusFirstField();
+    return;
+  }
+  const template = templateById(templateId);
+  if (!template) return;
+  const form = templateFormFor(templateId);
+  form.accountName = existingName;
+  form.macSyncNotice = macSyncNotice;
+  dispatch({ type: 'EDIT_TEMPLATE', template, form, entry: null, targetProviderId: providerId });
+  focusFirstField();
 }
 
 /**
- * "Remove" on a card: drop its vault entry (which also clears the orphaned
- * snapshot server-side) and, for a Mac-only card, delete the bare snapshot so
- * the card cannot linger. The dashboard reloads immediately either way.
+ * "Remove" on a card: drop its vault entry (clearing orphaned snapshots) or,
+ * for a Mac-only card, delete the snapshot AND hide the account in layout
+ * so future Mac syncs do not silently bring it back (with 1-click undo).
  */
 async function removeProvider(providerId: string): Promise<void> {
   const version = flowVersion;
@@ -992,8 +1087,14 @@ async function removeProvider(providerId: string): Promise<void> {
     return;
   }
   const entry = entryForProvider(providerId);
+  const snap = state.dashboard?.snapshots.find((item) => item.provider_id === providerId);
   const name = entry?.label ?? providerDisplayName(providerId);
-  if (!window.confirm(`Remove ${name}?`)) return;
+  const confirmMessage = entry
+    ? snap?.source === 'mac'
+      ? `Remove ${name}?\n\nThis deletes the saved cloud credential and current reading from UsageBox. Future Mac syncs may keep updating unless hidden or stopped on your Mac. This cannot be undone.`
+      : `Remove ${name}?\n\nThis deletes the saved cloud credential and its reading from UsageBox. This cannot be undone.`
+    : `Remove ${name}?\n\nThis clears the current reading and hides this account on this browser so future Mac syncs do not bring it back. You can restore it anytime in Organize or Settings.`;
+  if (!window.confirm(confirmMessage)) return;
   try {
     if (entry) await api.vault.remove(entry.id);
     else await api.snapshots.remove(providerId);
@@ -1003,7 +1104,23 @@ async function removeProvider(providerId: string): Promise<void> {
     return;
   }
   expandedProviders.delete(providerId);
-  announce(`${name} removed.`);
+  if (!entry) {
+    const prevLayout = dashboardLayout;
+    if (!dashboardLayout.hidden.includes(providerId)) {
+      dashboardLayout = { ...dashboardLayout, hidden: [...dashboardLayout.hidden, providerId] };
+      writeDashboardLayout(storage, dashboardLayout);
+    }
+    showUndo(`${name} removed and hidden.`, async () => {
+      dashboardLayout = { ...dashboardLayout, hidden: prevLayout.hidden.filter((id) => id !== providerId) };
+      writeDashboardLayout(storage, dashboardLayout);
+      announce(`${name} restored.`);
+      render();
+      await loadDashboard({ fresh: true });
+    });
+    announce(`${name} removed and hidden.`);
+  } else {
+    announce(`${name} removed.`);
+  }
   await Promise.all([reloadSettings(), loadDashboard({ fresh: true })]);
 }
 
@@ -1046,7 +1163,7 @@ async function newCode(): Promise<void> {
 async function revokeToken(id: string): Promise<void> {
   const version = sessionVersion;
   const token = state.settings.tokens.find((item) => item.id === id);
-  if (!window.confirm(`Revoke ${token?.name ?? 'this code'}?`)) return;
+  if (!window.confirm(`Revoke ${token?.name ?? 'this code'}?\n\nAny Mac using this sync code will immediately stop syncing to UsageBox. This cannot be undone.`)) return;
   try {
     await api.tokens.remove(id);
     if (version !== sessionVersion) return;
@@ -1122,10 +1239,12 @@ async function completeOAuth(input: string, accountName: string): Promise<void> 
   const trimmed = input.trim();
   if (screen.signIn.submitting) return;
   if (!trimmed) {
+    const emptyError = screen.template.id === 'claude' ? 'Paste the code or setup token.' : 'Paste the callback URL.';
     dispatch({
       type: 'SET_OAUTH',
-      signIn: { ...screen.signIn, error: `Enter the ${pasteLabel(screen.template.id).toLowerCase()}.` },
+      signIn: { ...screen.signIn, error: emptyError },
     });
+    document.getElementById('field-oauth-input')?.focus({ preventScroll: true });
     return;
   }
   dispatch({
@@ -1133,7 +1252,9 @@ async function completeOAuth(input: string, accountName: string): Promise<void> 
     signIn: { ...screen.signIn, input: trimmed, submitting: true, error: null },
   });
   try {
-    const id = screen.editing?.id ?? await nextAccountId(screen.template.providerId, accountName);
+    const id = screen.targetProviderId && !screen.editing
+      ? screen.targetProviderId
+      : (screen.editing?.id ?? await nextAccountId(screen.template.providerId, accountName));
     if (version !== flowVersion) return;
     await api.oauth.complete(screen.template.providerId, trimmed, {
       id, mode: screen.editing ? 'update' : 'create',
@@ -1160,7 +1281,8 @@ async function completeOAuth(input: string, accountName: string): Promise<void> 
   dispatch({ type: 'CLOSE_FLOW' });
   state = { ...state, settingsLoaded: false };
   announce(`${screen.template.title} connected.`);
-  await loadDashboard({ fresh: true });
+  if (state.screen.kind === 'settings') await Promise.all([reloadSettings(), loadDashboard({ fresh: true })]);
+  else await loadDashboard({ fresh: true });
 }
 
 /* ---------- Grok token ---------- */
@@ -1174,11 +1296,14 @@ async function submitGrokToken(input: string, accountName: string): Promise<void
   if (screen.form.busy) return;
   if (!token) {
     dispatch({ type: 'SET_GROK_TOKEN', form: { ...screen.form, error: 'Enter a token.' } });
+    document.getElementById('field-grok-token')?.focus({ preventScroll: true });
     return;
   }
   dispatch({ type: 'SET_GROK_TOKEN', form: { ...screen.form, accountName: account, token, busy: true, error: null } });
   try {
-    const id = screen.editing?.id ?? await nextAccountId(screen.template.providerId, account);
+    const id = screen.targetProviderId && !screen.editing
+      ? screen.targetProviderId
+      : (screen.editing?.id ?? await nextAccountId(screen.template.providerId, account));
     if (version !== flowVersion) return;
     await api.vault.save(id, {
       provider_id: screen.editing?.provider_id ?? id, label: accountLabel(screen.template.title, account),
@@ -1205,7 +1330,8 @@ async function submitGrokToken(input: string, accountName: string): Promise<void
   dispatch({ type: 'CLOSE_FLOW' });
   state = { ...state, settingsLoaded: false };
   announce(`${screen.template.title} connected.`);
-  await loadDashboard({ fresh: true });
+  if (state.screen.kind === 'settings') await Promise.all([reloadSettings(), loadDashboard({ fresh: true })]);
+  else await loadDashboard({ fresh: true });
 }
 
 async function generateMacCode(): Promise<void> {
@@ -1284,6 +1410,7 @@ function commitLayout(next: DashboardLayout, message: string, focusSelectorAfter
 
 function onSelectView(viewId: string): void {
   if (state.screen.kind !== 'dashboard') return;
+  viewFormError = null;
   const next = selectView(dashboardLayout, viewId);
   const label = resolveDashboardView(state.dashboard?.snapshots ?? [], next, Date.now(), next.filterTag ?? null).activeViewName;
   commitLayout(next, `Showing ${label}.`, `[data-action="select-view"][data-view-id="${CSS.escape(next.activeViewId ?? viewId)}"]`);
@@ -1291,6 +1418,7 @@ function onSelectView(viewId: string): void {
 
 function onDeleteView(viewId: string): void {
   if (state.screen.kind !== 'dashboard') return;
+  viewFormError = null;
   commitLayout(deleteCustomView(dashboardLayout, viewId), 'Saved view deleted.', '[data-action="toggle-organize"]');
 }
 
@@ -1308,6 +1436,7 @@ function onToggleAutoHide(): void {
 function onToggleOrganize(): void {
   if (state.screen.kind !== 'dashboard') return;
   organizeOpen = !organizeOpen;
+  if (!organizeOpen) viewFormError = null;
   render();
   root.querySelector<HTMLElement>('[data-action="toggle-organize"]')?.focus({ preventScroll: true });
   announce(organizeOpen ? 'Organize controls opened.' : 'Organize controls closed.');
@@ -1323,7 +1452,12 @@ function onToggleCategoryFilter(category: CategoryId): void {
 }
 
 function onToggleHideCategory(category: CategoryId): void {
+  const previous = dashboardLayout;
   const next = toggleHideCategory(dashboardLayout, category);
+  const hiddenNow = (next.hiddenCategories ?? []).includes(category);
+  if (state.screen.kind === 'dashboard' && hiddenNow) {
+    showUndo('Category hidden.', () => commitLayout(previous, 'Category restored.'));
+  }
   commitLayout(
     next,
     'Category visibility updated.',
@@ -1334,7 +1468,12 @@ function onToggleHideCategory(category: CategoryId): void {
 }
 
 function onToggleHideBrand(brand: string): void {
+  const previous = dashboardLayout;
   const next = toggleHideBrand(dashboardLayout, brand);
+  const hiddenNow = (next.hiddenBrands ?? []).length > (previous.hiddenBrands ?? []).length;
+  if (state.screen.kind === 'dashboard' && hiddenNow) {
+    showUndo('Brand hidden.', () => commitLayout(previous, 'Brand restored.'));
+  }
   commitLayout(
     next,
     'Brand visibility updated.',
@@ -1345,7 +1484,12 @@ function onToggleHideBrand(brand: string): void {
 }
 
 function onToggleHideModel(model: string): void {
+  const previous = dashboardLayout;
   const next = toggleHideModel(dashboardLayout, model);
+  const hiddenNow = (next.hiddenModels ?? []).length > (previous.hiddenModels ?? []).length;
+  if (state.screen.kind === 'dashboard' && hiddenNow) {
+    showUndo('Model hidden.', () => commitLayout(previous, 'Model restored.'));
+  }
   commitLayout(
     next,
     'Model visibility updated.',
@@ -1356,7 +1500,13 @@ function onToggleHideModel(model: string): void {
 }
 
 function onToggleHideAccount(providerId: string): void {
+  const previous = dashboardLayout;
   const next = toggleHideAccount(dashboardLayout, providerId);
+  const hiddenNow = next.hidden.includes(providerId);
+  if (state.screen.kind === 'dashboard' && hiddenNow) {
+    const name = providerDisplayName(providerId);
+    showUndo(`${name} hidden.`, () => commitLayout(previous, `${name} restored.`));
+  }
   commitLayout(
     next,
     'Account visibility updated.',
@@ -1367,6 +1517,7 @@ function onToggleHideAccount(providerId: string): void {
 }
 
 function onClearHidden(): void {
+  clearUndo();
   commitLayout(
     clearAllHidden(dashboardLayout),
     'All hidden items restored.',
@@ -1374,15 +1525,26 @@ function onClearHidden(): void {
   );
 }
 
+function onUndoHide(): void {
+  if (!undoState) return;
+  const { restore } = undoState;
+  clearUndo();
+  void restore();
+}
+
 function onSaveCustomView(form: HTMLFormElement): void {
   if (state.screen.kind !== 'dashboard') return;
   const viewName = String(new FormData(form).get('viewName') ?? '');
-  const next = saveCustomView(dashboardLayout, viewName);
-  if (next === dashboardLayout) {
-    announce('Enter a name for the view.');
-    form.querySelector<HTMLInputElement>('input[name="viewName"]')?.focus({ preventScroll: true });
+  const validation = validateCustomViewName(dashboardLayout, viewName);
+  if (!validation.ok) {
+    viewFormError = validation.message;
+    render();
+    announce(validation.message);
+    root.querySelector<HTMLInputElement>('form[data-form="save-view"] input[name="viewName"]')?.focus({ preventScroll: true });
     return;
   }
+  const next = saveCustomView(dashboardLayout, viewName);
+  viewFormError = null;
   commitLayout(
     next,
     `Saved view ${next.views?.find(v => v.id === next.activeViewId)?.name ?? ''}.`,
@@ -1493,8 +1655,9 @@ function saveLayout(form: HTMLFormElement, submitter: HTMLElement | null): void 
   const saved = writeDashboardLayout(storage, next);
   const attribute = accountId ? 'account-id' : 'group-id';
   const selector = `form[data-form="${CSS.escape(form.dataset.form ?? 'layout')}"][data-${attribute}="${CSS.escape(accountId ?? groupId ?? '')}"]`;
+  openLayoutGroups.add(group.id);
   const section = root.querySelector('#dashboard-layout');
-  if (section) section.outerHTML = renderDashboardLayout(state.dashboard?.snapshots ?? [], dashboardLayout, shownEmails()).value;
+  if (section) section.outerHTML = layoutSectionMarkup().value;
   /* Saving tags/notes keeps the caret in the field; every other control lands back on its button. */
   if (operation === 'tags') {
     root.querySelector<HTMLInputElement>(`${selector} input[name="tags"]`)?.focus({ preventScroll: true });
@@ -1527,8 +1690,11 @@ function saveAccountEmail(form: HTMLFormElement): void {
   }
   const saved = setAccountEmail(storage, identity, accountId, parsed.email);
   accountEmails = readAccountEmails(storage, identity);
+  const group = providerGroups(state.dashboard?.snapshots ?? [], dashboardLayout, true)
+    .find(item => item.accounts.some(row => row.provider_id === accountId));
+  if (group) openLayoutGroups.add(group.id);
   const section = root.querySelector('#dashboard-layout');
-  if (section) section.outerHTML = renderDashboardLayout(state.dashboard?.snapshots ?? [], dashboardLayout, shownEmails()).value;
+  if (section) section.outerHTML = layoutSectionMarkup().value;
   root.querySelector<HTMLInputElement>(`form[data-form="layout-email"][data-account-id="${CSS.escape(accountId)}"] input[name="email"]`)?.focus({ preventScroll: true });
   if (!saved) announce('Email updated for this session. Browser storage is unavailable.');
   else announce(parsed.email ? 'Account email saved in this browser.' : 'Account email cleared.');
@@ -1602,6 +1768,7 @@ const clickHandlers: ClickHandlers = {
   toggleHideModel: (model) => onToggleHideModel(model),
   toggleHideAccount: (providerId) => onToggleHideAccount(providerId),
   clearHidden: () => onClearHidden(),
+  undoHide: () => onUndoHide(),
   filterTag: (tag) => filterTag(tag),
   addEntry: openTemplates,
   pickTemplate: (id) => startTemplate(id),
@@ -1705,8 +1872,38 @@ document.addEventListener('submit', (event) => {
   }
 });
 
-/* The Add account filter: live narrowing on each keystroke, no re-render, no
-   lost focus. `search` fires on the iOS clear button; `input` covers typing. */
+function applyLayoutFilter(rawQuery: string): void {
+  const section = root.querySelector<HTMLElement>('#dashboard-layout');
+  if (!section) return;
+  const normalized = rawQuery.trim().toLowerCase();
+  let shown = 0;
+  for (const item of section.querySelectorAll<HTMLLIElement>('li[data-layout-group]')) {
+    const search = item.dataset.search ?? '';
+    const match = !normalized || search.includes(normalized);
+    item.hidden = !match;
+    if (match) shown++;
+    const details = item.querySelector<HTMLDetailsElement>('details[data-layout-details]');
+    const groupId = item.dataset.layoutGroup;
+    if (details && groupId) {
+      details.open = normalized ? match : openLayoutGroups.has(groupId);
+    }
+  }
+  const empty = section.querySelector<HTMLElement>('.layout-filter-empty');
+  if (empty) empty.hidden = !normalized || shown > 0;
+}
+
+root.addEventListener('toggle', (event) => {
+  const target = event.target;
+  if (!(target instanceof HTMLDetailsElement)) return;
+  const id = target.dataset.layoutDetails;
+  if (!id || layoutFilterQuery.trim()) return;
+  if (target.open) openLayoutGroups.add(id);
+  else openLayoutGroups.delete(id);
+}, true);
+
+/* The Add account & Settings layout filters: live narrowing on each keystroke,
+   no re-render, no lost focus. `search` fires on the iOS clear button; `input`
+   covers typing. */
 document.addEventListener('input', (event) => {
   const target = event.target;
   if (!(target instanceof HTMLInputElement)) return;
@@ -1714,6 +1911,14 @@ document.addEventListener('input', (event) => {
   const screen = state.screen;
   if (target.dataset.filter === 'templates') {
     setTemplateFilter(target);
+  } else if (target.dataset.filter === 'layout') {
+    layoutFilterQuery = value;
+    applyLayoutFilter(value);
+  } else if (name === 'viewName' && target.form?.dataset.form === 'save-view' && viewFormError) {
+    viewFormError = null;
+    target.removeAttribute('aria-invalid');
+    target.removeAttribute('aria-describedby');
+    document.getElementById('save-view-error')?.remove();
   } else if (screen.kind === 'template-form' && target.form?.dataset.form === 'template') {
     if (['secret','accountName','apiKeyId','creditBalance','renewalAt','budget','resetDay','url','path','limitPath','resetAtPath'].includes(name)) {
       state = { ...state, screen: { ...screen, form: { ...screen.form, [name]: value } } };

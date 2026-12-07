@@ -38,7 +38,7 @@ import { renderGate } from '../app/src/ui/components/gate';
 import { renderSummary } from '../app/src/ui/components/summary';
 import { defaultSettingsState, renderSettings } from '../app/src/ui/components/settings';
 import { renderDashboardLayout } from '../app/src/ui/components/dashboard-layout';
-import { renderViewBar } from '../app/src/ui/components/dashboard-views';
+import { renderUndoToast, renderViewBar } from '../app/src/ui/components/dashboard-views';
 import { resolveDashboardView } from '../app/src/lib/dashboard-views';
 import {
   API_TEMPLATES,
@@ -2387,6 +2387,7 @@ describe('data-action audit', () => {
           { total_remaining_usd: 0, active_providers: 1, last_mac_sync_at: null, last_cloud_refresh_at: null },
           { snapshots: [snapshot({ provider_id: 'codex', measurement_kind: 'quota', remaining_usd: null, remaining_percent: 40, reset_at: null })], viewName: 'Available', exhaustedHiddenCount: 1 },
         )),
+        str(renderUndoToast({ message: 'Removed.' })),
         str(renderViewBar(auditView, auditLayout, true)),
         str(renderTagFilter(auditLayout, 'Team')),
         str(renderProviderList(auditSnapshots, new Set(['refuseless']), false, auditLayout, new Map(), 'Team')),
@@ -2520,21 +2521,21 @@ describe('data-action audit', () => {
         'toggle-organize',
         'toggle-theme',
         'toggle-view',
+        'undo-hide',
         'update-credentials',
       ].sort(),
     );
   });
 
-  it('routes the exhausted toggle on the summary and both carousel directions', () => {
+  it('routes the exhausted toggle on the view bar and both carousel directions', () => {
     const rows = [
       snapshot({ provider_id: 'codex:work', display_name: 'ChatGPT · Work', measurement_kind: 'quota', remaining_usd: null, limit_usd: null, remaining_percent: 40 }),
       snapshot({ provider_id: 'codex:personal', display_name: 'ChatGPT · Personal', measurement_kind: 'quota', remaining_usd: null, limit_usd: null, remaining_percent: 28 }),
+      snapshot({ provider_id: 'codex:spent', display_name: 'ChatGPT · Spent', measurement_kind: 'quota', remaining_usd: null, limit_usd: null, remaining_percent: 0 }),
     ];
-    const summaryDom = parseDom(str(renderSummary(
-      { total_remaining_usd: 0, active_providers: 2, last_mac_sync_at: null, last_cloud_refresh_at: null },
-      { snapshots: rows, viewName: 'Available', exhaustedHiddenCount: 1 },
-    )));
-    const toggle = summaryDom.findAll(element => element.attrs.get('data-action') === 'toggle-auto-hide')[0]!;
+    const viewBarLayout = { providers: [], accounts: [], hidden: [], tags: {} };
+    const viewBarDom = parseDom(str(renderViewBar(resolveDashboardView(rows, viewBarLayout, Date.now()), viewBarLayout, false)));
+    const toggle = viewBarDom.findAll(element => element.attrs.get('data-action') === 'toggle-auto-hide')[0]!;
     expect(toggle.tag).toBe('button');
     const toggleEvents: AppEvent[] = [];
     expect(handleClick(toggle, recorder(toggleEvents))).toBe(true);
@@ -2600,6 +2601,7 @@ function recorder(events: AppEvent[]): ClickHandlers {
     toggleHideModel: (model) => note(`toggle-hide-model:${model}`),
     toggleHideAccount: (providerId) => note(`toggle-hide-account:${providerId}`),
     clearHidden: () => note('clear-hidden'),
+    undoHide: () => note('undo-hide'),
     filterTag: (tag) => note(`filter-tag:${tag ?? 'all'}`),
     addEntry: () => note('add-entry'),
     pickTemplate: (id) => events.push({ type: 'PICK_TEMPLATE', id, workerUrl: 'https://box.example.com/api' }),

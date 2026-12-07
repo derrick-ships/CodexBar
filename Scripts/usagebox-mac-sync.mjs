@@ -1008,8 +1008,8 @@ export function scrapecreatorsKeySnapshot(entry, root) {
   const remaining = firstFinite(root?.creditCount, root?.credits, root?.balance, root?.remaining);
   if (remaining === null) throw new SyncError("ScrapeCreators balance had no numeric credit count");
   return providerKeyRow(entry, {
-    primary_label: `${trimNumber(remaining)} credits`,
-    measurement_kind: "quota",
+    primary_label: `${remaining.toLocaleString("en-US")} credits`,
+    measurement_kind: "credits",
     details_json: JSON.stringify({ remaining_credits: remaining }),
   });
 }

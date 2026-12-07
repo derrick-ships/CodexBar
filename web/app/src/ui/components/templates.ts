@@ -592,6 +592,7 @@ export interface TemplateFormState {
   path: string;
   limitPath: string;
   resetAtPath: string;
+  macSyncNotice?: string | null;
   error: string | null;
   busy: boolean;
 }
@@ -728,6 +729,7 @@ export function renderTemplateForm(state: TemplateFormState): Html {
 
   return html`
     <form class="form-grid template-form" data-form="template" novalidate style="--accent:${brand.accent}">
+      ${state.macSyncNotice ? html`<p class="form-notice" role="note">${state.macSyncNotice}</p>` : null}
       ${accountNameField(state.accountName)}
 
       ${
@@ -901,12 +903,12 @@ export function renderTemplateForm(state: TemplateFormState): Html {
                 required: true,
               })}
               ${keyField('API Key', '')}
+              ${field('path', 'Remaining path', state.path, {
+                placeholder: 'credits.left',
+                required: true,
+              })}
               <details class="advanced">
                 <summary>Advanced</summary>
-                ${field('path', 'Remaining path', state.path, {
-                  placeholder: 'credits.left',
-                  required: true,
-                })}
                 ${field('limitPath', 'Limit path', state.limitPath, { placeholder: 'credits.total' })}
                 ${field('resetAtPath', 'Reset path', state.resetAtPath, { placeholder: 'reset_at' })}
               </details>
@@ -973,6 +975,7 @@ export interface OAuthState {
   started: boolean;
   busy: boolean;
   submitting: boolean;
+  macSyncNotice?: string | null;
   error: string | null;
 }
 
@@ -1064,6 +1067,7 @@ export function renderOAuth(state: OAuthState): Html {
       }
 
       <form class="form-grid" data-form="oauth" novalidate>
+        ${state.macSyncNotice ? html`<p class="form-notice" role="note">${state.macSyncNotice}</p>` : null}
         ${accountNameField(state.accountName)}
         <div class="field">
           <label for="field-oauth-input">${pasteLabel(state.templateId)}</label>
@@ -1073,7 +1077,10 @@ export function renderOAuth(state: OAuthState): Html {
             name="input"
             type="text"
             value="${state.input}"
-            placeholder="${pasteLabel(state.templateId)}"
+            placeholder="${state.templateId === 'claude' ? 'Authorization code or sk-ant-oat...' : 'http://localhost:1455/auth/callback?code=...'}"
+            required
+            aria-required="true"
+            ${attr(state.error && 'aria-invalid="true" aria-describedby="oauth-error"')}
             autocomplete="off"
             autocapitalize="off"
             autocorrect="off"
@@ -1087,7 +1094,7 @@ export function renderOAuth(state: OAuthState): Html {
           }
         </div>
 
-        ${state.error ? html`<p class="form-error" role="alert">${icons.warning()}${state.error}</p>` : null}
+        ${state.error ? html`<p class="form-error" id="oauth-error" role="alert">${icons.warning()}${state.error}</p>` : null}
 
         <button
           type="submit"
@@ -1109,6 +1116,7 @@ export interface GrokTokenState {
   templateId: TemplateId;
   accountName: string;
   token: string;
+  macSyncNotice?: string | null;
   busy: boolean;
   error: string | null;
 }
@@ -1125,6 +1133,7 @@ export function renderGrokToken(state: GrokTokenState): Html {
   return html`
     <div class="connect-sheet" style="--accent:${brand.accent}">
       <form class="form-grid" data-form="grok" novalidate>
+        ${state.macSyncNotice ? html`<p class="form-notice" role="note">${state.macSyncNotice}</p>` : null}
         ${accountNameField(state.accountName)}
         <div class="field">
           <label for="field-grok-token">Paste token</label>
@@ -1134,6 +1143,8 @@ export function renderGrokToken(state: GrokTokenState): Html {
             name="token"
             type="password"
             value="${state.token}"
+            required
+            aria-required="true"
             autocomplete="off"
             autocapitalize="off"
             autocorrect="off"

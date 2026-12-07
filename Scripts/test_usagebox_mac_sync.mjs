@@ -244,9 +244,11 @@ test("ScrapeCreators accepts any balance field alias and clamps a negative headr
   for (const body of [{ creditCount: 42 }, { credits: 42 }, { balance: 42 }, { remaining: 42 }]) {
     const row = scrapecreatorsKeySnapshot(keyEntry("scrapecreators"), body);
     assert.equal(row.primary_label, "42 credits");
-    assert.equal(row.measurement_kind, "quota");
+    assert.equal(row.measurement_kind, "credits");
     assert.equal(JSON.parse(row.details_json).remaining_credits, 42);
   }
+  const formatted = scrapecreatorsKeySnapshot(keyEntry("scrapecreators"), { creditCount: 6612 });
+  assert.equal(formatted.primary_label, "6,612 credits");
   assert.throws(() => scrapecreatorsKeySnapshot(keyEntry("scrapecreators"), {}), /no numeric credit/);
 });
 
