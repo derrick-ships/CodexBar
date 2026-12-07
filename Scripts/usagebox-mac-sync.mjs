@@ -21,6 +21,7 @@
 // This script never prints a token, cookie, key, or header. The only stdout line names
 // each provider and whether it synced.
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
 const runFile = promisify(execFile);
@@ -32,6 +33,7 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -65,10 +67,23 @@ const percentLeft = (used) => {
   return Number.isFinite(n) ? Math.min(100, Math.max(0, 100 - n)) : null;
 };
 const leftLabel = (percent) => (percent === null ? null : `${Math.round(percent)}% left`);
+const parseTimestampMs = (value) => {
+  if (value === null || value === undefined || value === "") return NaN;
+  return typeof value === "number" ? (value > 10_000_000_000 ? value : value * 1000) : Date.parse(value);
+};
 const isoDate = (value) => {
-  if (value === null || value === undefined || value === "") return null;
-  const ms = typeof value === "number" ? (value > 10_000_000_000 ? value : value * 1000) : Date.parse(value);
+  const ms = parseTimestampMs(value);
   return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+};
+// `agy` reports Unix epoch 0 (`1970-01-01T00:00:00Z`) for untouched windows; treat <= 0 as no scheduled reset.
+const positiveIsoDate = (value) => {
+  const ms = parseTimestampMs(value);
+  return Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : null;
+};
+const VALID_EMAIL = /^[^\s@]+@[^\s@]+$/;
+const validEmail = (value) => {
+  const trimmed = typeof value === "string" ? value.trim() : "";
+  return trimmed.length > 0 && trimmed.length <= 254 && VALID_EMAIL.test(trimmed) ? trimmed : null;
 };
 const object = (value) => (value && typeof value === "object" && !Array.isArray(value) ? value : null);
 
@@ -114,7 +129,12 @@ function loadConfig() {
     token = readFileSync(tokenFile, "utf8").trim();
   }
   if (!token) throw new SyncError("sync token is empty");
-  return { workerUrl, token, accountIds: file.accountIds };
+  return {
+    workerUrl,
+    token,
+    accountIds: file.accountIds,
+    antigravityAccounts: normalizeAntigravityAccounts(file.antigravityAccounts),
+  };
 }
 
 async function getJson(url, headers, label, signal) {
@@ -433,10 +453,13 @@ async function collectGrok(signal) {
   };
 }
 
-// Antigravity — `agy -p /usage --output-format json`. Auto-update is disabled so a
-// background upgrade can never hang or re-exec the CLI mid-collection. Fail soft.
-// launchd runs with a minimal PATH, so probe the usual install dirs directly rather
-// than trusting `agy` to resolve.
+// Antigravity — `agy usage --json` (v1.5.22+) with fallback to `agy -p /usage --output-format json`
+// (v1.5.21). Auto-update is disabled so a background upgrade can never hang or re-exec the CLI
+// mid-collection. Fail soft. launchd runs with a minimal PATH, so probe the usual install dirs directly.
+const ANTIGRAVITY_WINDOW_ORDER = { "5h": 0, session: 0, weekly: 1, monthly: 2 };
+const ANTIGRAVITY_WINDOW_LABELS = { "5h": "5-hour", session: "5-hour", weekly: "Weekly", monthly: "Monthly" };
+let agyUsesPrintUsage = false;
+
 const isExecutable = (file) => {
   try {
     accessSync(file, fsConstants.X_OK);
@@ -461,19 +484,61 @@ function findAgy() {
   return candidates.find(isExecutable) ?? null;
 }
 
-// `agy` occasionally stalls for >10s on a cold start (observed ETIMEDOUT under
-// concurrent spawn), so allow a longer window and retry at most MAX_RETRIES times.
-async function runAgy(agy, signal) {
+export function antigravityUsageEnv(homeDir, baseEnv = process.env) {
+  const env = { ...baseEnv, AGY_CLI_DISABLE_AUTO_UPDATE: "true" };
+  if (homeDir) {
+    env.HOME = homeDir;
+    env.USERPROFILE = homeDir;
+    env.SSH_CONNECTION = baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0";
+    env.AGY_ACP_FORCE_FILE_STORAGE = "1";
+    env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = "1";
+  }
+  return env;
+}
+
+export function syncT3AntigravityToken(homeDir, t3InstanceId, t3StateDir = "~/.t3/userdata") {
+  if (!homeDir || !t3InstanceId) return false;
+  const hash = createHash("sha256").update(t3InstanceId).digest("hex");
+  const src = join(expandHome(t3StateDir), "providers", "antigravity", hash, "antigravity-acp", "antigravity-oauth-token");
+  if (!existsSync(src)) return false;
+  const dst = join(expandHome(homeDir), ".gemini", "antigravity-cli", "antigravity-oauth-token");
+  if (existsSync(dst) && statSync(src).mtimeMs <= statSync(dst).mtimeMs) return false;
+  mkdirSync(dirname(dst), { recursive: true, mode: 0o700 });
+  const temp = `${dst}.${process.pid}.tmp`;
+  writeFileSync(temp, readFileSync(src), { mode: 0o600 });
+  chmodSync(temp, 0o600);
+  renameSync(temp, dst);
+  try {
+    chmodSync(dst, 0o600);
+  } catch {
+    /* best effort */
+  }
+  return true;
+}
+
+function readAntigravityAccountEmail(homeDir) {
+  try {
+    const tokenPath = join(expandHome(homeDir), ".gemini", "antigravity-cli", "antigravity-oauth-token");
+    const parsed = object(JSON.parse(readFileSync(tokenPath, "utf8")));
+    return validEmail(parsed?.id_token_email);
+  } catch {
+    return null;
+  }
+}
+
+async function execAgyArgs(agy, args, signal, homeDir) {
+  const execOpts = {
+    encoding: "utf8",
+    timeout: 25_000,
+    signal,
+    killSignal: "SIGKILL",
+    env: antigravityUsageEnv(homeDir),
+    ...(homeDir ? { cwd: homeDir } : {}),
+  };
   let lastError = null;
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt += 1) {
     try {
-      const { stdout } = await runFile(agy, ["-p", "/usage", "--output-format", "json"], {
-        encoding: "utf8",
-        timeout: 25_000,
-        signal,
-        killSignal: "SIGKILL",
-        env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
-      });
+      const { stdout } = await runFile(agy, args, execOpts);
       return stdout;
     } catch (error) {
       if (signal.aborted) throw signal.reason;
@@ -488,24 +553,65 @@ async function runAgy(agy, signal) {
       if (!transient) break;
     }
   }
-  throw new SyncError(lastError?.killed ? "agy timed out" : "agy unavailable");
+  throw lastError;
 }
 
-async function collectAntigravity(signal) {
+// `agy` occasionally stalls for >10s on a cold start (observed ETIMEDOUT under
+// concurrent spawn), so allow a longer window and retry at most MAX_RETRIES times.
+async function runAgy(agy, signal, options = {}) {
+  const homeDir = options.homeDir ?? null;
+  const invocations = agyUsesPrintUsage
+    ? [["-p", "/usage", "--output-format", "json"]]
+    : [
+        ["usage", "--json"],
+        ["-p", "/usage", "--output-format", "json"],
+      ];
+  for (let i = 0; i < invocations.length; i += 1) {
+    try {
+      return await execAgyArgs(agy, invocations[i], signal, homeDir);
+    } catch (error) {
+      if (signal.aborted) throw signal.reason;
+      const output = `${error?.stderr ?? ""}\n${error?.stdout ?? ""}\n${error?.message ?? ""}`;
+      if (i === 0 && invocations.length > 1 && /unexpected argument "usage"/i.test(output)) {
+        agyUsesPrintUsage = true;
+        continue;
+      }
+      if (/please sign in/i.test(output)) throw new SyncError("Antigravity account not signed in");
+      throw new SyncError(error?.killed ? "agy timed out" : "agy unavailable");
+    }
+  }
+}
+
+async function collectAntigravity(signal, account = null) {
   const agy = findAgy();
   if (!agy)
     throw new SyncError("agy not found in PATH or /opt/homebrew/bin, /usr/local/bin, ~/.local/bin, ~/.antigravity/bin");
-  const raw = await runAgy(agy, signal);
+  const homeDir = account?.home ? expandHome(account.home) : null;
+  if (homeDir) {
+    if (account.t3InstanceId) syncT3AntigravityToken(homeDir, account.t3InstanceId);
+    const tokenPath = join(homeDir, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+    if (!existsSync(tokenPath)) throw new SyncError("Antigravity account not signed in");
+  }
+  const raw = await runAgy(agy, signal, { homeDir });
   let parsed;
   try {
     parsed = JSON.parse(raw);
   } catch {
     throw new SyncError("agy usage was not JSON");
   }
-  return antigravitySnapshot(object(parsed) ?? {});
+  return antigravitySnapshot(
+    object(parsed) ?? {},
+    account
+      ? {
+          id: account.id,
+          displayName: account.display_name,
+          email: homeDir ? readAntigravityAccountEmail(homeDir) : null,
+        }
+      : {},
+  );
 }
 
-export function antigravitySnapshot(root) {
+export function antigravitySnapshot(root, options = {}) {
   // Tolerate both a top-level shape and a `usage` wrapper; prefer a remaining %.
   const usage = object(root.usage) ?? root;
   const remainingDirect = numeric(usage.remaining_percent ?? usage.remainingPercent ?? root.remaining_percent);
@@ -515,59 +621,83 @@ export function antigravitySnapshot(root) {
     : Number.isFinite(usedPercent)
       ? percentLeft(usedPercent)
       : null;
-  let resetAt = isoDate(usage.reset_at ?? usage.resets_at ?? root.reset_at);
+  let resetAt = positiveIsoDate(usage.reset_at ?? usage.resets_at ?? root.reset_at);
   // Live `agy` shape: command.data.groups[].buckets[] with a 0..1 `remaining_fraction`.
-  // Report the tightest bucket so the widget reflects the most-constrained quota.
+  // Report the tightest non-disabled bucket so the widget reflects the most-constrained quota.
   let groups = null;
+  let bindingWindow = null;
   if (percent === null) {
     const rawGroups = Array.isArray(object(root.command)?.data?.groups)
       ? root.command.data.groups.map(object).filter(Boolean)
       : [];
     const buckets = rawGroups.flatMap((group) =>
-      (Array.isArray(group.buckets) ? group.buckets : []).map((bucket) => ({
-        group: group.name,
-        ...(object(bucket) ?? {}),
-      })),
+      (Array.isArray(group.buckets) ? group.buckets : [])
+        .map((bucket) => object(bucket))
+        .filter(Boolean)
+        .sort(
+          (a, b) =>
+            (ANTIGRAVITY_WINDOW_ORDER[String(a.window ?? "").toLowerCase()] ?? 3) -
+            (ANTIGRAVITY_WINDOW_ORDER[String(b.window ?? "").toLowerCase()] ?? 3),
+        )
+        .map((bucket) => ({ group: group.name, ...bucket })),
     );
     let worst = null;
+    groups = [];
     for (const bucket of buckets) {
+      const disabled = bucket.disabled === true;
       const fraction = numeric(bucket.remaining_fraction ?? bucket.remainingFraction);
-      if (!Number.isFinite(fraction)) continue;
-      const left = Math.min(100, Math.max(0, fraction * 100));
-      if (worst === null || left < worst.percent)
-        worst = {
-          percent: left,
-          reset_at: isoDate(bucket.reset_time ?? bucket.reset_at),
-          group: bucket.group,
-          window: bucket.window,
-        };
+      const left = !disabled && Number.isFinite(fraction) ? Math.min(100, Math.max(0, fraction * 100)) : null;
+      const bucketReset = positiveIsoDate(bucket.reset_time ?? bucket.reset_at);
+      const bucketId = typeof bucket.id === "string" && bucket.id.trim() ? bucket.id.trim() : null;
+      groups.push({
+        ...(bucketId ? { id: bucketId } : {}),
+        group: bucket.group ?? null,
+        window: bucket.window ?? null,
+        remaining_percent: left !== null ? Math.round(left * 10) / 10 : null,
+        ...(bucketReset ? { reset_at: bucketReset } : {}),
+        ...(disabled ? { disabled: true } : {}),
+      });
+      if (left === null) continue;
+      const candidateResetMs = bucketReset ? Date.parse(bucketReset) : Number.MAX_SAFE_INTEGER;
+      const worstResetMs = worst?.reset_at ? Date.parse(worst.reset_at) : Number.MAX_SAFE_INTEGER;
+      if (worst === null || left < worst.percent || (left === worst.percent && candidateResetMs < worstResetMs)) {
+        worst = { percent: left, reset_at: bucketReset, group: bucket.group, window: bucket.window };
+      }
     }
     if (worst) {
       percent = worst.percent;
       resetAt = worst.reset_at ?? resetAt;
-      groups = buckets.map((bucket) => ({
-        group: bucket.group ?? null,
-        window: bucket.window ?? null,
-        remaining_percent: Number.isFinite(numeric(bucket.remaining_fraction ?? bucket.remainingFraction))
-          ? Math.round(numeric(bucket.remaining_fraction ?? bucket.remainingFraction) * 1000) / 10
-          : null,
-      }));
+      const rawWindow = typeof worst.window === "string" ? worst.window.trim() : "";
+      const formattedWindow = ANTIGRAVITY_WINDOW_LABELS[rawWindow.toLowerCase()] ?? rawWindow;
+      const formattedGroup = typeof worst.group === "string" ? worst.group.trim() : "";
+      const combined = [formattedGroup, formattedWindow].filter(Boolean).join(" · ");
+      if (combined && combined.length <= 64) bindingWindow = combined;
+    } else {
+      groups = null;
     }
   }
   if (percent === null) throw new SyncError("agy usage had no remaining/used percent");
+  const accountEmail = validEmail(options.email);
+  const providerId = options.id ?? "antigravity";
+  const defaultName = providerId.startsWith("antigravity:")
+    ? "Antigravity · " + providerId.slice("antigravity:".length)
+    : "Antigravity";
   return {
-    provider_id: "antigravity",
-    display_name: "Antigravity",
+    provider_id: providerId,
+    display_name: options.displayName ?? defaultName,
     status: "ok",
     primary_label: leftLabel(percent),
     remaining_percent: percent,
     reset_at: resetAt,
-    details_json: boundedGroups(groups),
+    details_json: boundedGroups(groups, {
+      ...(accountEmail ? { account_email: accountEmail } : {}),
+      ...(bindingWindow ? { window: bindingWindow } : {}),
+    }),
   };
 }
 
-function boundedGroups(groups) {
-  const detail = { source: "agy" };
+function boundedGroups(groups, extra = {}) {
+  const detail = { source: "agy", ...extra };
   if (!groups) return JSON.stringify(detail);
   detail.groups = [];
   for (const item of groups) {
@@ -1168,9 +1298,46 @@ const COLLECTORS = [
   ["gemini", collectGemini],
 ];
 
-function defaultCollectors() {
+const ANTIGRAVITY_ACCOUNT_ID = /^antigravity(?::[a-z0-9][a-z0-9._-]*)?$/i;
+
+function normalizeAntigravityAccounts(raw) {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) throw new SyncError("antigravityAccounts in sync config must be an array");
+  const seen = new Set();
+  return raw.map((item, index) => {
+    const entry = object(item);
+    if (!entry) throw new SyncError(`antigravityAccounts[${index}] must be an object`);
+    const id = typeof entry.id === "string" ? entry.id.trim() : "";
+    if (!id || id.length > 64 || !ANTIGRAVITY_ACCOUNT_ID.test(id)) {
+      throw new SyncError("antigravityAccounts entries must use antigravity or antigravity:<slug> IDs");
+    }
+    if (seen.has(id)) throw new SyncError(`antigravityAccounts contains duplicate ID: ${id}`);
+    seen.add(id);
+    const display_name =
+      typeof entry.display_name === "string" && entry.display_name.trim() ? entry.display_name.trim() : null;
+    const home = typeof entry.home === "string" && entry.home.trim() ? entry.home.trim() : null;
+    let t3InstanceId = null;
+    if (entry.t3InstanceId !== undefined && entry.t3InstanceId !== null && entry.t3InstanceId !== "") {
+      if (typeof entry.t3InstanceId !== "string" || !/^[a-z0-9._-]{1,128}$/i.test(entry.t3InstanceId)) {
+        throw new SyncError("antigravityAccounts t3InstanceId is invalid");
+      }
+      t3InstanceId = entry.t3InstanceId;
+    }
+    return { id, display_name, home, t3InstanceId };
+  });
+}
+
+export function defaultCollectors(config = {}) {
+  const agyAccounts = normalizeAntigravityAccounts(config?.antigravityAccounts);
+  const collectors = agyAccounts.length
+    ? COLLECTORS.flatMap(([id, collect]) =>
+        id === "antigravity"
+          ? agyAccounts.map((entry) => [entry.id, (signal) => collectAntigravity(signal, entry), entry.display_name])
+          : [[id, collect]],
+      )
+    : COLLECTORS;
   const sessionPath = expandHome(process.env.USAGEBOX_CLAUDE_PLATFORM_SESSION_FILE ?? CLAUDE_PLATFORM_SESSION_FILE);
-  const base = existsSync(sessionPath) ? [...COLLECTORS, ["claudeplatform", collectClaudePlatform]] : COLLECTORS;
+  const base = existsSync(sessionPath) ? [...collectors, ["claudeplatform", collectClaudePlatform]] : collectors;
   try {
     const keyed = loadProviderKeyEntries().map((entry) => [
       entry.id,
@@ -1221,11 +1388,13 @@ function accountBindings(value) {
 }
 
 export async function syncOnce(
-  { workerUrl, token, accountIds },
-  collectors = defaultCollectors(),
+  config,
+  collectors = defaultCollectors(config),
   upload = fetch,
   timeoutMs = 30_000,
 ) {
+  const { workerUrl, token, accountIds, antigravityAccounts } = config;
+  normalizeAntigravityAccounts(antigravityAccounts);
   const bindings = accountBindings(accountIds);
   const snapshots = await Promise.all(
     collectors.map(async ([id, collect, customDisplayName]) => {

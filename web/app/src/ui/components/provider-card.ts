@@ -1,6 +1,6 @@
-import type { AccountEmails } from '../../lib/account-emails';
+import { validEmail, type AccountEmails } from '../../lib/account-emails';
 import { providerGroups, readDashboardLayout, type DashboardLayout, type ProviderGroup } from '../../lib/dashboard-layout';
-import { attr, html, type Html } from '../../lib/html';
+import { attr, attrValue, html, type Html } from '../../lib/html';
 import { icons } from '../../lib/icons';
 import {
   money,
@@ -259,11 +259,113 @@ export function manualProvenance(snapshot: Snapshot): { reportedAt: string | nul
   return { reportedAt: reportedAt && Number.isFinite(Date.parse(reportedAt)) ? reportedAt : null };
 }
 
+export interface QuotaWindow {
+  id: string | null;
+  label: string;
+  remaining_percent: number | null;
+  reset_at: string | null;
+  disabled: boolean;
+}
+
+export interface QuotaPool {
+  name: string;
+  accent: string | null;
+  windows: QuotaWindow[];
+}
+
+function snapshotObservedAt(snapshot: Snapshot): string | null | undefined {
+  // Legacy errors record when the fetch failed, which cannot date a retained value.
+  return snapshot.last_success_at === undefined && snapshot.status !== 'error'
+    ? snapshot.updated_at
+    : snapshot.last_success_at;
+}
+
+const POOL_WINDOW_META: Record<string, { order: number; label: string }> = {
+  '5h': { order: 0, label: '5-hour' },
+  session: { order: 0, label: '5-hour' },
+  weekly: { order: 1, label: 'Weekly' },
+  monthly: { order: 2, label: 'Monthly' },
+};
+
+/**
+ * Grouped quota pools (for example Antigravity's Gemini vs Claude/GPT limits)
+ * parsed from `details_json.groups`. Only activates when multiple pools or
+ * windows are reported so single-window plans keep the compact single bar.
+ */
+export function quotaPools(snapshot: Snapshot): QuotaPool[] {
+  if (snapshot.measurement_kind !== 'quota' && (snapshot.remaining_usd !== null || snapshot.limit_usd !== null)) {
+    return [];
+  }
+  const rawGroups = parsedDetails(snapshot)?.groups;
+  if (!Array.isArray(rawGroups) || rawGroups.length === 0) return [];
+
+  const grouped = new Map<string, Array<QuotaWindow & { order: number }>>();
+  for (const item of rawGroups) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const groupName = typeof rec.group === 'string' ? rec.group.trim() : '';
+    if (!groupName) continue;
+    const disabled = rec.disabled === true;
+    const remaining = disabled
+      ? null
+      : clampPercent(typeof rec.remaining_percent === 'number' && Number.isFinite(rec.remaining_percent) ? rec.remaining_percent : null);
+    if (!disabled && remaining === null) continue;
+    const rawReset = typeof rec.reset_at === 'string' ? rec.reset_at.trim() : '';
+    const resetMs = rawReset ? Date.parse(rawReset) : NaN;
+    const reset_at = Number.isFinite(resetMs) && resetMs > 0 ? rawReset : null;
+    const id = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : null;
+    const rawWindow = typeof rec.window === 'string' ? rec.window.trim() : '';
+    const meta = POOL_WINDOW_META[rawWindow.toLowerCase()];
+    const list = grouped.get(groupName) ?? [];
+    list.push({
+      id,
+      label: meta?.label ?? prettifyKey(rawWindow || 'Quota'),
+      remaining_percent: remaining,
+      reset_at,
+      disabled,
+      order: meta?.order ?? 3,
+    });
+    if (!grouped.has(groupName)) grouped.set(groupName, list);
+  }
+
+  const pools: QuotaPool[] = [];
+  let totalWindows = 0;
+  for (const [name, list] of grouped) {
+    const windows = [...list]
+      .sort((a, b) => a.order - b.order)
+      .map(({ order: _order, ...win }) => win);
+    totalWindows += windows.length;
+    const accent =
+      windows.some((win) => win.id?.startsWith('gemini-')) || /gemini|google/i.test(name)
+        ? '#4285F4'
+        : windows.some((win) => win.id?.startsWith('3p-')) || /claude|anthropic/i.test(name)
+          ? '#D97757'
+          : null;
+    pools.push({ name, accent, windows });
+  }
+  return pools.length >= 2 || totalWindows >= 2 ? pools : [];
+}
+
+/** Provider-verified account email embedded by the collector, when valid. */
+export function verifiedSnapshotEmail(snapshot: Snapshot): string | null {
+  const email = detailString(parsedDetails(snapshot), 'account_email');
+  return email && validEmail(email) ? email : null;
+}
+
 export function readiness(snapshot: Snapshot, pct: number | null, offline = false): Readiness {
   /* A typed figure is neither a usable nor an exhausted measurement; it stays
      unknown so it can never rank beside a live quota reading. */
   if (manualProvenance(snapshot)) return 'unknown';
   if (offline || snapshot.status !== 'ok' || snapshot.last_success_at === null) return 'unknown';
+  const pools = quotaPools(snapshot);
+  if (pools.length > 0) {
+    return pools.some((pool) => {
+      const active = pool.windows.filter((win) => !win.disabled && win.remaining_percent !== null);
+      return active.length > 0 && active.every((win) => win.remaining_percent! > 0);
+    })
+      ? 'usable'
+      : 'exhausted';
+  }
   if (pct === null) return 'unknown';
   return pct > 0 ? 'usable' : 'exhausted';
 }
@@ -293,9 +395,7 @@ export function cardLimitKind(snapshot: Snapshot): 'throttled' | 'quota' | null 
 export function cardObservation(snapshot: Snapshot, offline = false): string {
   const manual = manualProvenance(snapshot);
   const historical = offline || snapshot.status !== 'ok';
-  // Legacy errors record when the fetch failed, which cannot date a retained value.
-  const observedAt = snapshot.last_success_at === undefined && snapshot.status !== 'error'
-    ? snapshot.updated_at : snapshot.last_success_at;
+  const observedAt = snapshotObservedAt(snapshot);
   /* A manual plan was typed, not measured: "Reported" and its own report time,
      never "Measured" and never the cron's re-read time. */
   if (manual) {
@@ -309,8 +409,7 @@ export function cardObservation(snapshot: Snapshot, offline = false): string {
 
 export function cardTimeLabels(snapshot: Snapshot, offline = false) {
   const observation = cardObservation(snapshot, offline);
-  const observedAt = snapshot.last_success_at === undefined && snapshot.status !== 'error'
-    ? snapshot.updated_at : snapshot.last_success_at;
+  const observedAt = snapshotObservedAt(snapshot);
   const historical = offline || snapshot.status !== 'ok';
   // A historical reading cannot count down to now: its reset is relative to
   // the reading, and only the exact moment is offered as a tooltip.
@@ -352,6 +451,9 @@ export function renderProviderCard(
   const retained = offline || snapshot.status !== 'ok';
   const hasReading = snapshot.last_success_at !== null;
   const pct = hasReading ? remainingPercent(snapshot) : null;
+  const pools = hasReading ? quotaPools(snapshot) : [];
+  const displayEmail = email ?? verifiedSnapshotEmail(snapshot);
+  const observedAt = snapshotObservedAt(snapshot);
   const panelId = `provider-details-${index}`;
   const state = readiness(snapshot, pct, offline);
   const hero = hasReading ? heroValue(snapshot, pct) : null;
@@ -377,6 +479,17 @@ export function renderProviderCard(
   const barLabel = windowed && !moneyMetric && windowLabel !== 'Remaining' ? windowLabel : metricLabel(snapshot, pct, retained);
   const resetTitle = resetAbsolute(snapshot.reset_at);
 
+  const footItems: Html[] = [];
+  if (!pools.length) {
+    footItems.push(html`<span class="foot-item" data-card-reset${attr(resetTitle && ` title="${resetTitle}"`)}>${reset}</span>`);
+  }
+  if (retry) {
+    footItems.push(html`<span class="foot-item" data-card-retry>${retry}</span>`);
+  }
+  if (!retained || pools.length) {
+    footItems.push(html`<span class="${retained ? 'foot-item reading-age' : 'foot-item'}" data-card-observation>${observation}</span>`);
+  }
+
   return html`
     <article
       class="card provider"
@@ -400,7 +513,7 @@ export function renderProviderCard(
           <span class="provider-title" id="provider-name-${index}">
             <span class="provider-name">${name}</span>
             ${tag || grouped ? html`<span class="account-tag">${tag ?? 'Default account'}</span>` : null}
-            ${email ? html`<span class="account-email" data-account-email>${email}</span>` : null}
+            ${displayEmail ? html`<span class="account-email" data-account-email>${displayEmail}</span>` : null}
           </span>
           ${
             /* Only an unverified status is worth a word; "Live" is the default.
@@ -417,15 +530,59 @@ export function renderProviderCard(
         ${tags.length ? html`<span class="dashboard-tags">
           ${tags.map(item => html`<span>${item}</span>`)}
         </span>` : null}
-        <span class="limit-row">
-          <span class="limit-label">${barLabel}</span>
-          ${retained
-            ? html`<span class="retained-metric">
-                <span class="reading-age" data-card-observation>${observation}</span>
-                ${amount}
+
+        ${
+          pools.length
+            ? html`<span class="quota-pools">
+                ${pools.map((pool) => html`
+                  <span class="quota-pool"${attrValue('style', pool.accent ? `--pool-accent:${pool.accent}` : null)}>
+                    <span class="quota-pool-head">${pool.name}</span>
+                    ${pool.windows.map((win) => {
+                      const winReset = win.reset_at
+                        ? (retained ? resetDisparity(win.reset_at, observedAt) ?? resetLine(win.reset_at) : resetLine(win.reset_at))
+                        : null;
+                      const winResetTitle = resetAbsolute(win.reset_at);
+                      const valueText = win.disabled ? 'Disabled' : `${percent(win.remaining_percent)} left`;
+                      const pctValue = win.disabled ? 0 : (win.remaining_percent ?? 0);
+                      const ariaText = win.disabled
+                        ? 'Disabled while weekly limit is exhausted'
+                        : `${retained ? 'Previously reported, ' : ''}${percent(win.remaining_percent)} remaining${winReset ? `, ${winReset.toLowerCase()}` : ''}`;
+                      return html`
+                        <span class="quota-window"${attr(win.disabled && 'data-disabled')}>
+                          <span class="quota-window-row">
+                            <span class="quota-window-label">${win.label}</span>
+                            <span class="quota-window-meta">
+                              ${winReset ? html`<span class="quota-window-reset"${attrValue('title', winResetTitle)}>${winReset}</span>` : null}
+                              <span class="quota-window-value">${valueText}</span>
+                            </span>
+                          </span>
+                          <span
+                            class="bar bar-pool"
+                            role="progressbar"
+                            aria-label="${accountName} ${pool.name} ${win.label.toLowerCase()}"
+                            aria-valuemin="0"
+                            aria-valuemax="100"
+                            aria-valuenow="${pctValue}"
+                            aria-valuetext="${ariaText}"
+                          >
+                            <span class="bar-fill" style="width:${pctValue}%"></span>
+                          </span>
+                        </span>
+                      `;
+                    })}
+                  </span>
+                `)}
               </span>`
-            : amount ?? html`<span class="hero metric hero-muted" aria-hidden="true">—</span>`}
-        </span>
+            : html`<span class="limit-row">
+                <span class="limit-label">${barLabel}</span>
+                ${retained
+                  ? html`<span class="retained-metric">
+                      <span class="reading-age" data-card-observation>${observation}</span>
+                      ${amount}
+                    </span>`
+                  : amount ?? html`<span class="hero metric hero-muted" aria-hidden="true">—</span>`}
+              </span>`
+        }
 
         ${
           error
@@ -438,7 +595,7 @@ export function renderProviderCard(
         }
 
         ${
-          pct !== null
+          !pools.length && pct !== null
             ? html`
                 <span
                   class="bar"
@@ -456,13 +613,9 @@ export function renderProviderCard(
         }
 
         <span class="card-foot">
-          <span class="foot-item" data-card-reset${attr(resetTitle && ` title="${resetTitle}"`)}>${reset}</span>
-          ${retry
-            ? html`<span class="foot-sep" aria-hidden="true">·</span>
-              <span class="foot-item" data-card-retry>${retry}</span>`
-            : null}
-          ${retained ? null : html`<span class="foot-sep" aria-hidden="true">·</span>
-            <span class="foot-item" data-card-observation>${observation}</span>`}
+          ${footItems.map((item, i) =>
+            i === 0 ? item : html`<span class="foot-sep" aria-hidden="true">·</span>${item}`,
+          )}
         </span>
       </button>
       ${snapshot.status === 'error' ? html`<div class="card-actions error-actions">${renderCardActions(snapshot.provider_id, accountName)}</div>` : null}
@@ -479,9 +632,9 @@ export function renderProviderCard(
                       ? html`<dt>Limit</dt><dd>${money(snapshot.limit_usd)}</dd>`
                       : null
                   }
-                  ${detailRows(snapshot.details_json).map(
-                    (row) => html`<dt>${row.key}</dt><dd>${row.value}</dd>`,
-                  )}
+                  ${detailRows(snapshot.details_json)
+                    .filter((row) => !pools.length || (row.key !== 'Groups' && row.key !== 'Account email'))
+                    .map((row) => html`<dt>${row.key}</dt><dd>${row.value}</dd>`)}
                   ${
                     hero && hero !== metric
                       ? html`<dt>Remaining</dt><dd>${hero}</dd>`

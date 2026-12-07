@@ -1,20 +1,27 @@
 import { strict as assert } from "node:assert";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   antigravitySnapshot,
+  antigravityUsageEnv,
   apifyKeySnapshot,
   brightdataKeySnapshot,
   claudePlatformSnapshot,
   claudeSnapshot,
   codexSnapshot,
   collectProviderKey,
+  defaultCollectors,
   elevenlabsKeySnapshot,
   exaKeySnapshot,
   fishaudioKeySnapshot,
   geminiSnapshot,
   scrapecreatorsKeySnapshot,
   syncOnce,
+  syncT3AntigravityToken,
   tavilyKeySnapshot,
 } from "./usagebox-mac-sync.mjs";
 
@@ -371,4 +378,174 @@ test("syncOnce preserves a custom display name and propagates measurement_kind/c
   // Without a custom tuple name, the collector's own display_name survives.
   assert.equal(tavily.display_name, "tavily · test");
   assert.equal(tavily.measurement_kind, "quota");
+});
+
+test("Antigravity multi-group limits sort 5h before weekly, drop epoch-0 resets, and ignore disabled buckets", () => {
+  const row = antigravitySnapshot(
+    {
+      command: {
+        data: {
+          groups: [
+            {
+              name: "Gemini Models",
+              buckets: [
+                { id: "gemini-weekly", window: "weekly", remaining_fraction: 1, reset_time: "2026-12-14T17:29:43Z" },
+                { id: "gemini-5h", window: "5h", remaining_fraction: 1, reset_time: "1970-01-01T00:00:00Z" },
+              ],
+            },
+            {
+              name: "Claude and GPT models",
+              buckets: [
+                { id: "3p-weekly", window: "weekly", remaining_fraction: 0, reset_time: "2026-12-10T12:50:55Z" },
+                { id: "3p-5h", window: "5h", disabled: true, remaining_fraction: 1 },
+              ],
+            },
+          ],
+        },
+      },
+    },
+    { id: "antigravity:derrickserna-ca", displayName: "Antigravity · derrickserna.ca", email: "derrickserna.ca@gmail.com" },
+  );
+
+  assert.equal(row.provider_id, "antigravity:derrickserna-ca");
+  assert.equal(row.display_name, "Antigravity · derrickserna.ca");
+  assert.equal(row.remaining_percent, 0);
+  assert.equal(row.reset_at, "2026-12-10T12:50:55.000Z");
+
+  const details = JSON.parse(row.details_json);
+  assert.equal(details.account_email, "derrickserna.ca@gmail.com");
+  assert.equal(details.window, "Claude and GPT models · Weekly");
+  assert.deepEqual(
+    details.groups.map((item) => [item.group, item.window, item.remaining_percent, item.disabled ?? false, item.reset_at ?? null]),
+    [
+      ["Gemini Models", "5h", 100, false, null],
+      ["Gemini Models", "weekly", 100, false, "2026-12-14T17:29:43.000Z"],
+      ["Claude and GPT models", "5h", null, true, null],
+      ["Claude and GPT models", "weekly", 0, false, "2026-12-10T12:50:55.000Z"],
+    ],
+  );
+
+  // An all-unused 100% account with epoch-0 resets emits null reset_at and skips malformed emails.
+  const unused = antigravitySnapshot(
+    {
+      command: {
+        data: {
+          groups: [
+            {
+              name: "Gemini Models",
+              buckets: [{ id: "gemini-5h", window: "5h", remaining_fraction: 1, reset_time: "1970-01-01T00:00:00Z" }],
+            },
+          ],
+        },
+      },
+    },
+    { email: "not an email" },
+  );
+  assert.equal(unused.reset_at, null);
+  assert.equal(JSON.parse(unused.details_json).account_email, undefined);
+});
+
+test("antigravityUsageEnv isolates HOME, USERPROFILE, SSH_CONNECTION, and file token storage flags", () => {
+  const env = antigravityUsageEnv("/tmp/agy-home-1", { PATH: "/usr/bin" });
+  assert.equal(env.HOME, "/tmp/agy-home-1");
+  assert.equal(env.USERPROFILE, "/tmp/agy-home-1");
+  assert.equal(env.SSH_CONNECTION, "127.0.0.1 0 127.0.0.1 0");
+  assert.equal(env.AGY_ACP_FORCE_FILE_STORAGE, "1");
+  assert.equal(env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, "1");
+  assert.equal(env.AGY_CLI_DISABLE_AUTO_UPDATE, "true");
+  assert.equal(env.PATH, "/usr/bin");
+
+  const withSsh = antigravityUsageEnv("/tmp/agy-home-2", { SSH_CONNECTION: "10.0.0.2 123 10.0.0.1 22" });
+  assert.equal(withSsh.SSH_CONNECTION, "10.0.0.2 123 10.0.0.1 22");
+});
+
+test("syncT3AntigravityToken copies newer T3 tokens with 0600 permissions and skips stale ones", () => {
+  const root = mkdtempSync(join(tmpdir(), "ub-agy-t3-"));
+  try {
+    const t3StateDir = join(root, "t3");
+    const homeDir = join(root, "home");
+    const instanceId = "antigravity_antigravity_derrickserna_ca";
+    const hash = createHash("sha256").update(instanceId).digest("hex");
+    const srcDir = join(t3StateDir, "providers", "antigravity", hash, "antigravity-acp");
+    const srcToken = join(srcDir, "antigravity-oauth-token");
+    const dstToken = join(homeDir, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+
+    mkdirSync(srcDir, { recursive: true });
+    writeFileSync(srcToken, '{"id_token_email":"first@example.com"}', { mode: 0o600 });
+
+    const copied = syncT3AntigravityToken(homeDir, instanceId, t3StateDir);
+    assert.equal(copied, true);
+    assert.equal(readFileSync(dstToken, "utf8"), '{"id_token_email":"first@example.com"}');
+    assert.equal(statSync(dstToken).mode & 0o777, 0o600);
+
+    // When destination is newer than source, it must not overwrite the fresher local file.
+    const past = new Date("2025-01-01T00:00:00Z");
+    const future = new Date("2030-01-01T00:00:00Z");
+    writeFileSync(srcToken, '{"id_token_email":"stale@example.com"}', { mode: 0o600 });
+    utimesSync(srcToken, past, past);
+    utimesSync(dstToken, future, future);
+
+    const skipped = syncT3AntigravityToken(homeDir, instanceId, t3StateDir);
+    assert.equal(skipped, false);
+    assert.equal(readFileSync(dstToken, "utf8"), '{"id_token_email":"first@example.com"}');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("antigravityAccounts registers multiple accounts in defaultCollectors and rejects invalid/duplicate IDs", async () => {
+  const prevKeys = process.env.USAGEBOX_PROVIDER_KEYS_FILE;
+  const prevSession = process.env.USAGEBOX_CLAUDE_PLATFORM_SESSION_FILE;
+  process.env.USAGEBOX_PROVIDER_KEYS_FILE = "/nonexistent/provider-keys.json";
+  process.env.USAGEBOX_CLAUDE_PLATFORM_SESSION_FILE = "/nonexistent/claude-session";
+  try {
+    const accounts = [
+      { id: "antigravity", display_name: "Antigravity · derricksernadirector", home: "/tmp/h1", t3InstanceId: "antigravity" },
+      {
+        id: "antigravity:derrickserna-ca",
+        display_name: "Antigravity · derrickserna.ca",
+        home: "/tmp/h2",
+        t3InstanceId: "antigravity_antigravity_derrickserna_ca",
+      },
+    ];
+    const collectors = defaultCollectors({ antigravityAccounts: accounts });
+    const agyEntries = collectors.filter(([id]) => id === "antigravity" || id.startsWith("antigravity:"));
+    assert.deepEqual(
+      agyEntries.map(([id, , name]) => [id, name]),
+      [
+        ["antigravity", "Antigravity · derricksernadirector"],
+        ["antigravity:derrickserna-ca", "Antigravity · derrickserna.ca"],
+      ],
+    );
+
+    const requests = [];
+    await syncOnce({ ...config, antigravityAccounts: accounts }, agyEntries.map(([id, , name]) => [
+      id,
+      async () => antigravitySnapshot({ command: { data: { groups: [{ name: "Gemini Models", buckets: [{ id: "gemini-5h", window: "5h", remaining_fraction: 0.9 }] }] } } }, { id, displayName: name }),
+      name,
+    ]), recordUploads(requests));
+    assert.deepEqual(
+      requests[0].map((row) => [row.provider_id, row.display_name]),
+      [
+        ["antigravity", "Antigravity · derricksernadirector"],
+        ["antigravity:derrickserna-ca", "Antigravity · derrickserna.ca"],
+      ],
+    );
+
+    for (const invalid of [
+      [{ id: "codex:wrong" }],
+      [{ id: "antigravity:" }],
+      [{ id: "antigravity" }, { id: "antigravity" }],
+    ]) {
+      await assert.rejects(
+        () => syncOnce({ ...config, antigravityAccounts: invalid }, [], recordUploads(requests)),
+        /antigravityAccounts/,
+      );
+    }
+  } finally {
+    if (prevKeys === undefined) delete process.env.USAGEBOX_PROVIDER_KEYS_FILE;
+    else process.env.USAGEBOX_PROVIDER_KEYS_FILE = prevKeys;
+    if (prevSession === undefined) delete process.env.USAGEBOX_CLAUDE_PLATFORM_SESSION_FILE;
+    else process.env.USAGEBOX_CLAUDE_PLATFORM_SESSION_FILE = prevSession;
+  }
 });
